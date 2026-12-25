@@ -1,0 +1,52 @@
+#version 450
+
+layout(set = 0, binding = 0, std140) uniform GlobalUBO {
+    mat4 uViewProj;
+    mat4 uInvVP;
+    mat4 uView;
+    mat4 uProj;
+    mat4 uInvProj;
+    mat4 uLightVP;
+    mat4 uReflVP;
+    vec4 uCamPosTime;
+} g;
+
+layout(push_constant) uniform DrawPush {
+    mat4 uModel;
+    vec4 uBaseMetal; // rgba color
+    vec4 uFlakeRough;
+    vec4 uEmissiveCC;
+    ivec4 uFlags; // z = fxMode (0 flat, 1 smoke, 2 chevron scan, 3 headlight cone, 4 HDR nitro flame)
+} pc;
+
+layout(location = 0) in vec2 vUv;
+layout(location = 0) out vec4 fragColor;
+
+void main() {
+    float time = g.uCamPosTime.w;
+    int fxMode = pc.uFlags.z;
+    vec4 col = pc.uBaseMetal;
+    float a = col.a;
+    if (fxMode == 1) {
+        float d = length(vUv - 0.5) * 2.0;
+        a *= smoothstep(1.0, 0.1, d);
+    } else if (fxMode == 2) {
+        float edge = smoothstep(0.0, 0.12, vUv.x) * smoothstep(1.0, 0.88, vUv.x);
+        float scan = 0.65 + 0.35 * sin(vUv.y * 22.0 - time * 6.0);
+        a *= (1.0 - smoothstep(0.0, 1.0, vUv.y) * 0.55) * edge * scan;
+    } else if (fxMode == 3) {
+        a *= (1.0 - vUv.y) * smoothstep(0.0, 0.35, vUv.y) * smoothstep(0.0, 0.3, 1.0 - abs(vUv.x - 0.5) * 2.0);
+    } else if (fxMode == 4) {
+        float along = clamp(vUv.y, 0.0, 1.0);
+        float flicker = 0.82 + 0.18 * sin(time * 62.0 + along * 14.0) * sin(time * 41.0 + vUv.x * 12.0);
+        float mach = pow(0.5 + 0.5 * cos(along * 18.8 - time * 48.0), 3.0) * (1.0 - along * 0.65);
+        vec3 flameCol = mix(vec3(1.0, 0.98, 0.95), vec3(0.18, 0.78, 1.0), smoothstep(0.05, 0.42, along));
+        flameCol = mix(flameCol, mix(vec3(1.0, 0.38, 0.16), vec3(0.72, 0.22, 1.0), smoothstep(0.72, 1.0, along)), smoothstep(0.38, 0.88, along));
+        flameCol += vec3(0.85, 0.95, 1.0) * mach * 0.95;
+        float fade = (1.0 - smoothstep(0.28, 1.0, along)) * smoothstep(0.0, 0.08, along + 0.04);
+        float hdrPower = mix(2.5, 5.5, mach * 0.45 + (1.0 - along) * 0.55) * col.a * flicker;
+        fragColor = vec4(flameCol * col.rgb * hdrPower * fade, fade * col.a);
+        return;
+    }
+    fragColor = vec4(col.rgb * a, a);
+}

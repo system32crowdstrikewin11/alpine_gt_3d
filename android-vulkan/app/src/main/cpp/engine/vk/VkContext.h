@@ -1,0 +1,199 @@
+#pragma once
+#include "../math/Math.h"
+#include "../platform/Platform.h"
+#include <vulkan/vulkan.h>
+#include <vector>
+#include <string>
+#include <cstdint>
+
+namespace apex {
+
+struct alignas(16) GlobalUBO {
+    Mat4 uViewProj;
+    Mat4 uInvVP;
+    Mat4 uView;
+    Mat4 uProj;
+    Mat4 uInvProj;
+    Mat4 uLightVP;
+    Mat4 uReflVP;
+    Vec4 uCamPosTime;
+    Vec4 uSunDirInt;
+    Vec4 uSunColorExp;
+    Vec4 uZenithCov;
+    Vec4 uHorizonStar;
+    Vec4 uGroundLamp;
+    Vec4 uSkyAmbBoost;
+    Vec4 uFogColorDens;
+    Vec4 uCloudLitVol;
+    Vec4 uCloudShadeSpd;
+    Vec4 uCarPosWaterY;
+    Vec4 uCarFwdClipY;
+    Vec4 uCarRightHalfW;
+    Vec4 uHlPos0HalfL;
+    Vec4 uHlPos1Boost;
+    Vec4 uHlDirSkipCum;
+    Vec4 uInvScreenFlags;
+    Vec4 uRenderFlags;
+    Vec4 uQualityParams;
+    Vec4 uScreenBlur;
+    Vec4 uSsaoSamples[24];
+};
+
+struct alignas(16) DrawPush {
+    Mat4 uModel;
+    Vec4 uBaseMetal;
+    Vec4 uFlakeRough;
+    Vec4 uEmissiveCC;
+    int32_t uFlags[4]; // x=matMode, y=useTex, z=isGrass/fxMode, w=useAlphaTex/matKind
+};
+static_assert(sizeof(DrawPush) == 128, "DrawPush must be exactly 128 bytes for guaranteed Vulkan compatibility");
+
+struct GpuBuffer {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize size = 0;
+    void* mapped = nullptr;
+};
+
+struct GpuImage {
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    uint32_t width = 0, height = 0, mipLevels = 1, layers = 1;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bool isCube = false;
+};
+
+struct GpuMesh {
+    GpuBuffer vb;
+    GpuBuffer ib;
+    uint32_t indexCount = 0;
+    uint32_t vertexCount = 0;
+    bool indexed = true;
+};
+
+struct GpuInstancedMesh {
+    GpuMesh base;
+    GpuBuffer instBuf;
+    uint32_t maxInstances = 0;
+    uint32_t activeInstances = 0;
+};
+
+enum class BlendMode { Opaque, Alpha, Additive, PremultAlpha };
+enum class VertexLayout { None, Mesh3D, Instanced3D, UI2D };
+
+struct PipelineDesc {
+    VkRenderPass renderPass = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    const char* vertSpv = nullptr;
+    const char* fragSpv = nullptr;
+    VertexLayout vertexLayout = VertexLayout::Mesh3D;
+    VkCullModeFlags cullMode = VK_CULL_MODE_BACK_BIT;
+    VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    bool depthTest = true;
+    bool depthWrite = true;
+    VkCompareOp depthOp = VK_COMPARE_OP_LESS;
+    bool depthBias = false;
+    float depthBiasConstant = 2.5f;
+    float depthBiasSlope = 4.0f;
+    bool colorWrite = true;
+    BlendMode blend = BlendMode::Opaque;
+    uint32_t pushSize = sizeof(DrawPush);
+};
+
+class VkContext {
+public:
+    static constexpr int kMaxFramesInFlight = 2;
+
+    VkInstance instance = VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT debugMessenger = VK_NULL_HANDLE;
+    VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkQueue graphicsQueue = VK_NULL_HANDLE;
+    uint32_t queueFamily = 0;
+
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    VkFormat swapFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    VkExtent2D swapExtent{1280, 720};
+    std::vector<VkImage> swapImages;
+    std::vector<VkImageView> swapViews;
+    std::vector<VkFramebuffer> swapFramebuffers;
+    VkRenderPass presentRenderPass = VK_NULL_HANDLE;
+
+    bool headless = false;
+    GpuImage headlessTarget;
+
+    VkCommandPool cmdPool = VK_NULL_HANDLE;
+    VkCommandBuffer cmds[kMaxFramesInFlight]{};
+    VkSemaphore imgAvailSem[kMaxFramesInFlight]{};
+    VkSemaphore renderDoneSem[kMaxFramesInFlight]{};
+    VkFence inFlightFences[kMaxFramesInFlight]{};
+    uint32_t frameIdx = 0;
+
+    VkDescriptorPool descPool = VK_NULL_HANDLE;
+    VkSampler sampLinearRepeat = VK_NULL_HANDLE;
+    VkSampler sampLinearClamp = VK_NULL_HANDLE;
+    VkSampler sampNearestClamp = VK_NULL_HANDLE;
+    VkFormat depthFormat = VK_FORMAT_D24_UNORM_S8_UINT;
+    bool hdrSupported = false;
+    bool hasValidation = false;
+    uint32_t validationErrors = 0;
+    std::string gpuName;
+
+#if defined(__ANDROID__)
+    bool initAndroid(void* window, uint32_t w, uint32_t h, bool enableValidation);
+    bool recreateSwapchain(void* window, uint32_t w, uint32_t h);
+#endif
+    bool initHeadless(uint32_t w, uint32_t h, bool enableValidation);
+    void shutdown();
+
+    uint32_t findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags props) const;
+    GpuBuffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props, bool hostMap = false);
+    void destroyBuffer(GpuBuffer& buf);
+
+    GpuImage createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usage,
+                         VkImageAspectFlags aspect, uint32_t mips = 1, uint32_t layers = 1, bool isCube = false);
+    VkImageView createImageView(VkImage img, VkFormat fmt, VkImageAspectFlags aspect,
+                                uint32_t baseMip, uint32_t mipCount, uint32_t baseLayer, uint32_t layerCount, bool isCube = false);
+    void destroyImage(GpuImage& img);
+
+    VkCommandBuffer beginOneShot();
+    void endOneShot(VkCommandBuffer cmd);
+
+    void transitionImage(VkCommandBuffer cmd, VkImage img, VkImageAspectFlags aspect,
+                         VkImageLayout oldLayout, VkImageLayout newLayout,
+                         uint32_t baseMip = 0, uint32_t mipCount = 1, uint32_t baseLayer = 0, uint32_t layerCount = 1);
+    void generateMipmaps(VkCommandBuffer cmd, GpuImage& img);
+
+    GpuImage uploadTextureRGBA8(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb = false, bool mipmaps = true);
+    GpuMesh uploadMesh(const MeshData& data);
+    void destroyMesh(GpuMesh& m);
+    GpuInstancedMesh createInstancedMesh(const MeshData& base, const std::vector<InstanceData>& initial, uint32_t maxCap = 0);
+    void updateInstances(GpuInstancedMesh& m, const InstanceData* data, uint32_t count);
+    void destroyInstancedMesh(GpuInstancedMesh& m);
+
+    VkShaderModule loadShaderModule(const PlatformIO& io, const char* filename);
+    VkPipeline createPipeline(const PlatformIO& io, const PipelineDesc& desc);
+    VkRenderPass createRenderPass(VkFormat colorFmt, bool hasColor, VkImageLayout colorFinal,
+                                  VkFormat depthFmt, bool hasDepth, VkImageLayout depthFinal,
+                                  bool clearColor = true, bool clearDepth = true,
+                                  VkImageLayout colorInit = VK_IMAGE_LAYOUT_UNDEFINED,
+                                  VkImageLayout depthInit = VK_IMAGE_LAYOUT_UNDEFINED);
+
+    bool beginFrame(uint32_t& outImageIdx);
+    bool endFrame(uint32_t imageIdx);
+    bool readbackHeadlessRGBA(std::vector<uint8_t>& outPixels);
+    static bool writeSimplePNG(const std::string& path, const uint8_t* rgba, uint32_t w, uint32_t h);
+
+private:
+    bool createInstanceCommon(const std::vector<const char*>& exts, bool enableValidation);
+    bool pickDeviceAndCreate(bool needSurface);
+    bool createCommonObjects();
+    bool createSwapchainObjects(uint32_t w, uint32_t h);
+    void destroySwapchainObjects();
+    VkFormat pickDepthFormat() const;
+};
+
+} // namespace apex

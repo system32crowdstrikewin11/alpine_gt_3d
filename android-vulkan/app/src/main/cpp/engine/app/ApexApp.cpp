@@ -1,0 +1,462 @@
+#include "ApexApp.h"
+#include <cstdio>
+#include <sstream>
+#include <cmath>
+#include <algorithm>
+
+namespace apex {
+
+bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
+    io_ = io;
+    loadTuning();
+    tex_ = buildProceduralTextures(vk);
+    track_ = buildTrackData();
+    world_ = buildWorldMeshes(vk, track_);
+    forest_ = buildForestAndProps(vk, track_);
+    carMeshes_ = buildVehicleMeshes(vk);
+    traffic_ = createTrafficFleet(track_);
+    resetCarToStart(car_, track_);
+    camYaw_ = car_.yaw;
+    forest_.updateGrassRing(vk, track_, car_.x, car_.z, hudSnap_.quality, 0.0, true);
+    hud_.init(vk);
+    if (!renderer_.init(vk, io_, track_)) return false;
+    if (enableAudio) audio_.init();
+    updateCamera(1.0f);
+    APEX_LOGI("ApexEngine initialized (%.0fm track, Vulkan %s)", track_.totalLen, vk.gpuName.c_str());
+    return true;
+}
+
+void ApexApp::shutdown(VkContext& vk) {
+    audio_.shutdown();
+    if (customCar_) { customCar_->destroy(vk); customCar_.reset(); }
+    renderer_.destroy(vk);
+    hud_.destroy(vk);
+    carMeshes_.destroy(vk);
+    forest_.destroy(vk);
+    world_.destroy(vk);
+    tex_.destroy(vk);
+}
+
+void ApexApp::onResize(VkContext& /*vk*/, uint32_t w, uint32_t h) {
+    pendingW_ = w; pendingH_ = h; resizeDirty_ = true;
+}
+
+void ApexApp::showToast(const std::string& msg, float dur) {
+    hudSnap_.toast = msg;
+    toastTimer_ = dur;
+    hudSnap_.toastAlpha = 1.0f;
+}
+
+void ApexApp::saveTuning() {
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "%.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.4f %.2f %.2f",
+        tune_.topSpeed, tune_.accel, tune_.nitroThrust, tune_.nitroRegen,
+        tune_.brakeForce, tune_.steerAgility, tune_.grip, tune_.driftSlip,
+        tune_.aeroDrag, tune_.suspScale, tune_.enginePitch);
+    io_.saveSetting("apex_tuning_v1", buf);
+}
+
+void ApexApp::loadTuning() {
+    std::string s = io_.loadSetting("apex_tuning_v1");
+    if (s.empty()) return;
+    std::istringstream iss(s);
+    TuningParams t = kPresetStock;
+    if (iss >> t.topSpeed >> t.accel >> t.nitroThrust >> t.nitroRegen
+            >> t.brakeForce >> t.steerAgility >> t.grip >> t.driftSlip
+            >> t.aeroDrag >> t.suspScale >> t.enginePitch) {
+        tune_ = t;
+    }
+}
+
+void ApexApp::saveModelFix() {
+    if (!rawModel_) return;
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "%d %d %d %.2f %.2f %.2f %.3f %.3f %.3f %.3f %d %d %d %d",
+        fit_.yaw90Steps, fit_.pitch90Steps, fit_.roll90Steps,
+        fit_.yawTrim, fit_.pitchTrim, fit_.rollTrim,
+        fit_.offsetX, fit_.offsetY, fit_.offsetZ, fit_.scaleMul,
+        fit_.invertWheelSpin?1:0, fit_.swapSteeringAxle?1:0, fit_.useSwatchPaint?1:0, fit_.wheelMode);
+    io_.saveSetting("apex_model_fix_" + rawModel_->name, buf);
+}
+
+bool ApexApp::loadModelFix(const std::string& name) {
+    std::string s = io_.loadSetting("apex_model_fix_" + name);
+    if (s.empty()) return false;
+    std::istringstream iss(s);
+    int inv=0, sw=0, swp=0;
+    if (iss >> fit_.yaw90Steps >> fit_.pitch90Steps >> fit_.roll90Steps
+            >> fit_.yawTrim >> fit_.pitchTrim >> fit_.rollTrim
+            >> fit_.offsetX >> fit_.offsetY >> fit_.offsetZ >> fit_.scaleMul
+            >> inv >> sw >> swp >> fit_.wheelMode) {
+        fit_.invertWheelSpin = inv != 0;
+        fit_.swapSteeringAxle = sw != 0;
+        fit_.useSwatchPaint = swp != 0;
+        return true;
+    }
+    return false;
+}
+
+void ApexApp::rebuildCustomCar(VkContext& vk) {
+    if (!rawModel_) return;
+    vkDeviceWaitIdle(vk.device);
+    if (customCar_) { customCar_->destroy(vk); customCar_.reset(); }
+    customCar_ = adaptImportedCar(vk, *rawModel_, fit_);
+    hudSnap_.modelName = customCar_->name;
+    hudSnap_.modelTris = customCar_->triCount;
+    hudSnap_.modelWheels = customCar_->usesStockWheels ? 4 : (int)customCar_->riggedWheels.size();
+    hudSnap_.modelDims = customCar_->dims;
+    pendingRebuild_ = false;
+}
+
+bool ApexApp::loadCustomModelBytes(VkContext& vk, const std::string& name, const uint8_t* data, size_t size, std::string& err) {
+    RawModel rm;
+    if (!parseModelBytes(name, data, size, rm, err)) return false;
+    rawModel_ = std::move(rm);
+    fit_ = FitOptions{};
+    bool restored = loadModelFix(name);
+    rebuildCustomCar(vk);
+    showToast(restored ? "LOADED (SAVED FIX RESTORED)" : "CUSTOM 3D CAR LOADED");
+    return true;
+}
+
+void ApexApp::onModelPicked(const std::string& fileName, std::vector<uint8_t> bytes) {
+    std::lock_guard<std::mutex> lk(modelMtx_);
+    pendingModelName_ = fileName;
+    pendingModelBytes_ = std::move(bytes);
+    hasPendingModel_ = true;
+}
+
+void ApexApp::applyAction(VkContext& vk, UIAction act, int param) {
+    dispatchUIAction(&vk, act, param);
+}
+
+void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
+    switch (act) {
+        case UIAction::StartRace:
+            hudSnap_.timeTrial = true; hudSnap_.gameState = 1; hudSnap_.camMode = 0; hudSnap_.paused = false;
+            resetCarToStart(car_, track_); camYaw_ = car_.yaw;
+            forest_.invalidateGrass();
+            showToast("GO! 3 LAPS");
+            break;
+        case UIAction::StartCruise:
+            hudSnap_.timeTrial = false; hudSnap_.gameState = 1; hudSnap_.camMode = 0; hudSnap_.paused = false;
+            resetCarToStart(car_, track_); camYaw_ = car_.yaw;
+            forest_.invalidateGrass();
+            showToast("SCENIC CRUISE");
+            break;
+        case UIAction::RetryRace:
+            hudSnap_.gameState = 1; hudSnap_.paused = false; resetCarToStart(car_, track_); camYaw_ = car_.yaw;
+            break;
+        case UIAction::FreeCruise:
+            hudSnap_.timeTrial = false; hudSnap_.gameState = 1; hudSnap_.paused = false; resetCarToStart(car_, track_); camYaw_ = car_.yaw;
+            break;
+        case UIAction::Menu:
+            hudSnap_.gameState = 0; hudSnap_.garageOpen = false;
+            break;
+        case UIAction::TogglePause:
+            hudSnap_.paused = !hudSnap_.paused; audio_.setPaused(hudSnap_.paused);
+            showToast(hudSnap_.paused ? "PHOTO MODE" : "RESUMED");
+            break;
+        case UIAction::ToggleAO:
+            hudSnap_.aoOn = !hudSnap_.aoOn; showToast(hudSnap_.aoOn ? "SSAO ON" : "SSAO OFF");
+            break;
+        case UIAction::CycleCam:
+            hudSnap_.camMode = (hudSnap_.camMode + 1) % 3;
+            showToast(hudSnap_.camMode == 0 ? "CHASE CAM" : (hudSnap_.camMode == 1 ? "HOOD CAM" : "ORBIT CAM"));
+            break;
+        case UIAction::CycleTod:
+            hudSnap_.todIdx = (param >= 0 && param < 4 && hudSnap_.gameState == 0) ? param : ((hudSnap_.todIdx + 1) % 4);
+            renderer_.markCubeDirty();
+            showToast(kTodPresets[hudSnap_.todIdx].name);
+            break;
+        case UIAction::ToggleClouds:
+            hudSnap_.cloudsOn = !hudSnap_.cloudsOn; showToast(hudSnap_.cloudsOn ? "3D CLOUDS ON" : "3D CLOUDS OFF");
+            break;
+        case UIAction::ToggleSfx: {
+            bool m = audio_.toggleSfxMute(); hudSnap_.sfxMuted = m; showToast(m ? "SFX MUTED" : "SFX ON"); break;
+        }
+        case UIAction::ToggleBgm: {
+            bool m = audio_.toggleBgmMute(); hudSnap_.bgmMuted = m; showToast(m ? "MUSIC OFF" : "BGM ON"); break;
+        }
+        case UIAction::SelectPaint:
+            hudSnap_.paintIdx = std::clamp(param, 0, 5);
+            showToast(kCarPaints[hudSnap_.paintIdx].name);
+            break;
+        case UIAction::SelectQual:
+            hudSnap_.quality = std::clamp(param, 0, 2); qualityDirty_ = true; forest_.invalidateGrass();
+            break;
+        case UIAction::ToggleGarage: hudSnap_.garageOpen = !hudSnap_.garageOpen; break;
+        case UIAction::CloseGarage:  hudSnap_.garageOpen = false; break;
+        case UIAction::TabModel:     hudSnap_.garageTab = 0; break;
+        case UIAction::TabTune:      hudSnap_.garageTab = 1; break;
+        case UIAction::Respawn:      respawnCarOnTrack(car_, track_); camYaw_ = car_.yaw; showToast("RESET TO HIGHWAY"); break;
+        case UIAction::PickModel:    io_.requestOpenModelPicker(); break;
+        case UIAction::ToggleCorrMode:
+            hudSnap_.corrMode = !hudSnap_.corrMode;
+            if (hudSnap_.corrMode && hudSnap_.gameState == 1) {
+                hudSnap_.camMode = 2; orbitYaw_ = kPi + 0.62f; orbitPitch_ = 0.24f; orbitDist_ = 8.4f;
+            }
+            showToast(hudSnap_.corrMode ? "CORRECTION ON - ALIGN TO +Z ARROW" : "CORRECTION OFF");
+            break;
+        case UIAction::Flip180:
+            fit_.yaw90Steps = (fit_.yaw90Steps + 2) % 4; pendingRebuild_ = true; saveModelFix();
+            showToast("FLIPPED 180 DEG"); break;
+        case UIAction::YawM90:
+            fit_.yaw90Steps = (fit_.yaw90Steps + 3) % 4; pendingRebuild_ = true; saveModelFix(); break;
+        case UIAction::YawP90:
+            fit_.yaw90Steps = (fit_.yaw90Steps + 1) % 4; pendingRebuild_ = true; saveModelFix(); break;
+        case UIAction::PitchP90:
+            fit_.pitch90Steps = (fit_.pitch90Steps + 1) % 4; pendingRebuild_ = true; saveModelFix(); break;
+        case UIAction::RollP90:
+            fit_.roll90Steps = (fit_.roll90Steps + 1) % 4; pendingRebuild_ = true; saveModelFix(); break;
+        case UIAction::AutoGround:
+            fit_.offsetY = 0.0f; pendingRebuild_ = true; saveModelFix(); showToast("AUTO-GROUNDED MINY=0"); break;
+        case UIAction::ResetAlign:
+            fit_ = FitOptions{}; pendingRebuild_ = true; saveModelFix(); showToast("ALIGNMENT RESET"); break;
+        case UIAction::RestoreStock:
+            if (vkOpt && customCar_) { vkDeviceWaitIdle(vkOpt->device); customCar_->destroy(*vkOpt); customCar_.reset(); }
+            rawModel_.reset(); fit_ = FitOptions{};
+            hudSnap_.modelName = "STOCK APEX GT"; hudSnap_.modelTris = 0; hudSnap_.modelWheels = 4; hudSnap_.modelDims = {2.0f,1.2f,4.6f};
+            showToast("RESTORED STOCK GT"); break;
+        case UIAction::ToggleInvSpin: fit_.invertWheelSpin = !fit_.invertWheelSpin; saveModelFix(); break;
+        case UIAction::ToggleSwapSteer: fit_.swapSteeringAxle = !fit_.swapSteeringAxle; saveModelFix(); break;
+        case UIAction::CycleWheelMode: fit_.wheelMode = (fit_.wheelMode + 1) % 3; pendingRebuild_ = true; saveModelFix(); break;
+        case UIAction::ToggleSwatchPaint: fit_.useSwatchPaint = !fit_.useSwatchPaint; saveModelFix(); break;
+        case UIAction::PresetStock:   tune_ = kPresetStock;   saveTuning(); showToast("PRESET: STOCK GT"); break;
+        case UIAction::PresetDrift:   tune_ = kPresetDrift;   saveTuning(); showToast("PRESET: DRIFT SPEC"); break;
+        case UIAction::PresetHyper:   tune_ = kPresetHyper;   saveTuning(); showToast("PRESET: HYPERCAR"); break;
+        case UIAction::PresetRally:   tune_ = kPresetRally;   saveTuning(); showToast("PRESET: RALLY"); break;
+        case UIAction::PresetCruiser: tune_ = kPresetCruiser; saveTuning(); showToast("PRESET: CRUISER"); break;
+        default: break;
+    }
+    if (vkOpt && pendingRebuild_) rebuildCustomCar(*vkOpt);
+}
+
+void ApexApp::onPointerDown(int32_t pid, float x, float y) {
+    // 1) Multi-touch driving buttons first (exact pointerId tracking so sliding thumbs never drop throttle/steer!)
+    for (const auto& tr : hud_.touchRects()) {
+        if (x >= tr.x && x <= tr.x + tr.w && y >= tr.y && y <= tr.y + tr.h) {
+            activeTouchBtns_[pid] = tr.param;
+            return;
+        }
+    }
+    // 2) Live sliders inside Garage
+    for (auto& sl : const_cast<std::vector<UISliderState>&>(hud_.sliders())) {
+        if (x >= sl.x && x <= sl.x + sl.w && y >= sl.y && y <= sl.y + sl.h) {
+            float t = clampf((x - (sl.x + 8.0f)) / std::max(sl.w - 16.0f, 1.0f), 0.0f, 1.0f);
+            *sl.target = lerpf(sl.minV, sl.maxV, t);
+            if (sl.triggersRebuild) pendingRebuild_ = true;
+            saveTuning(); saveModelFix();
+            activeSliders_[pid] = &sl;
+            return;
+        }
+    }
+    // 3) UI Buttons
+    for (const auto& hr : hud_.hitRects()) {
+        if (x >= hr.x && x <= hr.x + hr.w && y >= hr.y && y <= hr.y + hr.h) {
+            dispatchUIAction(nullptr, hr.action, hr.param);
+            return;
+        }
+    }
+    // 4) Otherwise start orbit drag
+    orbitPointerId_ = pid;
+    orbitLastX_ = x; orbitLastY_ = y;
+}
+
+void ApexApp::onPointerMove(int32_t pid, float x, float y) {
+    auto sit = activeSliders_.find(pid);
+    if (sit != activeSliders_.end() && sit->second) {
+        auto* sl = sit->second;
+        float t = clampf((x - (sl->x + 8.0f)) / std::max(sl->w - 16.0f, 1.0f), 0.0f, 1.0f);
+        *sl->target = lerpf(sl->minV, sl->maxV, t);
+        if (sl->triggersRebuild) pendingRebuild_ = true;
+        return;
+    }
+    auto bit = activeTouchBtns_.find(pid);
+    if (bit != activeTouchBtns_.end()) {
+        // Keep active pointer locked unless moved wildly far, supporting seamless left<->right thumb roll
+        for (const auto& tr : hud_.touchRects()) {
+            if (x >= tr.x && x <= tr.x + tr.w && y >= tr.y && y <= tr.y + tr.h) {
+                bit->second = tr.param;
+                break;
+            }
+        }
+        return;
+    }
+    if (pid == orbitPointerId_) {
+        orbitYaw_ -= (x - orbitLastX_) * 0.0065f;
+        orbitPitch_ = clampf(orbitPitch_ + (y - orbitLastY_) * 0.005f, 0.05f, 0.92f);
+        orbitLastX_ = x; orbitLastY_ = y;
+    }
+}
+
+void ApexApp::onPointerUp(int32_t pid, float /*x*/, float /*y*/) {
+    activeTouchBtns_.erase(pid);
+    activeSliders_.erase(pid);
+    if (pid == orbitPointerId_) orbitPointerId_ = -1;
+}
+
+void ApexApp::onKey(int keyCode, bool down) {
+    switch (keyCode) {
+        case 'W': case 'w': keyW_ = down; break;
+        case 'A': case 'a': keyA_ = down; break;
+        case 'S': case 's': keyS_ = down; break;
+        case 'D': case 'd': keyD_ = down; break;
+        case ' ': keySpace_ = down; break;
+        case 16:  keyShift_ = down; break;
+        default: break;
+    }
+}
+
+void ApexApp::updateCamera(float dt) {
+    float targetFov = 54.0f * kDeg2Rad;
+    Vec3 cf{std::sin(car_.yaw), 0.0f, std::cos(car_.yaw)};
+    if (hudSnap_.gameState == 0) {
+        if (orbitPointerId_ < 0 && !hudSnap_.corrMode) orbitYaw_ += dt * 0.14f;
+        float dx = car_.x + std::sin(orbitYaw_) * std::cos(orbitPitch_) * orbitDist_;
+        float dy = car_.y + 0.85f + std::sin(orbitPitch_) * orbitDist_;
+        float dz = car_.z + std::cos(orbitYaw_) * std::cos(orbitPitch_) * orbitDist_;
+        camPos_ = {expLerp(camPos_.x, dx, 8.0f, dt), expLerp(camPos_.y, dy, 8.0f, dt), expLerp(camPos_.z, dz, 8.0f, dt)};
+        camTarget_ = {car_.x, car_.y + 1.15f, car_.z};
+    } else if (hudSnap_.camMode == 0) {
+        // Zero-lag car-relative chase cam: anchor directly to car position, smooth only heading/distance/height/swing!
+        camYaw_ += wrapAngle(car_.yaw - camYaw_) * (1.0f - std::exp(-9.5f * dt));
+        camBack_ = expLerp(camBack_, 6.2f + clampf(car_.speed / 280.0f, 0.0f, 1.0f) * 1.4f, 6.0f, dt);
+        camH_ = expLerp(camH_, 2.15f + clampf(car_.speed / 300.0f, 0.0f, 1.0f) * 0.25f, 6.0f, dt);
+        camSwing_ = expLerp(camSwing_, car_.steer * -0.85f, 7.5f, dt);
+        float cfx = std::sin(camYaw_), cfz = std::cos(camYaw_);
+        float crx = std::cos(camYaw_), crz = -std::sin(camYaw_);
+        camPos_ = {car_.x - cfx*camBack_ + crx*camSwing_, car_.y + camH_, car_.z - cfz*camBack_ + crz*camSwing_};
+        float th = track_.getTerrainHeight(camPos_.x, camPos_.z);
+        if (camPos_.y < th + 0.7f) camPos_.y = th + 0.7f;
+        camTarget_ = {car_.x + cfx * 4.5f, car_.y + 1.05f, car_.z + cfz * 4.5f};
+        targetFov = (54.0f + clampf(car_.speed / 260.0f, 0.0f, 1.0f) * 14.0f + (car_.boosting ? 7.0f : 0.0f)) * kDeg2Rad;
+    } else if (hudSnap_.camMode == 1) {
+        camPos_ = {car_.x + cf.x * 0.55f, car_.y + 1.32f, car_.z + cf.z * 0.55f};
+        camTarget_ = {car_.x + cf.x * 26.0f, car_.y + 1.02f - car_.pitch * 8.0f, car_.z + cf.z * 26.0f};
+        targetFov = (60.0f + clampf(car_.speed / 250.0f, 0.0f, 1.0f) * 14.0f) * kDeg2Rad;
+    } else {
+        float y = car_.yaw + orbitYaw_;
+        camPos_ = {car_.x + std::sin(y)*std::cos(orbitPitch_)*orbitDist_,
+                   std::max(car_.y + 0.8f + std::sin(orbitPitch_)*orbitDist_, track_.getTerrainHeight(car_.x, car_.z) + 0.8f),
+                   car_.z + std::cos(y)*std::cos(orbitPitch_)*orbitDist_};
+        camTarget_ = {car_.x, car_.y + 0.85f, car_.z};
+    }
+    camFov_ = expLerp(camFov_, targetFov, 6.0f, dt);
+}
+
+void ApexApp::stepSimOnly(float dt, const VehicleInput& in) {
+    bool finished = false; int chimeHz = 0;
+    float hw = customCar_ ? customCar_->halfW : 1.08f;
+    float hl = customCar_ ? customCar_->halfL : 2.28f;
+    float ox = customCar_ ? fit_.offsetX : 0.0f;
+    float oz = customCar_ ? fit_.offsetZ : 0.0f;
+    float wr = customCar_ ? customCar_->wheelRadius : 0.355f;
+    stepVehiclePhysics(car_, traffic_, smoke_, track_, world_.checkpoints, tune_, in,
+                       hw, hl, ox, oz, wr, hudSnap_.gameState == 1, hudSnap_.timeTrial, dt, finished, chimeHz);
+    if (finished) hudSnap_.gameState = 2;
+    if (chimeHz > 0) audio_.chime((float)chimeHz);
+    timeSec_ += dt;
+    updateCamera(dt);
+}
+
+void ApexApp::setStateForCapture(int gameState, int todIdx, bool corrMode, bool garageOpen,
+                                 float sOffset, float orbitYaw, float orbitPitch, float orbitDist) {
+    hudSnap_.gameState = gameState;
+    hudSnap_.todIdx = todIdx;
+    hudSnap_.corrMode = corrMode;
+    hudSnap_.garageOpen = garageOpen;
+    hudSnap_.garageTab = 0;
+    hudSnap_.toastAlpha = 0.0f; toastTimer_ = 0.0f;
+    if (sOffset >= 0.0f) {
+        auto sp = track_.sampleAtS(sOffset);
+        car_.x = sp.pos.x + sp.right.x * 1.9f;
+        car_.y = sp.pos.y;
+        car_.z = sp.pos.z + sp.right.z * 1.9f;
+        car_.yaw = std::atan2(sp.tan.x, sp.tan.z);
+        car_.pitch = std::asin(clampf(sp.tan.y, -0.4f, 0.4f));
+        camYaw_ = car_.yaw;
+        car_.landmark = track_.getLandmarkName(sp.frac);
+    }
+    orbitYaw_ = orbitYaw; orbitPitch_ = orbitPitch; orbitDist_ = orbitDist;
+    renderer_.markCubeDirty();
+    updateCamera(1.0f);
+}
+
+void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
+    float dt = clampf(rawDt, 0.001f, 0.05f);
+    if (resizeDirty_ || qualityDirty_) {
+        float scale = hudSnap_.quality == 2 ? 1.0f : (hudSnap_.quality == 1 ? 0.85f : 0.72f);
+        uint32_t rw = (uint32_t)(vk.swapExtent.width * scale);
+        uint32_t rh = (uint32_t)(vk.swapExtent.height * scale);
+        renderer_.resizeTargets(vk, rw, rh, hudSnap_.quality);
+        resizeDirty_ = qualityDirty_ = false;
+    }
+
+    // Consume any SAF model import handed off from Android Java UI thread
+    {
+        std::lock_guard<std::mutex> lk(modelMtx_);
+        if (hasPendingModel_) {
+            std::string err;
+            if (!loadCustomModelBytes(vk, pendingModelName_, pendingModelBytes_.data(), pendingModelBytes_.size(), err)) {
+                showToast(err);
+            }
+            hasPendingModel_ = false;
+            pendingModelBytes_.clear();
+        }
+    }
+    if (pendingRebuild_ && rawModel_) rebuildCustomCar(vk);
+
+    // Sync active multi-touch controls
+    hudSnap_.leftPressed = hudSnap_.rightPressed = hudSnap_.brkPressed = hudSnap_.nosPressed = hudSnap_.gasPressed = false;
+    for (const auto& kv : activeTouchBtns_) {
+        if (kv.second == 1) hudSnap_.leftPressed = true;
+        else if (kv.second == 2) hudSnap_.rightPressed = true;
+        else if (kv.second == 3) hudSnap_.brkPressed = true;
+        else if (kv.second == 4) hudSnap_.nosPressed = true;
+        else if (kv.second == 5) hudSnap_.gasPressed = true;
+    }
+
+    if (!hudSnap_.paused) {
+        VehicleInput in;
+        in.gas = (keyW_ || hudSnap_.gasPressed) ? 1.0f : 0.0f;
+        in.brk = (keyS_ || hudSnap_.brkPressed) ? 1.0f : 0.0f;
+        in.left = (keyA_ || hudSnap_.leftPressed) ? 1.0f : 0.0f;
+        in.right = (keyD_ || hudSnap_.rightPressed) ? 1.0f : 0.0f;
+        in.handbrake = keySpace_;
+        in.boost = (keyShift_ || hudSnap_.nosPressed);
+        stepSimOnly(dt, in);
+        audio_.update(car_.rpm, car_.speed, in.gas > 0 ? in.gas : (in.brk > 0 && car_.vForward < -0.4f ? 0.5f : 0.0f),
+                      car_.slip, hudSnap_.gameState == 1, tune_.enginePitch);
+    }
+
+    fpsAcc_ += dt; fpsN_++;
+    if (fpsAcc_ >= 0.45f) { hudSnap_.fps = (float)fpsN_ / fpsAcc_; fpsAcc_ = 0.0f; fpsN_ = 0; }
+    if (toastTimer_ > 0.0f) {
+        toastTimer_ -= dt;
+        hudSnap_.toastAlpha = clampf(toastTimer_ * 2.0f, 0.0f, 1.0f);
+    } else hudSnap_.toastAlpha = 0.0f;
+
+    forest_.updateGrassRing(vk, track_, car_.x, car_.z, hudSnap_.quality, timeSec_ * 1000.0);
+    hud_.build((float)vk.swapExtent.width, (float)vk.swapExtent.height, hudSnap_, car_, track_, traffic_, fit_, tune_);
+    hud_.upload(vk);
+
+    RenderState rs;
+    rs.todIdx = hudSnap_.todIdx;
+    rs.paintIdx = hudSnap_.paintIdx;
+    rs.quality = hudSnap_.quality;
+    rs.aoOn = hudSnap_.aoOn;
+    rs.cloudsOn = hudSnap_.cloudsOn;
+    rs.corrMode = hudSnap_.corrMode;
+    rs.timeTrial = hudSnap_.timeTrial;
+    rs.racing = (hudSnap_.gameState == 1);
+    rs.timeSec = timeSec_;
+    rs.camFov = camFov_;
+    rs.camPos = camPos_;
+    rs.camTarget = camTarget_;
+
+    renderer_.renderFrame(vk, swapImgIdx, rs, car_, fit_, customCar_ ? &(*customCar_) : nullptr,
+                          traffic_, smoke_, world_, forest_, carMeshes_, tex_, hud_);
+}
+
+} // namespace apex

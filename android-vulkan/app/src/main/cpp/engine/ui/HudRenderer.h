@@ -1,0 +1,100 @@
+#pragma once
+#include "../vk/VkContext.h"
+#include "../scene/Track.h"
+#include "../physics/VehiclePhysics.h"
+#include "../assets/ModelImporter.h"
+#include <vector>
+#include <string>
+
+namespace apex {
+
+struct UIVertex {
+    float x, y, u, v;
+    float r, g, b, a;
+    float mode, rad, w, h;
+    float e0, e1, e2, e3;
+};
+static_assert(sizeof(UIVertex) == 64, "UIVertex must be 64 bytes matching ui.vert");
+
+enum class UIAction {
+    None, StartRace, StartCruise, Menu, TogglePause, ToggleAO, CycleCam, CycleTod,
+    ToggleClouds, ToggleSfx, ToggleBgm, ToggleGarage, CloseGarage, Respawn,
+    SelectPaint, SelectQual, PickModel, ToggleCorrMode, Flip180, YawM90, YawP90,
+    PitchP90, RollP90, AutoGround, ResetAlign, RestoreStock,
+    PresetStock, PresetDrift, PresetHyper, PresetRally, PresetCruiser,
+    TabModel, TabTune, ToggleInvSpin, ToggleSwapSteer, CycleWheelMode, ToggleSwatchPaint,
+    RetryRace, FreeCruise
+};
+
+struct UIHitRect {
+    float x, y, w, h;
+    UIAction action;
+    int param = 0;
+};
+
+struct UISliderState {
+    float x, y, w, h;
+    float minV, maxV;
+    float* target;
+    bool triggersRebuild;
+};
+
+struct HudSnapshot {
+    int gameState = 0; // 0 title, 1 racing, 2 finished
+    bool timeTrial = true;
+    int todIdx = 0;
+    int paintIdx = 0;
+    int quality = 1;
+    int camMode = 0;
+    bool aoOn = true;
+    bool cloudsOn = true;
+    bool paused = false;
+    bool sfxMuted = false;
+    bool bgmMuted = false;
+    bool garageOpen = false;
+    int garageTab = 0; // 0 model, 1 tune
+    bool corrMode = false;
+    float fps = 60.0f;
+    std::string toast;
+    float toastAlpha = 0.0f;
+    std::string modelName = "STOCK APEX GT";
+    uint32_t modelTris = 0;
+    int modelWheels = 4;
+    Vec3 modelDims{2.0f, 1.2f, 4.6f};
+    bool leftPressed = false, rightPressed = false, brkPressed = false, nosPressed = false, gasPressed = false;
+    bool touchVisible = true;
+};
+
+class HudRenderer {
+public:
+    bool init(VkContext& vk);
+    void destroy(VkContext& vk);
+    void build(float W, float H, const HudSnapshot& hs, const CarState& car,
+               const TrackData& track, const std::vector<TrafficCar>& traffic,
+               FitOptions& fit, TuningParams& tune);
+
+    const std::vector<UIVertex>& vertices() const { return verts_; }
+    const std::vector<UIHitRect>& hitRects() const { return hits_; }
+    const std::vector<UIHitRect>& touchRects() const { return touchHits_; }
+    const std::vector<UISliderState>& sliders() const { return sliders_; }
+    void upload(VkContext& vk);
+    GpuBuffer vertexBuf;
+    uint32_t maxVerts = 24000;
+    uint32_t activeVerts = 0;
+
+private:
+    std::vector<UIVertex> verts_;
+    std::vector<UIHitRect> hits_;
+    std::vector<UIHitRect> touchHits_;
+    std::vector<UISliderState> sliders_;
+
+    void pushRect(float x, float y, float w, float h, Vec4 col, float rad = 10.0f, float border = 1.0f, float bAlpha = 0.22f);
+    void pushButton(float x, float y, float w, float h, const char* label, bool active, UIAction act, int param = 0, Vec4 activeTint = {0.96f,0.62f,0.04f,0.88f});
+    void pushSolidTri(Vec2 a, Vec2 b, Vec2 c, Vec4 col);
+    void pushLine(Vec2 a, Vec2 b, float thick, Vec4 col);
+    void pushArc(float cx, float cy, float r, float thickNorm, float fillFrac, Vec4 col);
+    void pushText(float x, float y, float scale, const char* text, Vec4 col, bool centerX = false, float boxW = 0.0f);
+    void pushSlider(float x, float y, float w, const char* label, float val, float minV, float maxV, const char* valStr, float* ptr, bool rebuild);
+};
+
+} // namespace apex

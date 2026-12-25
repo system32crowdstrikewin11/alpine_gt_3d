@@ -1,0 +1,97 @@
+#pragma once
+#include "../platform/Platform.h"
+#include "../vk/VkContext.h"
+#include "../assets/ProceduralTextures.h"
+#include "../assets/ModelImporter.h"
+#include "../scene/Track.h"
+#include "../scene/Forest.h"
+#include "../scene/VehicleMeshes.h"
+#include "../physics/VehiclePhysics.h"
+#include "../audio/AudioEngine.h"
+#include "../ui/HudRenderer.h"
+#include "../renderer/ApexRenderer.h"
+#include <unordered_map>
+#include <optional>
+#include <mutex>
+
+namespace apex {
+
+class ApexApp {
+public:
+    bool init(const PlatformIO& io, VkContext& vk, bool enableAudio = true);
+    void shutdown(VkContext& vk);
+    void onResize(VkContext& vk, uint32_t w, uint32_t h);
+    void tickAndRender(VkContext& vk, float dt, uint32_t swapImgIdx);
+
+    void onPointerDown(int32_t pointerId, float x, float y);
+    void onPointerMove(int32_t pointerId, float x, float y);
+    void onPointerUp(int32_t pointerId, float x, float y);
+    void onKey(int keyCode, bool down); // ASCII/simple codes or AKEYCODE
+    void onModelPicked(const std::string& fileName, std::vector<uint8_t> bytes);
+
+    // Public helpers for headless verification tests
+    bool loadCustomModelBytes(VkContext& vk, const std::string& name, const uint8_t* data, size_t size, std::string& err);
+    void applyAction(VkContext& vk, UIAction act, int param = 0);
+    void setStateForCapture(int gameState, int todIdx, bool corrMode, bool garageOpen, float sOffset, float orbitYaw, float orbitPitch, float orbitDist);
+    void stepSimOnly(float dt, const VehicleInput& input);
+
+    const CarState& car() const { return car_; }
+    const HudSnapshot& hudState() const { return hudSnap_; }
+    FitOptions& fitOptions() { return fit_; }
+    TuningParams& tuning() { return tune_; }
+
+private:
+    void showToast(const std::string& msg, float dur = 2.0f);
+    void rebuildCustomCar(VkContext& vk);
+    void saveTuning();
+    void loadTuning();
+    void saveModelFix();
+    bool loadModelFix(const std::string& name);
+    void updateCamera(float dt);
+    void dispatchUIAction(VkContext* vkOpt, UIAction act, int param);
+
+    PlatformIO io_;
+    TextureSet tex_;
+    TrackData track_;
+    WorldMeshes world_;
+    ForestMeshes forest_;
+    CarMeshes carMeshes_;
+    HudRenderer hud_;
+    ApexRenderer renderer_;
+    AudioEngine audio_;
+
+    std::vector<TrafficCar> traffic_;
+    std::vector<SmokePuff> smoke_;
+    CarState car_;
+    HudSnapshot hudSnap_;
+    FitOptions fit_;
+    TuningParams tune_ = kPresetStock;
+
+    std::optional<RawModel> rawModel_;
+    std::optional<AdaptedCar> customCar_;
+    bool pendingRebuild_ = false;
+    std::mutex modelMtx_;
+    bool hasPendingModel_ = false;
+    std::string pendingModelName_;
+    std::vector<uint8_t> pendingModelBytes_;
+
+    // Camera state (zero-lag car-relative chase cam!)
+    Vec3 camPos_{0,16,500}, camTarget_{0,15,495};
+    float camYaw_ = 0.0f, camBack_ = 6.2f, camH_ = 2.15f, camSwing_ = 0.0f, camFov_ = 54.0f * kDeg2Rad;
+    float orbitYaw_ = 2.32f, orbitPitch_ = 0.16f, orbitDist_ = 7.4f;
+
+    // Input state with true multi-touch pointer ID tracking
+    std::unordered_map<int32_t, int> activeTouchBtns_; // pointerId -> touch code (1=L,2=R,3=BRK,4=NOS,5=GAS)
+    std::unordered_map<int32_t, UISliderState*> activeSliders_;
+    int32_t orbitPointerId_ = -1;
+    float orbitLastX_ = 0, orbitLastY_ = 0;
+    bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keySpace_ = false, keyShift_ = false;
+
+    float timeSec_ = 0.0f, toastTimer_ = 0.0f, fpsAcc_ = 0.0f;
+    int fpsN_ = 0;
+    bool qualityDirty_ = false;
+    bool resizeDirty_ = false;
+    uint32_t pendingW_ = 1280, pendingH_ = 720;
+};
+
+} // namespace apex

@@ -1,0 +1,11 @@
+build/
+**/build/
+**/out/
+.gradle/
+*.keystore
+*.jks
+*.o
+*.a
+*.so
+*.tmp
+.DS_Store

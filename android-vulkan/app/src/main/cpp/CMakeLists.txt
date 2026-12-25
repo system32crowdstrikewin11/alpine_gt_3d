@@ -1,0 +1,56 @@
+cmake_minimum_required(VERSION 3.22)
+project(ApexEngine LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(ENGINE_SOURCES
+    engine/platform/Platform.cpp
+    engine/vk/VkContext.cpp
+    engine/assets/ProceduralTextures.cpp
+    engine/assets/ModelImporter.cpp
+    engine/scene/Track.cpp
+    engine/scene/Forest.cpp
+    engine/scene/VehicleMeshes.cpp
+    engine/physics/VehiclePhysics.cpp
+    engine/audio/AudioEngine.cpp
+    engine/ui/HudRenderer.cpp
+    engine/renderer/ApexRenderer.cpp
+    engine/app/ApexApp.cpp
+)
+
+if(ANDROID)
+    # Build android_native_app_glue static lib from NDK
+    add_library(native_app_glue STATIC
+        ${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c
+    )
+    target_include_directories(native_app_glue PUBLIC
+        ${ANDROID_NDK}/sources/android/native_app_glue
+    )
+
+    add_library(apexpass SHARED
+        ${ENGINE_SOURCES}
+        engine/platform/android_main.cpp
+    )
+    target_compile_options(apexpass PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+    target_link_options(apexpass PRIVATE -u ANativeActivity_onCreate -Wl,-z,max-page-size=16384)
+    target_include_directories(apexpass PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(apexpass
+        native_app_glue
+        vulkan
+        aaudio
+        android
+        log
+        m
+    )
+else()
+    find_package(Vulkan REQUIRED)
+    add_executable(apex_headless
+        ${ENGINE_SOURCES}
+        ../../../tests/headless_main.cpp
+    )
+    target_compile_options(apex_headless PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+    target_include_directories(apex_headless PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(apex_headless Vulkan::Vulkan pthread m)
+endif()

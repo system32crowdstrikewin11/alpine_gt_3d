@@ -1,0 +1,37 @@
+#pragma once
+#include "../vk/VkContext.h"
+#include <vector>
+
+namespace apex {
+
+struct WheelOffset {
+    float x, y, z;
+    bool front;
+    float side;
+};
+
+struct CarPaint {
+    const char* name;
+    Vec3 base;
+    Vec3 flake;
+    float metal;
+    float rough;
+};
+
+struct CarMeshes {
+    GpuMesh body, glass, trim, chrome, head, tail;
+    GpuMesh tire, rim, brake;
+    GpuMesh tfBody, tfGlass;
+    GpuMesh flameOuter, flameInner, cone;
+    GpuMesh smokeQuad, fwdArrow;
+    std::vector<WheelOffset> wheelOffsets;
+    std::vector<float> exhaustXs;
+
+    void destroy(VkContext& vk);
+};
+
+extern const CarPaint kCarPaints[6];
+
+CarMeshes buildVehicleMeshes(VkContext& vk);
+
+} // namespace apex
