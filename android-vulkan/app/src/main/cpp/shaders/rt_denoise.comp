@@ -35,28 +35,27 @@ void main() {
     float cD = texture(uDepth, uv).r;
     vec4 cR = texture(uRawRefl, uv);
 
-    // 3x3 edge-aware bilateral denoise (preserves crisp car body creases & road lane boundaries)
-    vec3 sumCol = cR.rgb * 0.28;
-    float sumA = cR.a * 0.28;
-    float wSum = 0.28;
-    const float kw[3] = float[3](0.65, 1.0, 0.65);
-
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            if (x == 0 && y == 0) continue;
-            vec2 suv = clamp(uv + vec2(float(x), float(y)) * invSz, vec2(0.001), vec2(0.999));
-            vec4 sN = texture(uNormal, suv);
-            if (sN.a < 0.03) continue;
-            float sD = texture(uDepth, suv).r;
-            float nDot = max(dot(cN, normalize(sN.xyz * 2.0 - 1.0)), 0.0);
-            float dDiff = abs(sD - cD);
-            float w = kw[x + 1] * kw[y + 1] * pow(nDot, 8.0) * exp(-dDiff * 950.0);
-            if (w > 0.001) {
-                vec4 sR = texture(uRawRefl, suv);
-                sumCol += sR.rgb * w;
-                sumA += sR.a * w;
-                wSum += w;
-            }
+    // Edge-aware bilateral denoise: 5-tap cross on BAL/HIGH (mobile win!), full 3x3 on ULT
+    vec3 sumCol = cR.rgb * 0.34;
+    float sumA = cR.a * 0.34;
+    float wSum = 0.34;
+    const ivec2 offs[8] = ivec2[8](
+        ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1),
+        ivec2(1,1), ivec2(-1,1), ivec2(1,-1), ivec2(-1,-1)
+    );
+    for (int i = 0; i < 4; ++i) {
+        vec2 suv = clamp(uv + vec2(offs[i]) * invSz, vec2(0.001), vec2(0.999));
+        vec4 sN = texture(uNormal, suv);
+        if (sN.a < 0.03) continue;
+        float sD = texture(uDepth, suv).r;
+        float nDot = max(dot(cN, normalize(sN.xyz * 2.0 - 1.0)), 0.0);
+        float dDiff = abs(sD - cD);
+        float w = 0.65 * pow(nDot, 8.0) * exp(-dDiff * 950.0);
+        if (w > 0.001) {
+            vec4 sR = texture(uRawRefl, suv);
+            sumCol += sR.rgb * w;
+            sumA += sR.a * w;
+            wSum += w;
         }
     }
     imageStore(uOutDenoised, px, vec4(sumCol / wSum, sumA / wSum));

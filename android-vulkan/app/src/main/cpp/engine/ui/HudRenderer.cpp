@@ -126,7 +126,7 @@ static void fmtTime(float t, char* buf, size_t sz) {
 
 void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const CarState& car,
                         const TrackData& track, const std::vector<TrafficCar>& traffic,
-                        FitOptions& fit, TuningParams& tune) {
+                        FitOptions& fit, TuningParams& tune, float& resScaleRef) {
     verts_.clear();
     hits_.clear();
     touchHits_.clear();
@@ -139,10 +139,14 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
     const float s = uiScale_;
 
     const char* todNames[] = {"GOLDEN", "DAY", "SUNSET", "BLUE HR"};
+    const char* wthNames[] = {"CLEAR", "RAIN", "STORM", "FOG", "SNOW"};
     const char* camNames[] = {"CHASE", "HOOD", "ORBIT"};
+    const char* upNames[]  = {"UP:OFF", "UP:FSR3", "UP:SGSR2"};
+    const char* locName = kShowcaseSpots[std::clamp(hs.locIdx, 0, kShowcaseCount - 1)].name;
     const Vec4 glass{0.04f, 0.06f, 0.11f, 0.68f};
     const Vec4 amber{0.96f, 0.62f, 0.04f, 0.94f};
     const Vec4 emerald{0.06f, 0.72f, 0.50f, 0.92f};
+    const Vec4 cyan{0.16f, 0.70f, 0.95f, 0.92f};
     const Vec4 cream{0.99f, 0.90f, 0.54f, 1.0f};
     char buf[128];
 
@@ -150,9 +154,9 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
         // ---- TITLE SCREEN ----
         pushText(24, 20, 4.4f, "APEX PASS", {0.0f,0.0f,0.0f,0.52f});
         pushText(22, 18, 4.4f, "APEX PASS", {1,1,1,0.99f});
-        const char* sub = hs.rtSupported ? "ALPINE GT * HW RT + FSR3 + FG" : (hs.computeSupported ? "ALPINE GT * COMPUTE RT + FSR3 + FG" : "ALPINE HIGHWAY GT * VULKAN ULTRA");
-        pushText(25.5f, 63.5f, 1.55f, sub, {0.0f,0.0f,0.0f,0.50f});
-        pushText(24, 62, 1.55f, sub, {0.95f,0.97f,1.0f,0.94f});
+        const char* sub = hs.rtSupported ? "ALPINE GT * HW-RT + FSR3.1.4 + SGSR2" : (hs.computeSupported ? "ALPINE GT * WORLD CS-RT + FSR3.1.4 + SGSR2" : "ALPINE HIGHWAY GT * VULKAN ULTRA");
+        pushText(25.5f, 63.5f, 1.50f, sub, {0.0f,0.0f,0.0f,0.50f});
+        pushText(24, 62, 1.50f, sub, {0.95f,0.97f,1.0f,0.94f});
 
         if (!hs.garageOpen) {
             std::snprintf(buf, sizeof(buf), "%d FPS", (int)std::round(hs.fps));
@@ -161,98 +165,108 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
             pushButton(W - 190, 18, 86, 30, hs.paused ? "RESUME" : "PHOTO", hs.paused, UIAction::TogglePause);
         }
 
-        // Bottom glass config bar (expanded cleanly for RT mode, FSR3 & FG pills)
-        float cw = std::min(786.0f, W - 232.0f), ch = 128.0f, cx = 16.0f, cy = H - ch - 16.0f;
-        pushRect(cx, cy, cw, ch, {0.03f,0.05f,0.09f,0.74f}, 14.0f, 1.1f, 0.26f);
-        pushText(cx + 12, cy + 10, 1.1f, "MODE", {0.72f,0.78f,0.88f,0.88f});
-        pushButton(cx + 12, cy + 25, 88, 32, "TIME TRIAL", hs.timeTrial, UIAction::StartRace);
-        pushButton(cx + 105, cy + 25, 76, 32, "CRUISE", !hs.timeTrial, UIAction::StartCruise);
+        // Bottom glass config bar (packed cleanly with RT, Upscaler, Res Scale, FG, Weather & Showcase Location)
+        float cw = std::min(830.0f, W - 218.0f), ch = 128.0f, cx = 14.0f, cy = H - ch - 14.0f;
+        pushRect(cx, cy, cw, ch, {0.03f,0.05f,0.09f,0.76f}, 14.0f, 1.1f, 0.28f);
+        pushText(cx + 10, cy + 9, 1.05f, "MODE", {0.72f,0.78f,0.88f,0.88f});
+        pushButton(cx + 10, cy + 24, 84, 32, "TIME TRIAL", hs.timeTrial, UIAction::StartRace);
+        pushButton(cx + 98, cy + 24, 68, 32, "CRUISE", !hs.timeTrial, UIAction::StartCruise);
 
-        pushText(cx + 190, cy + 10, 1.1f, "SKY ATMOSPHERE", {0.72f,0.78f,0.88f,0.88f});
+        pushText(cx + 176, cy + 9, 1.05f, "SKY ATMOSPHERE", {0.72f,0.78f,0.88f,0.88f});
         for (int ti = 0; ti < 4; ++ti) {
-            pushButton(cx + 190 + ti * 70.0f, cy + 25, 65, 32, todNames[ti], hs.todIdx == ti, UIAction::CycleTod, ti);
+            pushButton(cx + 176 + ti * 66.0f, cy + 24, 62, 32, todNames[ti], hs.todIdx == ti, UIAction::CycleTod, ti);
         }
 
-        pushText(cx + 478, cy + 10, 1.1f, "QUALITY", {0.72f,0.78f,0.88f,0.88f});
+        pushText(cx + 446, cy + 9, 1.05f, "QUALITY", {0.72f,0.78f,0.88f,0.88f});
         const char* qn[] = {"BAL", "HIGH", "ULT"};
         for (int qi = 0; qi < 3; ++qi) {
-            pushButton(cx + 478 + qi * 56.0f, cy + 25, 51, 32, qn[qi], hs.quality == qi, UIAction::SelectQual, qi);
+            pushButton(cx + 446 + qi * 50.0f, cy + 24, 46, 32, qn[qi], hs.quality == qi, UIAction::SelectQual, qi);
         }
-        pushButton(cx + 650, cy + 25, 124, 32, "GARAGE & TUNE", hs.garageOpen, UIAction::ToggleGarage);
+        pushText(cx + 602, cy + 9, 1.05f, "WEATHER", {0.72f,0.78f,0.88f,0.88f});
+        pushButton(cx + 602, cy + 24, 82, 32, wthNames[std::clamp(hs.weatherIdx, 0, 4)], hs.weatherIdx > 0, UIAction::CycleWeather, 0, cyan);
+        pushButton(cx + 690, cy + 24, 130, 32, "GARAGE & TUNE", hs.garageOpen, UIAction::ToggleGarage);
 
-        pushText(cx + 12, cy + 68, 1.1f, "FINISH", {0.72f,0.78f,0.88f,0.88f});
+        pushText(cx + 10, cy + 66, 1.05f, "FINISH", {0.72f,0.78f,0.88f,0.88f});
         for (int pi = 0; pi < 6; ++pi) {
             Vec3 pc = kCarPaints[pi].base;
-            float sx = cx + 12 + pi * 30.0f, sy = cy + 85;
-            pushRect(sx, sy, 24, 24, {pc.x,pc.y,pc.z,1.0f}, 12.0f,
+            float sx = cx + 10 + pi * 26.5f, sy = cy + 84;
+            pushRect(sx, sy, 22, 22, {pc.x,pc.y,pc.z,1.0f}, 11.0f,
                      hs.paintIdx == pi ? 2.5f : 1.0f, hs.paintIdx == pi ? 0.96f : 0.40f);
-            hits_.push_back({sx * s, sy * s, 24.0f * s, 24.0f * s, UIAction::SelectPaint, pi});
+            hits_.push_back({sx * s, sy * s, 22.0f * s, 22.0f * s, UIAction::SelectPaint, pi});
         }
         const char* rtLbl = hs.rtMode == 1 ? "RT: HW" : (hs.rtMode == 2 ? "RT: CS" : "RT: OFF");
-        const char* fsrLbls[] = {"FSR: OFF", "FSR: QUA", "FSR: BAL", "FSR: PRF"};
-        pushButton(cx + 198, cy + 78, 86, 34, rtLbl, hs.rtMode > 0, UIAction::ToggleRT, 0, emerald);
-        pushButton(cx + 289, cy + 78, 96, 34, fsrLbls[std::clamp(hs.fsrMode, 0, 3)], hs.fsrMode > 0, UIAction::ToggleFSR, 0, emerald);
-        pushButton(cx + 390, cy + 78, 80, 34, hs.frameGenOn ? "FG: ON" : "FG: OFF", hs.frameGenOn, UIAction::ToggleFG, 0, emerald);
-        pushButton(cx + 475, cy + 78, 86, 34, hs.ssrOn ? "SSR: ON" : "SSR: OFF", hs.ssrOn, UIAction::ToggleSSR, 0, emerald);
-        pushButton(cx + 566, cy + 78, 96, 34, hs.cloudsOn ? "CLOUDS" : "NO CLD", hs.cloudsOn, UIAction::ToggleClouds);
-        pushButton(cx + 667, cy + 78, 107, 34, hs.bgmMuted ? "BGM OFF" : "BGM ON", !hs.bgmMuted, UIAction::ToggleBgm);
+        std::snprintf(buf, sizeof(buf), "RES:%d%%", (int)std::round(hs.resScale * 100.0f));
+        char locBtn[32];
+        std::snprintf(locBtn, sizeof(locBtn), "LOC:%s", locName);
+        pushButton(cx + 178, cy + 78, 76, 34, rtLbl, hs.rtMode > 0, UIAction::ToggleRT, 0, emerald);
+        pushButton(cx + 258, cy + 78, 88, 34, upNames[std::clamp(hs.upMode, 0, 2)], hs.upMode > 0, UIAction::CycleUpscaler, 0, emerald);
+        pushButton(cx + 350, cy + 78, 80, 34, buf, hs.resScale < 0.99f, UIAction::CycleResScale, 0, cyan);
+        pushButton(cx + 434, cy + 78, 74, 34, hs.frameGenOn ? "FG: ON" : "FG: OFF", hs.frameGenOn, UIAction::ToggleFG, 0, emerald);
+        pushButton(cx + 512, cy + 78, 116, 34, locBtn, hs.locIdx > 0, UIAction::CycleLocation, 0, cyan);
+        pushButton(cx + 632, cy + 78, 74, 34, hs.cloudsOn ? "CLOUDS" : "NO CLD", hs.cloudsOn, UIAction::ToggleClouds);
+        pushButton(cx + 710, cy + 78, 66, 34, hs.bgmMuted ? "BGM X" : "BGM", !hs.bgmMuted, UIAction::ToggleBgm);
+        pushButton(cx + 780, cy + 78, 42, 34, hs.sfxMuted ? "X" : "SFX", !hs.sfxMuted, UIAction::ToggleSfx);
 
         // Start Driving CTA
-        pushButton(W - 208, H - 86, 190, 68, "START DRIVING", true, hs.timeTrial ? UIAction::StartRace : UIAction::StartCruise, 0, amber);
+        pushButton(W - 196, H - 84, 182, 68, "START DRIVING", true, hs.timeTrial ? UIAction::StartRace : UIAction::StartCruise, 0, amber);
     } else {
         // ---- DRIVING HUD ----
         // Top-left compact stats card (single-line values!)
-        pushRect(14, 12, 286, 54, glass, 12.0f, 1.1f, 0.25f);
+        pushRect(14, 12, 278, 54, glass, 12.0f, 1.1f, 0.25f);
         if (hs.timeTrial) {
             fmtTime(car.raceTime, buf, sizeof(buf));
             pushText(24, 21, 1.08f, "TIME", {0.72f,0.78f,0.88f,0.88f});
             pushText(24, 36, 1.72f, buf, {1,1,1,1});
             std::snprintf(buf, sizeof(buf), "%d / %d", car.lap, car.maxLap);
-            pushText(132, 21, 1.08f, "LAP", {0.72f,0.78f,0.88f,0.88f});
-            pushText(132, 36, 1.72f, buf, cream);
+            pushText(130, 21, 1.08f, "LAP", {0.72f,0.78f,0.88f,0.88f});
+            pushText(130, 36, 1.72f, buf, cream);
             if (car.bestLap > 0.0f) fmtTime(car.bestLap, buf, sizeof(buf));
             else std::strcpy(buf, "--:--.--");
-            pushText(202, 21, 1.08f, "BEST", {0.72f,0.78f,0.88f,0.88f});
-            pushText(202, 36, 1.72f, buf, {1,1,1,1});
+            pushText(198, 21, 1.08f, "BEST", {0.72f,0.78f,0.88f,0.88f});
+            pushText(198, 36, 1.72f, buf, {1,1,1,1});
         } else {
             std::snprintf(buf, sizeof(buf), car.combo > 0 ? "X%d" : "-", car.combo);
             pushText(24, 21, 1.08f, "COMBO", {0.72f,0.78f,0.88f,0.88f});
             pushText(24, 36, 1.72f, buf, cream);
             std::snprintf(buf, sizeof(buf), "%d", car.nearMisses);
-            pushText(112, 21, 1.08f, "NEAR MISS", {0.72f,0.78f,0.88f,0.88f});
-            pushText(112, 36, 1.72f, buf, {1,1,1,1});
+            pushText(110, 21, 1.08f, "NEAR MISS", {0.72f,0.78f,0.88f,0.88f});
+            pushText(110, 36, 1.72f, buf, {1,1,1,1});
             std::snprintf(buf, sizeof(buf), "%d KMH", (int)std::round(car.peakSpeed));
-            pushText(202, 21, 1.08f, "PEAK", {0.72f,0.78f,0.88f,0.88f});
-            pushText(202, 36, 1.72f, buf, {1,1,1,1});
+            pushText(198, 21, 1.08f, "PEAK", {0.72f,0.78f,0.88f,0.88f});
+            pushText(198, 36, 1.72f, buf, {1,1,1,1});
         }
 
-        // Top-right HUD quick action pills (2 compact rows if needed so zero overlap with stats card!)
+        // Top-right HUD quick action pills (2 compact rows, generous gap from stats card!)
         float ax = W - 12.0f;
         auto topBtn = [&](const char* lbl, float bw, bool act, UIAction a, Vec4 tint = {0.96f,0.62f,0.04f,0.88f}, float rowY = 12.0f) {
             ax -= bw + 4.0f;
-            pushButton(ax, rowY, bw, 32, lbl, act, a, 0, tint);
+            pushButton(ax, rowY, bw, 31, lbl, act, a, 0, tint);
         };
-        topBtn("MENU", 52, false, UIAction::Menu);
-        topBtn(hs.bgmMuted ? "BGM X" : "BGM", 48, !hs.bgmMuted, UIAction::ToggleBgm);
-        topBtn(hs.sfxMuted ? "SFX X" : "SFX", 48, !hs.sfxMuted, UIAction::ToggleSfx);
-        topBtn(hs.paused ? "PLAY" : "PAUSE", 54, hs.paused, UIAction::TogglePause);
-        topBtn("TUNE", 50, hs.garageOpen, UIAction::ToggleGarage);
-        topBtn(todNames[hs.todIdx], 64, false, UIAction::CycleTod);
-        topBtn(camNames[hs.camMode], 54, false, UIAction::CycleCam);
-        topBtn("RST", 40, false, UIAction::Respawn);
+        topBtn("MENU", 50, false, UIAction::Menu);
+        topBtn(hs.bgmMuted ? "BGM X" : "BGM", 46, !hs.bgmMuted, UIAction::ToggleBgm);
+        topBtn(hs.sfxMuted ? "SFX X" : "SFX", 46, !hs.sfxMuted, UIAction::ToggleSfx);
+        topBtn(hs.paused ? "PLAY" : "PAUSE", 52, hs.paused, UIAction::TogglePause);
+        topBtn("TUNE", 48, hs.garageOpen, UIAction::ToggleGarage);
+        topBtn(locName, 74, hs.locIdx > 0, UIAction::CycleLocation, cyan);
+        topBtn(todNames[hs.todIdx], 62, false, UIAction::CycleTod);
+        topBtn(camNames[hs.camMode], 52, false, UIAction::CycleCam);
+        topBtn("RST", 38, false, UIAction::Respawn);
 
-        // Compact second row for RT / FSR3 / FG / AO / live FPS badge
+        // Compact second row for RT / Upscaler / Res Scale / FG / Weather / AO / live FPS badge
         ax = W - 12.0f;
         std::snprintf(buf, sizeof(buf), "%dFPS", (int)std::round(hs.fps));
-        ax -= 56.0f;
-        pushRect(ax, 48.0f, 52.0f, 28.0f, glass, 8.0f, 1.0f, 0.24f);
-        pushText(ax, 57.0f, 1.1f, buf, cream, true, 52.0f);
+        ax -= 54.0f;
+        pushRect(ax, 47.0f, 50.0f, 28.0f, glass, 8.0f, 1.0f, 0.24f);
+        pushText(ax, 56.0f, 1.1f, buf, cream, true, 50.0f);
         const char* rtS = hs.rtMode == 1 ? "RT:HW" : (hs.rtMode == 2 ? "RT:CS" : "RT:0");
-        const char* fsrS[] = {"FSR:0", "FSR:Q", "FSR:B", "FSR:P"};
-        topBtn(hs.aoOn ? "AO" : "AO X", 44, hs.aoOn, UIAction::ToggleAO, amber, 48.0f);
-        topBtn(hs.frameGenOn ? "FG:ON" : "FG:0", 54, hs.frameGenOn, UIAction::ToggleFG, emerald, 48.0f);
-        topBtn(fsrS[std::clamp(hs.fsrMode, 0, 3)], 58, hs.fsrMode > 0, UIAction::ToggleFSR, emerald, 48.0f);
-        topBtn(rtS, 58, hs.rtMode > 0, UIAction::ToggleRT, emerald, 48.0f);
+        char resS[20];
+        std::snprintf(resS, sizeof(resS), "R:%d%%", (int)std::round(hs.resScale * 100.0f));
+        topBtn(hs.aoOn ? "AO" : "AO X", 42, hs.aoOn, UIAction::ToggleAO, amber, 47.0f);
+        topBtn(wthNames[std::clamp(hs.weatherIdx, 0, 4)], 60, hs.weatherIdx > 0, UIAction::CycleWeather, cyan, 47.0f);
+        topBtn(hs.frameGenOn ? "FG:ON" : "FG:0", 52, hs.frameGenOn, UIAction::ToggleFG, emerald, 47.0f);
+        topBtn(resS, 54, hs.resScale < 0.99f, UIAction::CycleResScale, cyan, 47.0f);
+        topBtn(upNames[std::clamp(hs.upMode, 0, 2)], 72, hs.upMode > 0, UIAction::CycleUpscaler, emerald, 47.0f);
+        topBtn(rtS, 56, hs.rtMode > 0, UIAction::ToggleRT, emerald, 47.0f);
 
         // Bottom-left Minimap (cleanly lifted above large touch controls!)
         float liftY = hs.touchVisible ? 98.0f : 16.0f;
@@ -406,7 +420,13 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
             std::snprintf(buf, sizeof(buf), "%.2fX", tune.enginePitch);
             pushSlider(x1, y, colW, "ENG PITCH", tune.enginePitch, 0.6f, 1.6f, buf, &tune.enginePitch, false);
             std::snprintf(buf, sizeof(buf), "%.2fX", tune.nitroRegen);
-            pushSlider(x2, y, colW, "NOS REGEN", tune.nitroRegen, 0.3f, 3.0f, buf, &tune.nitroRegen, false);
+            pushSlider(x2, y, colW, "NOS REGEN", tune.nitroRegen, 0.3f, 3.0f, buf, &tune.nitroRegen, false); y += 38.0f;
+            std::snprintf(buf, sizeof(buf), "%d%%", (int)std::round(resScaleRef * 100.0f));
+            pushSlider(dx + 14, y, dw - 28, "RES SCALE", resScaleRef, 0.50f, 1.00f, buf, &resScaleRef, false); y += 36.0f;
+            pushRect(dx + 14, y, dw - 28, 36, {1,1,1,0.06f}, 8.0f, 1.0f, 0.16f);
+            std::snprintf(buf, sizeof(buf), "RENDER %uX%u -> OUT %uX%u", hs.renderW, hs.renderH, hs.outW, hs.outH);
+            pushText(dx + 22, y + 7, 1.04f, buf, cream);
+            pushText(dx + 22, y + 21, 0.96f, "UP: FSR 3.1.4 / SGSR2 * FG: AMD FSR 3.1.4", {0.72f,0.78f,0.88f,0.86f});
         }
     }
 

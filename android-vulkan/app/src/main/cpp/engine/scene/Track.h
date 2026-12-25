@@ -64,18 +64,38 @@ struct TrackData {
     const char* getLandmarkName(float frac) const;
 };
 
+struct ShowcaseSpot {
+    const char* name;
+    float sPos;
+};
+constexpr int kShowcaseCount = 5;
+extern const ShowcaseSpot kShowcaseSpots[kShowcaseCount];
+
+struct TerrainChunk {
+    GpuMesh mesh;
+    Vec3 aabbMin, aabbMax;
+};
+
+constexpr float kTerrainSpan = 2360.0f;
+
 struct WorldMeshes {
-    GpuMesh terrainMesh;
+    GpuMesh terrainMesh; // full unified mesh for RT BLAS
+    TerrainChunk terrainChunks[16]; // 4x4 frustum-culled chunks for fast raster passes!
+    GpuImage terrainHeightTex; // 256x256 RGBA32F (height, nx, nz, roadMask) for pure world-space CS-RT!
     GpuMesh roadMesh;
     GpuMesh concMesh;
     GpuMesh railMesh;
     GpuMesh lampPostMesh;
     GpuMesh lampBulbMesh;
+    GpuMesh showcaseChromeMesh;
+    GpuMesh showcaseGlassMesh;
+    GpuMesh showcaseGlowMesh;
     GpuMesh lakeMesh;
     GpuMesh riverMesh;
     GpuMesh gateMesh;
     std::vector<Checkpoint> checkpoints;
 
+    void releaseCpuData();
     void destroy(VkContext& vk);
 };
 

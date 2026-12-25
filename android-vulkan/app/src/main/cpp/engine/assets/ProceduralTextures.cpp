@@ -182,184 +182,249 @@ TextureSet buildProceduralTextures(VkContext& vk) {
         ts.noise256 = vk.uploadTextureRGBA8(px.data(), NS, NS, false, true);
     }
 
-    // 3) Exact Web 1024x1024 Highway Asphalt (dusty shoulders, milled rumble grooves, narrow wheel tracks, tar cracks, crisp white/amber lines!)
+    // 3) Upgraded 1024x1024 Highway Asphalt (crisp quartz/basalt aggregate, tar-sealed cracks, oil stain sheen, edge gravel, rumble grooves, weathered paint!)
     {
         const uint32_t RW = 1024, RH = 1024;
         std::vector<uint8_t> alb(RW * RH * 4), nrm(RW * RH * 4), rgh(RW * RH * 4);
+        std::vector<float> hmap(RW * RH);
         const float centers[4] = {0.20f, 0.39f, 0.61f, 0.80f};
         for (uint32_t y = 0; y < RH; ++y) {
             float v = (float)y / RH;
             for (uint32_t x = 0; x < RW; ++x) {
                 float u = (float)x / RW;
-                size_t idx = (y * RW + x) * 4;
+                size_t p = y * RW + x;
+                size_t idx = p * 4;
 
-                float h1 = hash2((float)x * 1.13f, (float)y * 1.13f);
-                float h2 = valueNoise2D(u * 28.0f, v * 28.0f);
-                float macro = valueNoise2D(u * 8.0f, v * 10.0f);
+                float hFine = hash2((float)x * 1.13f, (float)y * 1.13f);
+                float hSparkle = hash2((float)x * 3.77f + 11.0f, (float)y * 3.91f - 7.0f);
+                float hAgg = valueNoise2D(u * 128.0f, v * 128.0f);
+                float hMed = pFbm(u, v, 16, 19);
+                float macro = pFbm(u, v, 4, 31);
 
                 bool isShoulder = (u < 0.095f || u > 0.905f);
-                float base = isShoulder ? 78.0f : 56.0f;
-                base += (h1 - 0.5f) * 26.0f + (h2 - 0.5f) * 14.0f + (macro - 0.5f) * 12.0f;
+                float base = isShoulder ? 82.0f : 52.0f;
+                base += (hFine - 0.5f) * 22.0f + (hAgg - 0.5f) * 20.0f + (hMed - 0.5f) * 18.0f + (macro - 0.5f) * 14.0f;
+                // Quartz/basalt mineral flecks visible at grazing sunlight
+                if (hSparkle > 0.93f) base += 28.0f;
+                else if (hSparkle < 0.06f) base -= 14.0f;
+                float hVal = (hFine * 0.38f + hAgg * 0.42f + hMed * 0.20f) * 0.65f;
 
                 float tireWear = 0.0f;
                 for (float lc : centers) {
                     float dl = std::fabs(u - (lc - 0.042f));
                     float dr = std::fabs(u - (lc + 0.042f));
-                    tireWear = std::max({tireWear, std::exp(-dl * dl * 2800.0f), std::exp(-dr * dr * 2800.0f)});
+                    tireWear = std::max({tireWear, std::exp(-dl * dl * 2600.0f), std::exp(-dr * dr * 2600.0f)});
                 }
-                base -= tireWear * 13.0f;
+                // Subtle center-lane oil darkening + rubber polishing in tire tracks
+                float oilBand = 0.0f;
+                for (float lc : centers) {
+                    float dc = std::fabs(u - lc);
+                    oilBand = std::max(oilBand, std::exp(-dc * dc * 3200.0f) * smoothstep(0.35f, 0.75f, macro));
+                }
+                base -= tireWear * 14.0f + oilBand * 9.0f;
 
-                float crackNoise = std::fabs(valueNoise2D(u * 16.0f + std::sin(v * 6.28318f) * 0.6f, v * 8.0f) - 0.5f);
-                if (crackNoise < 0.008f && !isShoulder) base -= 16.0f;
+                // Dusty shoulder gravel taper near asphalt edges
+                float dustT = isShoulder ? smoothstep(0.095f, 0.02f, std::min(u, 1.0f - u)) : 0.0f;
+                float R = base + dustT * 24.0f;
+                float G = base * 0.99f + dustT * 20.0f;
+                float B = base * 1.02f + dustT * 10.0f;
 
-                float R = base, G = base * 0.99f, B = base * 1.01f;
-                float roughVal = clampf(210.0f - tireWear * 92.0f + (h1 - 0.5f) * 28.0f, 70.0f, 248.0f);
-                float nx = (hash2((float)x + 3.1f, (float)y) - hash2((float)x - 3.1f, (float)y)) * 0.45f;
-                float ny = (hash2((float)x, (float)y + 3.1f) - hash2((float)x, (float)y - 3.1f)) * 0.45f;
+                // Tar-sealed hairline cracks (glossy dark bitumen seams!)
+                float crackNoise = std::fabs(pFbm(u + std::sin(v * kTwoPi) * 0.06f, v * 0.5f, 8, 71) - 0.50f);
+                float roughVal = clampf(212.0f - tireWear * 98.0f - oilBand * 48.0f + (hFine - 0.5f) * 26.0f + dustT * 28.0f, 64.0f, 250.0f);
+                if (hSparkle > 0.93f && !isShoulder) roughVal -= 26.0f;
+                if (crackNoise < 0.0055f && !isShoulder) {
+                    float ct = 1.0f - crackNoise / 0.0055f;
+                    R = lerpf(R, 26.0f, ct * 0.85f); G = lerpf(G, 26.0f, ct * 0.85f); B = lerpf(B, 29.0f, ct * 0.85f);
+                    roughVal = lerpf(roughVal, 74.0f, ct * 0.85f);
+                    hVal -= ct * 0.42f;
+                }
 
-                // Milled rumble strips on shoulder edge
+                // Milled rumble strips on shoulder edge (sharp Sobel grooves!)
                 bool inRumble = (u > 0.072f && u < 0.095f) || (u > 0.905f && u < 0.928f);
                 if (inRumble) {
                     float groove = std::sin(v * kTwoPi * 36.0f);
-                    if (groove > 0.15f) {
-                        R -= 16.0f; G -= 16.0f; B -= 16.0f; ny -= 0.72f; roughVal = 235.0f;
+                    if (groove > 0.12f) {
+                        R -= 18.0f; G -= 18.0f; B -= 17.0f; hVal -= 0.72f; roughVal = 238.0f;
                     } else if (groove < -0.55f) {
-                        ny += 0.52f;
+                        hVal += 0.25f;
                     }
                 }
 
-                // Exact web highway markings
-                bool whiteLine = (std::fabs(u - 0.108f) < 0.0075f) || (std::fabs(u - 0.892f) < 0.0075f);
+                // Crisp road markings with realistic chip/tire-scuff micro wear + glass-bead retroreflectivity
+                bool whiteLine = (std::fabs(u - 0.108f) < 0.0076f) || (std::fabs(u - 0.892f) < 0.0076f);
                 bool dashOn = (fractf(v * 3.0f) < 0.36f);
-                bool laneDash = dashOn && ((std::fabs(u - 0.305f) < 0.0055f) || (std::fabs(u - 0.695f) < 0.0055f));
-                bool centerAmber = (std::fabs(u - 0.487f) < 0.0062f) || (std::fabs(u - 0.513f) < 0.0062f);
+                bool laneDash = dashOn && ((std::fabs(u - 0.305f) < 0.0058f) || (std::fabs(u - 0.695f) < 0.0058f));
+                bool centerAmber = (std::fabs(u - 0.487f) < 0.0064f) || (std::fabs(u - 0.513f) < 0.0064f);
+                float chip = smoothstep(0.18f, 0.45f, hAgg * 0.7f + hFine * 0.3f);
                 if (whiteLine || laneDash) {
-                    float w = 0.88f - tireWear * 0.15f + (h1 - 0.5f) * 0.08f;
-                    R = lerpf(R, 232.0f, w); G = lerpf(G, 234.0f, w); B = lerpf(B, 236.0f, w);
-                    roughVal = 148.0f;
+                    float w = (0.86f - tireWear * 0.16f) * (0.82f + 0.18f * chip);
+                    R = lerpf(R, 238.0f, w); G = lerpf(G, 240.0f, w); B = lerpf(B, 244.0f, w);
+                    roughVal = lerpf(roughVal, 118.0f, w);
+                    hVal += 0.12f * w;
                 } else if (centerAmber) {
-                    float w = 0.92f + (h1 - 0.5f) * 0.08f;
-                    R = lerpf(R, 238.0f, w); G = lerpf(G, 174.0f, w); B = lerpf(B, 34.0f, w);
-                    roughVal = 142.0f;
+                    float w = 0.90f * (0.86f + 0.14f * chip);
+                    R = lerpf(R, 244.0f, w); G = lerpf(G, 178.0f, w); B = lerpf(B, 28.0f, w);
+                    roughVal = lerpf(roughVal, 114.0f, w);
+                    hVal += 0.12f * w;
                 }
 
+                hmap[p] = hVal;
                 alb[idx+0] = toU8f(R); alb[idx+1] = toU8f(G); alb[idx+2] = toU8f(B); alb[idx+3] = 255;
-                float nLen = std::sqrt(nx * nx + ny * ny + 1.0f);
-                nrm[idx+0] = toU8f((nx / nLen * 0.5f + 0.5f) * 255.0f);
-                nrm[idx+1] = toU8f((ny / nLen * 0.5f + 0.5f) * 255.0f);
-                nrm[idx+2] = toU8f((1.0f / nLen * 0.5f + 0.5f) * 255.0f);
-                nrm[idx+3] = 255;
                 uint8_t rv = toU8f(roughVal);
                 rgh[idx+0] = rgh[idx+1] = rgh[idx+2] = rv; rgh[idx+3] = 255;
             }
         }
+        nrm = heightToSobelNormal(hmap, RW, RH, 1.55f);
         ts.roadAlb = vk.uploadTextureRGBA8(alb.data(), RW, RH, false, true);
         ts.roadNrm = vk.uploadTextureRGBA8(nrm.data(), RW, RH, false, true);
         ts.roadRgh = vk.uploadTextureRGBA8(rgh.data(), RW, RH, false, true);
     }
 
-    // 4) Weathered Concrete (512x512 matching web values + seams + Sobel Normal & Roughness)
+    // 4) Architectural Formwork Concrete (512x512 panel seams, tie-rod holes, weathering drip streaks, fine sand aggregate)
     {
         const uint32_t S = 512;
         std::vector<uint8_t> alb(S * S * 4);
         std::vector<float> hmap(S * S), rgh(S * S);
         for (uint32_t y = 0; y < S; ++y) {
+            float v = (float)y / S;
             for (uint32_t x = 0; x < S; ++x) {
+                float u = (float)x / S;
                 size_t p = y * S + x, i = p * 4;
-                float n = fbm2D(x / 56.0f, y / 56.0f, 4);
+                float n = pFbm(u, v, 8, 17);
+                float nHi = pFbm(u, v, 32, 43);
                 float fine = hash2(x * 1.3f, y * 1.3f);
-                float seam = (x % 128 == 0 || y % 128 == 0) ? -22.0f : 0.0f;
-                float seamH = (x % 128 == 0 || y % 128 == 0) ? -0.35f : ((x % 128 == 1 || y % 128 == 1) ? -0.15f : 0.0f);
-                float v = clampf(152.0f + (n - 0.5f) * 56.0f + (fine - 0.5f) * 16.0f + seam, 75.0f, 220.0f);
-                hmap[p] = n * 0.65f + fine * 0.18f + seamH;
-                alb[i+0] = toU8f(v); alb[i+1] = toU8f(v * 0.98f); alb[i+2] = toU8f(v * 0.93f); alb[i+3] = 255;
-                rgh[p] = clampf((216.0f + (0.5f - n) * 44.0f + (fine - 0.5f) * 20.0f - (seam < 0 ? 18.0f : 0.0f)) / 255.0f, 0.62f, 0.96f);
+                float streak = pFbm(u * 4.0f, v * 0.5f, 4, 67);
+                int lx = x % 128, ly = y % 128;
+                bool seam = (lx <= 1 || ly <= 1);
+                float seamH = seam ? -0.45f : 0.0f;
+                // Recessed circular form tie holes (4 per panel!)
+                float hole = 0.0f;
+                for (int hx : {24, 104}) {
+                    for (int hy : {24, 104}) {
+                        float d = std::hypot((float)(lx - hx), (float)(ly - hy));
+                        if (d < 4.5f) hole = std::max(hole, 1.0f - d / 4.5f);
+                    }
+                }
+                float drip = smoothstep(0.55f, 0.90f, streak) * (1.0f - (float)ly / 128.0f) * 26.0f;
+                float vCol = clampf(154.0f + (n - 0.5f) * 48.0f + (nHi - 0.5f) * 26.0f + (fine - 0.5f) * 18.0f
+                                    - (seam ? 28.0f : 0.0f) - hole * 48.0f - drip, 62.0f, 224.0f);
+                hmap[p] = n * 0.45f + nHi * 0.30f + fine * 0.16f + seamH - hole * 0.55f;
+                alb[i+0] = toU8f(vCol); alb[i+1] = toU8f(vCol * 0.985f); alb[i+2] = toU8f(vCol * 0.94f); alb[i+3] = 255;
+                rgh[p] = clampf((210.0f + (0.5f - n) * 46.0f + (fine - 0.5f) * 22.0f - drip * 0.008f * 255.0f + hole * 20.0f) / 255.0f, 0.58f, 0.96f);
             }
         }
         ts.concrete = vk.uploadTextureRGBA8(alb.data(), S, S, false, true);
-        auto nrm = heightToSobelNormal(hmap, S, S, 1.35f);
+        auto nrm = heightToSobelNormal(hmap, S, S, 1.75f);
         ts.concreteNrm = vk.uploadTextureRGBA8(nrm.data(), S, S, false, true);
         ts.concreteRgh = uploadGray(vk, rgh, S, S);
     }
 
-    // 5) Steel W-Beam Guardrail (256x256 exact web rib + grime streaks)
+    // 5) Galvanized Steel W-Beam Guardrail (512x512 zinc spangle crystal pattern, bolt/rivet rows, rain grime)
     {
-        const uint32_t S = 256;
+        const uint32_t S = 512;
         std::vector<uint8_t> alb(S * S * 4);
         std::vector<float> rgh(S * S);
         for (uint32_t y = 0; y < S; ++y) {
-            float wave = std::sin((float)y / S * kTwoPi * 2.0f) * 28.0f;
-            float v = clampf(174.0f + wave, 110.0f, 224.0f);
+            float v = (float)y / S;
+            float wave = std::sin(v * kTwoPi * 2.0f) * 32.0f;
+            float baseV = clampf(178.0f + wave, 108.0f, 228.0f);
             for (uint32_t x = 0; x < S; ++x) {
+                float u = (float)x / S;
                 size_t p = y * S + x, i = p * 4;
-                float streak = fbm2D(x / 44.0f, y / 8.0f, 2);
+                // Crystallized galvanized zinc spangle via dual Voronoi-like hash
+                float sp1 = valueNoise2D(u * 42.0f, v * 42.0f);
+                float sp2 = hash2(std::floor(u * 38.0f), std::floor(v * 38.0f));
+                float spangle = (sp1 * 0.5f + sp2 * 0.5f - 0.5f) * 20.0f;
+                float streak = pFbm(u * 2.0f, v * 8.0f, 4, 91);
                 float grime = wave < -14.0f ? 42.0f : 0.0f;
                 float micro = hash2((float)x, (float)y);
-                float grain = (micro > 0.96f) ? -14.0f : 0.0f;
-                alb[i+0] = toU8f(v + grain); alb[i+1] = toU8f(v + 3.0f + grain); alb[i+2] = toU8f(v + 8.0f + grain); alb[i+3] = 255;
-                rgh[p] = clampf((92.0f + streak * 58.0f + grime + (micro - 0.5f) * 16.0f) / 255.0f, 0.24f, 0.78f);
+                // Bolt heads every 128px along splice
+                float bolt = 0.0f;
+                int bx = x % 128;
+                for (int by : {128, 384}) {
+                    float d = std::hypot((float)(bx - 64), (float)((int)y - by));
+                    if (d < 8.0f) bolt = std::max(bolt, 1.0f - d / 8.0f);
+                }
+                float rvCol = clampf(baseV + spangle - bolt * 42.0f, 80.0f, 240.0f);
+                alb[i+0] = toU8f(rvCol); alb[i+1] = toU8f(rvCol + 3.0f); alb[i+2] = toU8f(rvCol + 9.0f); alb[i+3] = 255;
+                rgh[p] = clampf((78.0f + streak * 54.0f + grime + sp2 * 26.0f + (micro - 0.5f) * 14.0f + bolt * 36.0f) / 255.0f, 0.20f, 0.78f);
             }
         }
         ts.guardrail = vk.uploadTextureRGBA8(alb.data(), S, S, false, true);
         ts.guardrailRgh = uploadGray(vk, rgh, S, S);
     }
 
-    // 6) Exact Web Meadow Grass Detail Texture (tinted in PBR_FS by dual-scale macro/clover!)
+    // 6) Lush Alpine Meadow Grass & Clover Texture (512x512 multi-scale blade clusters + soil micro-variation)
     {
         const uint32_t S = 512;
         std::vector<uint8_t> alb(S * S * 4);
         for (uint32_t y = 0; y < S; ++y) {
+            float v = (float)y / S;
             for (uint32_t x = 0; x < S; ++x) {
+                float u = (float)x / S;
                 size_t i = (y * S + x) * 4;
-                float n = fbm2D(x / 48.0f, y / 48.0f, 4);
+                float n = pFbm(u, v, 8, 13);
+                float tuft = pFbm(u, v, 32, 37);
                 float sp = hash2(x * 2.1f, y * 2.1f);
-                float l = 0.72f + n * 0.35f + (sp - 0.5f) * 0.22f;
-                alb[i+0] = toU8f(118.0f * l);
-                alb[i+1] = toU8f(162.0f * l);
-                alb[i+2] = toU8f(92.0f * l);
+                float l = 0.68f + n * 0.36f + tuft * 0.16f + (sp - 0.5f) * 0.22f;
+                float clover = smoothstep(0.66f, 0.85f, tuft);
+                alb[i+0] = toU8f((112.0f + clover * 18.0f) * l);
+                alb[i+1] = toU8f((162.0f + clover * 14.0f) * l);
+                alb[i+2] = toU8f((86.0f - clover * 12.0f) * l);
                 alb[i+3] = 255;
             }
         }
         ts.terrain = vk.uploadTextureRGBA8(alb.data(), S, S, false, true);
     }
 
-    // 7) Exact Web Striated Granite Rock Texture + Sobel Normal Map
+    // 7) Fractured Striated Alpine Granite Rock + Lichen/Moss Seams (512x512 + crisp Sobel Normal)
     {
         const uint32_t S = 512;
         std::vector<uint8_t> alb(S * S * 4);
         std::vector<float> hmap(S * S);
         for (uint32_t y = 0; y < S; ++y) {
+            float v = (float)y / S;
             for (uint32_t x = 0; x < S; ++x) {
+                float u = (float)x / S;
                 size_t p = y * S + x, i = p * 4;
-                float r = ridgeNoise2D(x / 68.0f, y / 44.0f, 4);
-                float n = fbm2D(x / 28.0f, y / 28.0f, 3);
-                hmap[p] = r * 0.72f + n * 0.28f;
-                float v = clampf(95.0f + r * 86.0f + (n - 0.5f) * 40.0f, 48.0f, 224.0f);
-                alb[i+0] = toU8f(v * 1.02f); alb[i+1] = toU8f(v * 0.99f); alb[i+2] = toU8f(v * 0.95f); alb[i+3] = 255;
+                float r = ridgeNoise2D(u * 7.5f, v * 11.5f, 4);
+                float n = pFbm(u, v, 16, 61);
+                float crack = smoothstep(0.18f, 0.02f, std::fabs(ridgeNoise2D(u * 5.0f + 1.1f, v * 6.0f, 3) - 0.52f));
+                float moss = smoothstep(0.58f, 0.80f, pFbm(u, v, 8, 97)) * (1.0f - crack) * 0.45f;
+                hmap[p] = r * 0.68f + n * 0.28f - crack * 0.35f;
+                float lum = clampf(92.0f + r * 92.0f + (n - 0.5f) * 42.0f - crack * 44.0f, 38.0f, 228.0f);
+                alb[i+0] = toU8f(lerpf(lum * 1.03f, 78.0f, moss));
+                alb[i+1] = toU8f(lerpf(lum * 0.99f, 108.0f, moss));
+                alb[i+2] = toU8f(lerpf(lum * 0.95f, 68.0f, moss));
+                alb[i+3] = 255;
             }
         }
         ts.rock = vk.uploadTextureRGBA8(alb.data(), S, S, false, true);
-        auto nrm = heightToSobelNormal(hmap, S, S, 1.85f);
+        auto nrm = heightToSobelNormal(hmap, S, S, 2.25f);
         ts.rockNrm = vk.uploadTextureRGBA8(nrm.data(), S, S, false, true);
     }
 
-    // 8) Exact Web Conifer Bark Texture + Sobel Normal Map
+    // 8) Deep Furrowed Alpine Conifer Bark (512x512 + deep Sobel Normal)
     {
-        const uint32_t S = 256;
+        const uint32_t S = 512;
         std::vector<uint8_t> alb(S * S * 4);
         std::vector<float> hmap(S * S);
         for (uint32_t y = 0; y < S; ++y) {
+            float v = (float)y / S;
             for (uint32_t x = 0; x < S; ++x) {
+                float u = (float)x / S;
                 size_t p = y * S + x, i = p * 4;
-                float fur = fbm2D(x / 11.0f, y / 56.0f, 3);
+                float fur = ridgeNoise2D(u * 22.0f, v * 5.0f, 4);
+                float plate = pFbm(u * 3.0f, v, 8, 83);
                 float fine = hash2((float)x, (float)y);
-                hmap[p] = fur * 0.85f + fine * 0.15f;
-                float v = clampf(62.0f + fur * 78.0f + (fine - 0.5f) * 16.0f, 30.0f, 165.0f);
-                alb[i+0] = toU8f(v * 1.05f); alb[i+1] = toU8f(v * 0.76f); alb[i+2] = toU8f(v * 0.56f); alb[i+3] = 255;
+                hmap[p] = fur * 0.72f + plate * 0.20f + fine * 0.08f;
+                float lum = clampf(54.0f + fur * 82.0f + (plate - 0.5f) * 28.0f + (fine - 0.5f) * 14.0f, 24.0f, 175.0f);
+                alb[i+0] = toU8f(lum * 1.08f); alb[i+1] = toU8f(lum * 0.76f); alb[i+2] = toU8f(lum * 0.54f); alb[i+3] = 255;
             }
         }
         ts.bark = vk.uploadTextureRGBA8(alb.data(), S, S, false, true);
-        auto nrm = heightToSobelNormal(hmap, S, S, 2.2f);
+        auto nrm = heightToSobelNormal(hmap, S, S, 2.7f);
         ts.barkNrm = vk.uploadTextureRGBA8(nrm.data(), S, S, false, true);
     }
 

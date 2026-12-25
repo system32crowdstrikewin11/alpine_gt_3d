@@ -19,15 +19,25 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     camYaw_ = car_.yaw;
     forest_.updateGrassRing(vk, track_, car_.x, car_.z, hudSnap_.quality, 0.0, true);
     hud_.init(vk);
-    if (!renderer_.init(vk, io_, track_, world_, forest_, carMeshes_)) return false;
+    if (!renderer_.init(vk, io_, track_, world_, forest_, carMeshes_, tex_)) return false;
     hudSnap_.rtSupported = renderer_.rtReady();
     hudSnap_.computeSupported = renderer_.computeReady();
+    hudSnap_.fsr3Supported = renderer_.fsr3Ready();
+    hudSnap_.sgsr2Supported = renderer_.sgsr2Ready();
+    hudSnap_.fgCapable = renderer_.fgCapable();
+    hudSnap_.renderW = renderer_.renderW();
+    hudSnap_.renderH = renderer_.renderH();
+    hudSnap_.outW = renderer_.lastSwapW();
+    hudSnap_.outH = renderer_.lastSwapH();
     hudSnap_.rtMode = renderer_.rtReady() ? 1 : (renderer_.computeReady() ? 2 : 0);
     hudSnap_.rtOn = hudSnap_.rtMode > 0;
     if (enableAudio) audio_.init();
     updateCamera(1.0f);
-    APEX_LOGI("ApexEngine initialized (%.0fm track, Vulkan %s, HW-RT=%d, CS-RT/FSR3/FG=%d)",
-              track_.totalLen, vk.gpuName.c_str(), hudSnap_.rtSupported ? 1 : 0, hudSnap_.computeSupported ? 1 : 0);
+    APEX_LOGI("ApexEngine v1.4.0 initialized (%.0fm track, Vulkan %s, HW-RT=%d, CS-RT=%d, FSR3=%d, SGSR2=%d, OF+FI=%d)",
+              track_.totalLen, vk.gpuName.c_str(),
+              hudSnap_.rtSupported ? 1 : 0, hudSnap_.computeSupported ? 1 : 0,
+              hudSnap_.fsr3Supported ? 1 : 0, hudSnap_.sgsr2Supported ? 1 : 0,
+              hudSnap_.fgCapable ? 1 : 0);
     return true;
 }
 
@@ -186,22 +196,85 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
                 hudSnap_.rtMode = 0;
             }
             hudSnap_.rtOn = hudSnap_.rtMode > 0;
-            showToast(hudSnap_.rtMode == 1 ? "RT: HARDWARE RAY QUERY" : (hudSnap_.rtMode == 2 ? "RT: COMPUTE SHADER FALLBACK" : "RT: OFF"));
+            showToast(hudSnap_.rtMode == 1 ? "RT: HARDWARE RAY QUERY" : (hudSnap_.rtMode == 2 ? "RT: WORLD-SPACE COMPUTE" : "RT: OFF"));
             break;
-        case UIAction::ToggleFSR: {
-            if (!hudSnap_.computeSupported) { showToast("FSR3 REQUIRES COMPUTE SHADERS"); break; }
-            hudSnap_.fsrMode = (hudSnap_.fsrMode + 1) % 4;
-            fsrDirty_ = true;
-            const char* msgs[] = {"FSR3: OFF (NATIVE)", "FSR3: QUALITY (1.5X)", "FSR3: BALANCED (1.7X)", "FSR3: PERFORMANCE (2.0X)"};
-            showToast(msgs[hudSnap_.fsrMode]);
+        case UIAction::CycleUpscaler: {
+            if (!hudSnap_.fsr3Supported && !hudSnap_.sgsr2Supported) {
+                showToast("UPSCALERS UNAVAILABLE ON THIS GPU");
+                break;
+            }
+            int next = hudSnap_.upMode;
+            for (int tries = 0; tries < 3; ++tries) {
+                next = (next + 1) % 3;
+                if (next == 0) break;
+                if (next == 1 && hudSnap_.fsr3Supported) break;
+                if (next == 2 && hudSnap_.sgsr2Supported) break;
+            }
+            int prev = hudSnap_.upMode;
+            hudSnap_.upMode = next;
+            if (prev == 0 && next != 0 && hudSnap_.resScale >= 0.99f) {
+                hudSnap_.resScale = 0.67f;
+            } else if (next == 0) {
+                hudSnap_.resScale = 1.0f;
+            }
+            upscalerDirty_ = true;
+            pendingHeldFrame_ = false;
+            const char* msgs[] = {"UPSCALER: OFF (NATIVE)", "AMD FSR 3.1.4 (OFFICIAL)", "QUALCOMM SGSR2 3-PASS CS"};
+            showToast(msgs[hudSnap_.upMode]);
+            break;
+        }
+        case UIAction::CycleResScale: {
+            static const float kScales[] = {1.0f, 0.85f, 0.75f, 0.67f, 0.50f};
+            int curIdx = 0;
+            float bestD = 9.0f;
+            for (int i = 0; i < 5; ++i) {
+                float d = std::fabs(hudSnap_.resScale - kScales[i]);
+                if (d < bestD) { bestD = d; curIdx = i; }
+            }
+            hudSnap_.resScale = kScales[(curIdx + 1) % 5];
+            upscalerDirty_ = true;
+            char msg[64];
+            std::snprintf(msg, sizeof(msg), "RENDER SCALE: %d%%", (int)std::round(hudSnap_.resScale * 100.0f));
+            showToast(msg);
             break;
         }
         case UIAction::ToggleFG:
-            if (!hudSnap_.computeSupported) { showToast("FRAME GEN REQUIRES COMPUTE"); break; }
+            if (!hudSnap_.fgCapable) { showToast("FSR 3.1.4 FG UNAVAILABLE ON GPU"); break; }
             hudSnap_.frameGenOn = !hudSnap_.frameGenOn;
             pendingHeldFrame_ = false;
-            showToast(hudSnap_.frameGenOn ? "FSR3 FRAME GEN ON (2X)" : "FSR3 FRAME GEN OFF");
+            showToast(hudSnap_.frameGenOn ? "AMD FSR 3.1.4 FG ON (OF V5)" : "FRAME GEN OFF");
             break;
+        case UIAction::CycleWeather: {
+            hudSnap_.weatherIdx = (hudSnap_.weatherIdx + 1) % 5;
+            lightningFlash_ = 0.0f;
+            lightningTimer_ = 2.8f;
+            renderer_.markCubeDirty();
+            char msg[64];
+            std::snprintf(msg, sizeof(msg), "WEATHER: %s", kWeatherPresets[hudSnap_.weatherIdx].name);
+            showToast(msg);
+            break;
+        }
+        case UIAction::CycleLocation: {
+            hudSnap_.locIdx = (hudSnap_.locIdx + 1) % kShowcaseCount;
+            const auto& spot = kShowcaseSpots[hudSnap_.locIdx];
+            auto sp = track_.sampleAtS(spot.sPos);
+            car_.x = sp.pos.x + sp.right.x * 1.9f;
+            car_.y = sp.pos.y;
+            car_.z = sp.pos.z + sp.right.z * 1.9f;
+            car_.yaw = std::atan2(sp.tan.x, sp.tan.z);
+            car_.pitch = std::asin(clampf(sp.tan.y, -0.4f, 0.4f));
+            car_.vx = 0; car_.vz = 0; car_.speed = 0; car_.vForward = 0;
+            car_.s = sp.s;
+            car_.landmark = track_.getLandmarkName(sp.frac);
+            camYaw_ = car_.yaw;
+            forest_.invalidateGrass();
+            renderer_.markCubeDirty();
+            updateCamera(1.0f);
+            char msg[64];
+            std::snprintf(msg, sizeof(msg), "LOCATION: %s", spot.name);
+            showToast(msg);
+            break;
+        }
         case UIAction::ToggleSSR:
             hudSnap_.ssrOn = !hudSnap_.ssrOn; showToast(hudSnap_.ssrOn ? "SSR ON" : "SSR OFF");
             break;
@@ -385,12 +458,30 @@ void ApexApp::stepSimOnly(float dt, const VehicleInput& in) {
     float ox = customCar_ ? fit_.offsetX : 0.0f;
     float oz = customCar_ ? fit_.offsetZ : 0.0f;
     float wr = customCar_ ? customCar_->wheelRadius : 0.355f;
+    float wGrip = kWeatherPresets[std::clamp(hudSnap_.weatherIdx, 0, 4)].gripMul;
     stepVehiclePhysics(car_, traffic_, smoke_, track_, world_.checkpoints, tune_, in,
-                       hw, hl, ox, oz, wr, hudSnap_.gameState == 1, hudSnap_.timeTrial, dt, finished, chimeHz);
+                       hw, hl, ox, oz, wr, hudSnap_.gameState == 1, hudSnap_.timeTrial, dt, finished, chimeHz, wGrip);
     if (finished) hudSnap_.gameState = 2;
     if (chimeHz > 0) audio_.chime((float)chimeHz);
+    if (kWeatherPresets[std::clamp(hudSnap_.weatherIdx, 0, 4)].lightning) {
+        lightningFlash_ = std::max(0.0f, lightningFlash_ - dt * 3.8f);
+        lightningTimer_ -= dt;
+        if (lightningTimer_ <= 0.0f) {
+            lightningFlash_ = 1.0f;
+            lightningTimer_ = 4.2f + std::fmod(timeSec_ * 1.73f, 5.5f);
+            audio_.triggerThunder();
+        }
+    } else {
+        lightningFlash_ = 0.0f;
+    }
     timeSec_ += dt;
     updateCamera(dt);
+}
+
+void ApexApp::setWeatherForCapture(int weatherIdx, float lightningFlash) {
+    hudSnap_.weatherIdx = std::clamp(weatherIdx, 0, 4);
+    lightningFlash_ = lightningFlash;
+    renderer_.markCubeDirty();
 }
 
 void ApexApp::setStateForCapture(int gameState, int todIdx, bool corrMode, bool garageOpen,
@@ -408,8 +499,12 @@ void ApexApp::setStateForCapture(int gameState, int todIdx, bool corrMode, bool 
         car_.z = sp.pos.z + sp.right.z * 1.9f;
         car_.yaw = std::atan2(sp.tan.x, sp.tan.z);
         car_.pitch = std::asin(clampf(sp.tan.y, -0.4f, 0.4f));
+        car_.vx = 0; car_.vz = 0; car_.speed = 0; car_.vForward = 0; car_.rpm = 900.0f;
         camYaw_ = car_.yaw;
         car_.landmark = track_.getLandmarkName(sp.frac);
+        for (int li = 0; li < kShowcaseCount; ++li) {
+            if (std::fabs(kShowcaseSpots[li].sPos - sOffset) < 20.0f) hudSnap_.locIdx = li;
+        }
     }
     orbitYaw_ = orbitYaw; orbitPitch_ = orbitPitch; orbitDist_ = orbitDist;
     renderer_.markCubeDirty();
@@ -421,7 +516,7 @@ void ApexApp::renderHeldFrame(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
     fpsAcc_ += dt; fpsN_++;
     if (fpsAcc_ >= 0.45f) { hudSnap_.fps = (float)fpsN_ / fpsAcc_; fpsAcc_ = 0.0f; fpsN_ = 0; }
     // Rebuild crisp native HUD over the held real frame N (zero 3D rendering cost!)
-    hud_.build((float)vk.swapExtent.width, (float)vk.swapExtent.height, hudSnap_, car_, track_, traffic_, fit_, tune_);
+    hud_.build((float)vk.swapExtent.width, (float)vk.swapExtent.height, hudSnap_, car_, track_, traffic_, fit_, tune_, hudSnap_.resScale);
     hud_.upload(vk);
     renderer_.renderGeneratedPresent(vk, swapImgIdx, hud_);
     pendingHeldFrame_ = false;
@@ -429,9 +524,17 @@ void ApexApp::renderHeldFrame(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
 
 void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
     float dt = clampf(rawDt, 0.001f, 0.05f);
-    if (resizeDirty_ || qualityDirty_ || fsrDirty_) {
-        renderer_.resizeTargets(vk, vk.swapExtent.width, vk.swapExtent.height, hudSnap_.quality, hudSnap_.fsrMode);
-        resizeDirty_ = qualityDirty_ = fsrDirty_ = false;
+    if (activeSliders_.empty() && std::fabs(hudSnap_.resScale - appliedResScale_) > 0.008f) {
+        upscalerDirty_ = true;
+    }
+    if (resizeDirty_ || qualityDirty_ || upscalerDirty_) {
+        renderer_.resizeTargets(vk, vk.swapExtent.width, vk.swapExtent.height, hudSnap_.quality, hudSnap_.resScale, hudSnap_.upMode);
+        appliedResScale_ = hudSnap_.resScale;
+        hudSnap_.renderW = renderer_.renderW();
+        hudSnap_.renderH = renderer_.renderH();
+        hudSnap_.outW = renderer_.lastSwapW();
+        hudSnap_.outH = renderer_.lastSwapH();
+        resizeDirty_ = qualityDirty_ = upscalerDirty_ = false;
         pendingHeldFrame_ = false;
     }
 
@@ -468,11 +571,14 @@ void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
         in.handbrake = keySpace_;
         in.boost = (keyShift_ || hudSnap_.nosPressed);
         stepSimOnly(dt, in);
+        const auto& wp = kWeatherPresets[std::clamp(hudSnap_.weatherIdx, 0, 4)];
         float baseSplash = car_.inWater ? clampf(car_.waterDepth * 3.8f * (0.28f + car_.speed / 110.0f), 0.0f, 1.0f) : 0.0f;
-        float wetHiss = (!car_.inWater && car_.wetness > 0.12f) ? car_.wetness * clampf(car_.speed / 180.0f, 0.0f, 0.28f) : 0.0f;
+        float wetHiss = (!car_.inWater && (car_.wetness > 0.12f || wp.roadWetness > 0.3f))
+                      ? std::max(car_.wetness, wp.roadWetness * 0.65f) * clampf(car_.speed / 180.0f, 0.0f, 0.28f) : 0.0f;
         float splashSfx = clampf(baseSplash + car_.entrySplash * 0.55f + wetHiss, 0.0f, 1.0f);
+        float rainAmb = wp.rainMode == 2 ? 1.0f : (wp.rainMode == 1 ? 0.58f : 0.0f);
         audio_.update(car_.rpm, car_.speed, in.gas > 0 ? in.gas : (in.brk > 0 && car_.vForward < -0.4f ? 0.5f : 0.0f),
-                      car_.slip, hudSnap_.gameState == 1, tune_.enginePitch, splashSfx);
+                      car_.slip, hudSnap_.gameState == 1, tune_.enginePitch, splashSfx, rainAmb);
     }
 
     fpsAcc_ += dt; fpsN_++;
@@ -483,11 +589,12 @@ void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
     } else hudSnap_.toastAlpha = 0.0f;
 
     forest_.updateGrassRing(vk, track_, car_.x, car_.z, hudSnap_.quality, timeSec_ * 1000.0);
-    hud_.build((float)vk.swapExtent.width, (float)vk.swapExtent.height, hudSnap_, car_, track_, traffic_, fit_, tune_);
+    hud_.build((float)vk.swapExtent.width, (float)vk.swapExtent.height, hudSnap_, car_, track_, traffic_, fit_, tune_, hudSnap_.resScale);
     hud_.upload(vk);
 
     RenderState rs;
     rs.todIdx = hudSnap_.todIdx;
+    rs.weatherIdx = hudSnap_.weatherIdx;
     rs.paintIdx = hudSnap_.paintIdx;
     rs.quality = hudSnap_.quality;
     rs.aoOn = hudSnap_.aoOn;
@@ -495,8 +602,10 @@ void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
     rs.rtOn = hudSnap_.rtMode > 0;
     rs.rtMode = hudSnap_.rtMode;
     rs.ssrOn = hudSnap_.ssrOn;
-    rs.fsrMode = hudSnap_.fsrMode;
+    rs.upMode = hudSnap_.upMode;
+    rs.resScale = hudSnap_.resScale;
     rs.frameGenOn = hudSnap_.frameGenOn;
+    rs.lightningFlash = lightningFlash_;
     rs.corrMode = hudSnap_.corrMode;
     rs.timeTrial = hudSnap_.timeTrial;
     rs.racing = (hudSnap_.gameState == 1);
@@ -507,6 +616,8 @@ void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
 
     renderer_.renderFrame(vk, swapImgIdx, rs, car_, fit_, customCar_ ? &(*customCar_) : nullptr,
                           traffic_, smoke_, world_, forest_, carMeshes_, tex_, hud_);
+    hudSnap_.renderW = renderer_.renderW();
+    hudSnap_.renderH = renderer_.renderH();
     pendingHeldFrame_ = hudSnap_.frameGenOn && renderer_.fgReady() && !hudSnap_.paused;
 }
 

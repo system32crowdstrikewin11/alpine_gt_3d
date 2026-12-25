@@ -395,7 +395,8 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
                         const TrackData& track, const std::vector<Checkpoint>& checkpoints,
                         const TuningParams& tune, const VehicleInput& in,
                         float halfW, float halfL, float offX, float offZ, float wheelR,
-                        bool racing, bool timeTrial, float dt, bool& outFinished, int& outChimeHz) {
+                        bool racing, bool timeTrial, float dt, bool& outFinished, int& outChimeHz,
+                        float weatherGripMul) {
     outFinished = false;
     outChimeHz = 0;
     car.hitWallThisStep = false;
@@ -403,8 +404,12 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
     car.braking = in.brk > 0.0f;
     car.boosting = wantBoost;
 
+    TuningParams effTune = tune;
+    effTune.grip *= clampf(weatherGripMul, 0.55f, 1.25f);
+    effTune.brakeForce *= lerpf(0.84f, 1.0f, clampf(weatherGripMul, 0.55f, 1.0f));
+
     if (!racing) {
-        substep(car, traffic, smoke, track, checkpoints, tune, in, halfW, halfL, offX, offZ, false, timeTrial, dt, outFinished, outChimeHz);
+        substep(car, traffic, smoke, track, checkpoints, effTune, in, halfW, halfL, offX, offZ, false, timeTrial, dt, outFinished, outChimeHz);
         return;
     }
 
@@ -414,7 +419,7 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
     int steps = 0;
     TrackSample lastSp;
     while (car.physAccum >= kFixedDt) {
-        lastSp = substep(car, traffic, smoke, track, checkpoints, tune, in, halfW, halfL, offX, offZ, true, timeTrial, kFixedDt, outFinished, outChimeHz);
+        lastSp = substep(car, traffic, smoke, track, checkpoints, effTune, in, halfW, halfL, offX, offZ, true, timeTrial, kFixedDt, outFinished, outChimeHz);
         car.physAccum -= kFixedDt;
         steps++;
     }

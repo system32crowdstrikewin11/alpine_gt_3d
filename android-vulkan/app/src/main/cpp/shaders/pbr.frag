@@ -40,6 +40,7 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uPrevCarPosWet;   // w = car.wetness
     vec4 uWakeNodes[6];    // xyz = world pos, w = strength 0..1
     vec4 uRtExtra;         // x = rtMode (0=OFF,1=HW,2=CS), y = fsrMode, z = frameIdxF, w = prevValid
+    vec4 uWeatherParams;   // x = roadWetness, y = snowCover, z = weatherIdx (0..4), w = lightningFlash
 } g;
 
 layout(push_constant) uniform DrawPush {
@@ -65,13 +66,16 @@ layout(set = 1, binding = 11) uniform sampler2D uRtReflTex; // denoised HW-RT or
 
 #ifdef USE_RAY_QUERY
 struct RtMat {
-    vec4 baseKind;   // rgb=albedo, w=kind (0 road, 1 terrain, 2 conc, 3 rail, 4 foliage, 5 rock/bark, 6 player car, 7 traffic)
-    vec4 roughMetal; // x=rough, y=metal, z=emissive, w=0
+    vec4 baseKind;   // rgb=albedo, w=kind
+    vec4 roughMetal; // x=rough, y=metal, z=emissive, w=matFlags
+    uvec4 geomInfo;  // x=vertOff, y=idxOff, z=texId, w=0
 };
 layout(set = 2, binding = 0) uniform accelerationStructureEXT uTLAS;
 layout(set = 2, binding = 1, std430) readonly buffer RtMatBuf {
     RtMat mats[];
 } uRtMats;
+layout(set = 2, binding = 2, std430) readonly buffer RtVertBuf { vec4 vdata[]; } uRtVerts;
+layout(set = 2, binding = 3, std430) readonly buffer RtIdxBuf { uint idxs[]; } uRtIdx;
 #endif
 
 layout(location = 0) in vec3 vWPos;
@@ -210,18 +214,36 @@ vec3 rtTraceReflection(vec3 origin, vec3 dir, float rough, bool includePlayerCar
     }
     float hitT = rayQueryGetIntersectionTEXT(rq, true);
     int id = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+    int primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+    vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, true);
+    mat4x3 w2o = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
     RtMat m = uRtMats.mats[clamp(id, 0, 383)];
+    uint i0 = uRtIdx.idxs[m.geomInfo.y + uint(primId) * 3u + 0u] + m.geomInfo.x;
+    uint i1 = uRtIdx.idxs[m.geomInfo.y + uint(primId) * 3u + 1u] + m.geomInfo.x;
+    uint i2 = uRtIdx.idxs[m.geomInfo.y + uint(primId) * 3u + 2u] + m.geomInfo.x;
+    float w0 = 1.0 - bary.x - bary.y;
+    vec3 objN = normalize(uRtVerts.vdata[i0*3u+1u].xyz * w0 + uRtVerts.vdata[i1*3u+1u].xyz * bary.x + uRtVerts.vdata[i2*3u+1u].xyz * bary.y);
+    vec3 vcol = uRtVerts.vdata[i0*3u+2u].rgb * w0 + uRtVerts.vdata[i1*3u+2u].rgb * bary.x + uRtVerts.vdata[i2*3u+2u].rgb * bary.y;
+    vec3 hitN = normalize(transpose(mat3(w2o)) * objN);
+    if (dot(hitN, dir) > 0.0) hitN = -hitN;
+
     vec3 hitPos = origin + dir * hitT;
-    float lit = rtTraceShadow(hitPos + vec3(0.0, 0.25, 0.0), sunDir, 0.08, 180.0, mask);
-    vec3 base = m.baseKind.rgb;
+    float NdotL = max(dot(hitN, sunDir), 0.0);
+    float lit = (NdotL > 0.01 && hitT < 130.0) ? rtTraceShadow(hitPos + hitN * 0.09, sunDir, 0.08, 180.0, mask) : 0.0;
     float kind = m.baseKind.w;
-    // Slight sunlit shading differentiation per hit surface category
-    vec3 amb = mix(ground, skyAmb, 0.72) * (kind == 4.0 ? 0.95 : 1.0);
-    vec3 sun = sunCol * sunInt * (kind == 6.0 || kind == 7.0 ? 0.72 : 0.45) * lit;
+    vec3 base = (kind == 4.0) ? vcol : m.baseKind.rgb * (0.35 + 0.65 * vcol);
+    if (kind == 1.0) {
+        float slope = clamp(1.0 - max(hitN.y, 0.0), 0.0, 1.0);
+        base = mix(vec3(0.14, 0.28, 0.09), vec3(0.40, 0.38, 0.35), smoothstep(0.18, 0.48, slope));
+        float wSnow = g.uWeatherParams.y;
+        base = mix(base, vec3(0.92, 0.95, 0.99), smoothstep(72.0 - wSnow * 78.0, 118.0 - wSnow * 72.0, hitPos.y) * smoothstep(0.32, 0.76, hitN.y));
+    }
+    vec3 amb = mix(ground, skyAmb, hitN.y * 0.5 + 0.5);
+    vec3 sun = sunCol * sunInt * NdotL * lit * ((kind == 6.0 || kind == 7.0) ? 0.78 : 0.58);
     vec3 col = base * (amb + sun);
-    if (kind == 6.0 || kind == 7.0) {
-        // Glossy vehicle hit catches sky sheen!
-        col += sampleEnvLod(normalize(vec3(dir.x, abs(dir.y) + 0.25, dir.z)), 0.12, isCubePass, zenith, horizon, ground) * 0.42;
+    if (kind == 6.0 || kind == 7.0 || m.roughMetal.w >= 1.0) {
+        vec3 R2 = reflect(dir, hitN);
+        col += sampleEnvLod(R2, m.roughMetal.x, isCubePass, zenith, horizon, ground) * 0.52;
     }
     return applyAerialFog(col, hitPos, origin, sunDir, sunCol, fogCol, fogDens);
 }
@@ -322,11 +344,44 @@ void main() {
         vec3 nSample = texture(uNormalTex, vUv).xyz * 2.0 - 1.0;
         vec3 dPdx = dFdx(vWPos), dPdy = dFdy(vWPos);
         vec2 dUdx = dFdx(vUv), dUdy = dFdy(vUv);
-        vec3 T = normalize(dPdx * dUdy.y - dPdy * dUdx.y + 1e-6);
-        vec3 B = normalize(cross(N, T) + 1e-6);
-        T = normalize(cross(B, N) + 1e-6);
-        float nStr = mix(0.75, 0.16, smoothstep(25.0, 140.0, distCam));
-        N = normalize(N + (T * nSample.x + B * nSample.y) * nStr * 0.62);
+        vec3 tRaw = dPdx * dUdy.y - dPdy * dUdx.y;
+        float tLen2 = dot(tRaw, tRaw);
+        if (tLen2 > 1e-8) {
+            vec3 T = tRaw * inversesqrt(tLen2);
+            vec3 B = normalize(cross(N, T) + vec3(0.0, 1e-6, 0.0));
+            T = normalize(cross(B, N) + vec3(1e-6, 0.0, 0.0));
+            float nStr = mix(0.75, 0.16, smoothstep(25.0, 140.0, distCam));
+            N = normalize(N + (T * nSample.x + B * nSample.y) * nStr * 0.62);
+        }
+        // Dynamic Weather: Wet highway puddles + raindrop ripples (RAIN/STORM) OR shoulder snow slush (SNOW)!
+        float wWet = g.uWeatherParams.x;
+        float wSnow = g.uWeatherParams.y;
+        float wMode = g.uWeatherParams.z;
+        if (wWet > 0.05 && N.y > 0.65) {
+            float pn1 = texture(uNoiseTex, vWPos.xz * 0.017).r;
+            float pn2 = texture(uNoiseTex, vWPos.xz * 0.051 + vec2(3.1, 7.4)).g;
+            float puddle = smoothstep(0.56 - wWet * 0.24, 0.78 - wWet * 0.22, pn1 * 0.7 + pn2 * 0.3);
+            float wetFilm = clamp(wWet * 0.55 + puddle * 0.85, 0.0, 1.0);
+            albedo *= mix(1.0, 0.46, wetFilm);
+            rough = mix(rough, mix(0.24, 0.035, puddle), wetFilm);
+            // Animated raindrop ripple rings inside highway puddles!
+            if ((wMode > 0.5 && wMode < 2.5) && puddle > 0.28 && distCam < 68.0) {
+                vec2 rp = vWPos.xz * 1.45;
+                vec2 ri = floor(rp);
+                vec2 rf = fract(rp) - 0.5;
+                float rh = hash21(ri);
+                float rt = fract(time * 1.45 + rh * 6.0);
+                float ring = sin((length(rf) - rt * 0.52) * 34.0) * smoothstep(0.18, 0.0, abs(length(rf) - rt * 0.52)) * (1.0 - rt);
+                float rFade = smoothstep(68.0, 18.0, distCam) * puddle;
+                N = normalize(N + vec3(rf.x, 0.0, rf.y) * ring * rFade * 0.55);
+            }
+        }
+        if (wSnow > 0.05 && N.y > 0.65) {
+            float edgeSlush = smoothstep(0.32, 0.05, vUv.x) + smoothstep(0.68, 0.95, vUv.x);
+            float sn = clamp(edgeSlush * (0.45 + 0.55 * texture(uNoiseTex, vWPos.xz * 0.09).r), 0.0, 1.0) * wSnow;
+            albedo = mix(albedo, vec3(0.84, 0.88, 0.94), sn * 0.88);
+            rough = mix(rough, 0.62, sn);
+        }
         // Wet asphalt sheen inside & just exiting the Alpine River Ford + damp tire-wetness trail!
         if (vWPos.y < waterY + 0.45 && vWPos.x > 110.0 && vWPos.x < 760.0) {
             float wetF = smoothstep(0.45, -0.02, vWPos.y - waterY);
@@ -369,6 +424,7 @@ void main() {
         vec3 gravel = vec3(0.46, 0.43, 0.37) * (0.75 + 0.4 * gTex1.r) * mix(1.0, 0.58, wetMask);
 
         float snowMask = smoothstep(118.0, 168.0, h + (macro - 0.5) * 34.0) * smoothstep(0.45, 0.74, slope);
+        snowMask = max(snowMask, g.uWeatherParams.y * smoothstep(0.42, 0.72, slope));
         snowMaskOut = snowMask;
 
         float detFade = mix(1.0, 0.22, smoothstep(45.0, 260.0, distCam));
@@ -470,29 +526,14 @@ void main() {
                        * smoothstep(0.0, 0.08, ruv.y) * smoothstep(1.0, 0.92, ruv.y) * step(0.0, rp.w);
             refl = mix(refl, texture(uPlanarRefl, clamp(ruv, 0.002, 0.998)).rgb, edge);
         }
-        // 2) Hardware Ray Query RT reflection across trees, viaduct, car & moving traffic!
+        // 2) Hardware Ray Query RT reflection across trees, viaduct, Mirror Plaza, car & moving traffic!
 #ifdef USE_RAY_QUERY
         if (rtActive > 0.5 && isCubePass < 0.5) {
             vec3 rtCol = rtTraceReflection(vWPos + vec3(0.0, 0.08, 0.0), R, 0.04, true,
                 sunDir, sunColor, sunInt, zenith, horizon, ground, skyAmb, fogColor, fogDens, isCubePass);
-            refl = mix(refl, rtCol, 0.36);
-        } else if (g.uRtExtra.x > 1.5 && isCubePass < 0.5) {
-            // Compute-mode analytical ray-box car reflection directly on water surface!
-            vec3 oc = (vWPos + vec3(0.0, 0.08, 0.0)) - (g.uCarPosWaterY.xyz + vec3(0.0, 0.72, 0.0));
-            float b = dot(oc, R);
-            float h = b * b - (dot(oc, oc) - 4.2);
-            if (h > 0.0 && -b > 0.1) {
-                refl = mix(refl, vec3(0.75, 0.12, 0.14) * (skyAmb + sunColor * 0.4), 0.55);
-            }
-        }
-#else
-        if (g.uRtExtra.x > 1.5 && isCubePass < 0.5) {
-            vec3 oc = (vWPos + vec3(0.0, 0.08, 0.0)) - (g.uCarPosWaterY.xyz + vec3(0.0, 0.72, 0.0));
-            float b = dot(oc, R);
-            float h = b * b - (dot(oc, oc) - 4.2);
-            if (h > 0.0 && -b > 0.1) {
-                refl = mix(refl, vec3(0.75, 0.12, 0.14) * (skyAmb + sunColor * 0.4), 0.55);
-            }
+            // When planar reflection is skipped/far, HW-RT carries 100% of world-space water reflections!
+            float rtBlend = (usePlanar > 0.5) ? 0.55 : 0.92;
+            refl = mix(refl, rtCol, rtBlend);
         }
 #endif
 
@@ -519,7 +560,7 @@ void main() {
         fragColor = vec4(max(col, 0.0), waterAlpha);
         return;
     } else if (matMode == 5) {
-        vec3 col = pc.uBaseMetal.rgb * (0.4 + 0.6 * vCol) + pc.uEmissiveCC.rgb;
+        vec3 col = (pc.uBaseMetal.rgb + pc.uEmissiveCC.rgb) * vCol;
         col = applyAerialFog(col, vWPos, camPos, sunDir, sunColor, fogColor, fogDens);
         fragColor = vec4(max(col, 0.0), 1.0);
         return;
@@ -628,14 +669,16 @@ void main() {
         rtAo = rtTraceAO(vWPos, N, matMode == 3);
     }
 #endif
-    // Single-tap denoised full-coverage HW-RT OR Compute-RT reflections everywhere!
+    // Single-tap denoised full-coverage true world-space HW-RT OR Compute-RT reflections everywhere!
     if (g.uRtExtra.x > 0.5 && isCubePass < 0.5 && matMode != 1) {
         vec4 rtR = texture(uRtReflTex, suv);
         if (rtR.a > 0.02) {
             float isCarOrMetal = (matMode == 2 || matMode == 3 || metal > 0.45) ? 1.0 : 0.0;
-            float reflWeight = mix(smoothstep(0.68, 0.14, rough) * 0.65, 0.88, isCarOrMetal) * clamp(rtR.a * 1.15, 0.0, 1.0);
+            float wetBoost = (matMode == 0) ? clamp(g.uWeatherParams.x * 0.85, 0.0, 0.85) : 0.0;
+            float roadW = max(smoothstep(0.68, 0.12, rough) * 0.78, wetBoost * smoothstep(0.50, 0.08, rough));
+            float reflWeight = mix(roadW, 0.94, isCarOrMetal) * clamp(rtR.a * 1.15, 0.0, 1.0);
             envSpec = mix(envSpec, rtR.rgb, reflWeight);
-            if (clearcoat > 0.01) ccEnv = mix(ccEnv, rtR.rgb, clamp(rtR.a * 1.05, 0.0, 0.90));
+            if (clearcoat > 0.01) ccEnv = mix(ccEnv, rtR.rgb, clamp(rtR.a * 1.08, 0.0, 0.94));
         }
     } else if (ssrActive > 0.5 && isCubePass < 0.5 && (matMode == 2 || matMode == 3 || (matMode == 0 && (rough < 0.55 || metal > 0.4)))) {
         vec4 ssr = texture(uRtReflTex, suv);

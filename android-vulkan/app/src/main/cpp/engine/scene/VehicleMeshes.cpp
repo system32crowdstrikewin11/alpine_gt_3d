@@ -388,22 +388,23 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
     flatQ(-0.46f,  2.55f, 0.46f, 4.60f, 0.14f, 0.44f, 0.72f);
     flatT(-1.40f,  4.55f, 1.40f, 4.55f, 0.0f, 6.75f, 0.14f, 0.72f, 1.0f);
 
-    cm.body = vk.uploadMesh(bodyG.data);
-    cm.glass = vk.uploadMesh(glassG.data);
-    cm.trim = vk.uploadMesh(trimG.data);
-    cm.chrome = vk.uploadMesh(chromeG.data);
-    cm.head = vk.uploadMesh(headG.data);
-    cm.tail = vk.uploadMesh(tailG.data);
-    cm.tire = vk.uploadMesh(tireG.data);
-    cm.rim = vk.uploadMesh(rimG.data);
-    cm.brake = vk.uploadMesh(brakeG.data);
-    cm.tfBody = vk.uploadMesh(tfBodyG.data);
-    cm.tfGlass = vk.uploadMesh(tfGlassG.data);
-    cm.flameOuter = vk.uploadMesh(foG.data);
-    cm.flameInner = vk.uploadMesh(fiG.data);
-    cm.cone = vk.uploadMesh(coneG.data);
-    cm.smokeQuad = vk.uploadMesh(smG.data);
-    cm.fwdArrow = vk.uploadMesh(arrG.data);
+    const bool kc = vk.rtSupported;
+    cm.body = vk.uploadMesh(bodyG.data, kc);
+    cm.glass = vk.uploadMesh(glassG.data, kc);
+    cm.trim = vk.uploadMesh(trimG.data, kc);
+    cm.chrome = vk.uploadMesh(chromeG.data, false);
+    cm.head = vk.uploadMesh(headG.data, false);
+    cm.tail = vk.uploadMesh(tailG.data, false);
+    cm.tire = vk.uploadMesh(tireG.data, false);
+    cm.rim = vk.uploadMesh(rimG.data, false);
+    cm.brake = vk.uploadMesh(brakeG.data, false);
+    cm.tfBody = vk.uploadMesh(tfBodyG.data, kc);
+    cm.tfGlass = vk.uploadMesh(tfGlassG.data, false);
+    cm.flameOuter = vk.uploadMesh(foG.data, false);
+    cm.flameInner = vk.uploadMesh(fiG.data, false);
+    cm.cone = vk.uploadMesh(coneG.data, false);
+    cm.smokeQuad = vk.uploadMesh(smG.data, false);
+    cm.fwdArrow = vk.uploadMesh(arrG.data, false);
     return cm;
 }
 

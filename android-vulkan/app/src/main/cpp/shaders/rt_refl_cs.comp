@@ -32,38 +32,38 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uScreenBlur;
     vec4 uSsaoSamples[24];
     vec4 uWaterWakePosStr;
-    vec4 uRtParams;
+    vec4 uRtParams;      // x=rtActive, y=ssrActive, z=quality, w=carWaterDepth
     mat4 uPrevVP;
     vec4 uJitterParams;
     vec4 uFsrParams;
     vec4 uPrevCarPosWet;
     vec4 uWakeNodes[6];
-    vec4 uRtExtra;
+    vec4 uRtExtra;       // x=rtMode, y=fsrMode, z=frameIdxF, w=prevValid
+    vec4 uWeatherParams; // x=roadWetness, y=snowCover, z=weatherIdx, w=lightningFlash
 } g;
 
+// PURE WORLD-SPACE COMPUTE RAY TRACER — ZERO screen-space SSR! Reflections NEVER vanish at screen borders!
 layout(set = 1, binding = 0) uniform sampler2D uDepth;
 layout(set = 1, binding = 1) uniform sampler2D uNormal;
-layout(set = 1, binding = 2) uniform sampler2D uSceneHdr;
+layout(set = 1, binding = 2) uniform sampler2D uTerrainMap; // 256x256 RGBA32F (height, nx, nz, roadMask) covering [-1180, +1180]
 layout(set = 1, binding = 3) uniform samplerCube uEnvCube;
 layout(set = 1, binding = 4, rgba16f) uniform writeonly image2D uOutImg;
 
 struct RtProxyObj {
     vec4 posRad;     // xyz = center, w = radius
-    vec4 extKind;    // xyz = half-extents / (r, h, 0), w = kind (1=OBB, 2=cone, 3=sphere)
+    vec4 extKind;    // xyz = half-extents / (r, h, 0), w = kind (1=carOBB, 2=pineCone, 3=sphere, 4=mirrorGlassOBB, 5=chromeOBB, 6=glowOBB)
     vec4 colorRough; // rgb = albedo, w = rough
     vec4 fwdYaw;     // xyz = forward dir, w = metal
 };
 layout(set = 1, binding = 5, std430) readonly buffer RtProxyBuf {
-    RtProxyObj objs[80];
+    RtProxyObj objs[128];
 } uProxy;
+
+const float kTerrSpan = 2360.0;
+const float kTerrHalf = 1180.0;
 
 float ignHash(vec2 fc) {
     return fract(52.9829189 * fract(dot(fc, vec2(0.06711056, 0.00583715))));
-}
-
-vec3 viewPosFromDepth(vec2 uv, float d) {
-    vec4 vp = g.uInvProj * vec4(uv * 2.0 - 1.0, d, 1.0);
-    return vp.xyz / max(vp.w, 1e-5);
 }
 
 vec3 worldPosFromDepth(vec2 uv, float d) {
@@ -71,9 +71,20 @@ vec3 worldPosFromDepth(vec2 uv, float d) {
     return wp.xyz / max(wp.w, 1e-5);
 }
 
-// Analytical Ray-OBB slab test (cars, traffic)
-float hitOBB(vec3 ro, vec3 rd, vec3 center, vec3 ext, vec3 fwd) {
-    vec3 f = normalize(vec3(fwd.x, 0.0, fwd.z));
+vec4 sampleTerrain(vec2 xz) {
+    vec2 uv = (xz + kTerrHalf) / kTerrSpan;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(-100.0, 0.0, 0.0, 0.0);
+    return textureLod(uTerrainMap, uv, 0.0);
+}
+
+vec3 terrainNormalFromSample(vec4 s) {
+    float ny = sqrt(max(1.0 - s.y * s.y - s.z * s.z, 0.0));
+    return normalize(vec3(s.y, ny, s.z));
+}
+
+// Analytical Ray-OBB slab test returning hit distance AND outward world normal
+float hitOBB(vec3 ro, vec3 rd, vec3 center, vec3 ext, vec3 fwd, out vec3 outN, out vec3 outLocal) {
+    vec3 f = normalize(vec3(fwd.x, 0.0, fwd.z) + vec3(1e-6, 0.0, 0.0));
     vec3 r = vec3(f.z, 0.0, -f.x);
     vec3 u = vec3(0.0, 1.0, 0.0);
     vec3 p = ro - center;
@@ -86,39 +97,115 @@ float hitOBB(vec3 ro, vec3 rd, vec3 center, vec3 ext, vec3 fwd) {
     vec3 tmax = max(t0, t1);
     float nearT = max(max(tmin.x, tmin.y), tmin.z);
     float farT  = min(min(tmax.x, tmax.y), tmax.z);
-    return (farT >= max(nearT, 0.08)) ? max(nearT, 0.08) : -1.0;
+    if (farT < max(nearT, 0.08)) { outN = vec3(0, 1, 0); outLocal = vec3(0); return -1.0; }
+    float t = max(nearT, 0.08);
+    vec3 lHit = lo + ld * t;
+    outLocal = lHit / max(ext, vec3(1e-4));
+    vec3 a = abs(outLocal);
+    vec3 ln = (a.x > a.y && a.x > a.z) ? vec3(sign(outLocal.x), 0, 0) :
+              (a.y > a.z) ? vec3(0, sign(outLocal.y), 0) : vec3(0, 0, sign(outLocal.z));
+    outN = normalize(r * ln.x + u * ln.y + f * ln.z);
+    return t;
 }
 
-// Fast bounding sphere test (broadleaf trees, boulders, early-out)
-float hitSphere(vec3 ro, vec3 rd, vec3 c, float r) {
+float hitSphere(vec3 ro, vec3 rd, vec3 c, float r, out vec3 outN) {
     vec3 oc = ro - c;
     float b = dot(oc, rd);
     float h = b * b - (dot(oc, oc) - r * r);
-    if (h < 0.0) return -1.0;
+    if (h < 0.0) { outN = vec3(0,1,0); return -1.0; }
     float t = -b - sqrt(h);
-    return t > 0.08 ? t : -1.0;
+    if (t <= 0.08) { outN = vec3(0,1,0); return -1.0; }
+    outN = normalize(ro + rd * t - c);
+    return t;
 }
 
-// Fast pine tree cylinder/cone approximation
-float hitPineCone(vec3 ro, vec3 rd, vec3 base, float rad, float height) {
+float hitPineCone(vec3 ro, vec3 rd, vec3 base, float rad, float height, out vec3 outN) {
+    outN = vec3(0, 1, 0);
     vec3 oc = ro - vec3(base.x, base.y + height * 0.45, base.z);
     float b = dot(oc, rd);
-    float rBound = max(rad, height * 0.52);
+    float rBound = max(rad, height * 0.55);
     if (dot(oc, oc) - b * b > rBound * rBound) return -1.0;
-    // Tapered vertical cylinder check
-    vec2 p = ro.xz - base.xz;
-    vec2 d = rd.xz;
-    float A = max(dot(d, d), 1e-6);
-    float B = dot(p, d);
-    float C = dot(p, p) - rad * rad * 0.72;
+    // True tapered cone intersection (NOT a cylinder!)
+    float k = rad / max(height, 1.0);
+    float k2 = k * k;
+    vec3 apex = base + vec3(0.0, height, 0.0);
+    vec3 co = ro - apex;
+    float A = dot(rd.xz, rd.xz) - k2 * rd.y * rd.y;
+    float B = dot(co.xz, rd.xz) - k2 * co.y * rd.y;
+    float C = dot(co.xz, co.xz) - k2 * co.y * co.y;
     float disc = B * B - A * C;
-    if (disc < 0.0) return -1.0;
-    float t = (-B - sqrt(disc)) / A;
-    if (t > 0.1) {
-        float y = ro.y + rd.y * t;
-        if (y >= base.y && y <= base.y + height) return t;
+    if (disc < 0.0 || abs(A) < 1e-5) return -1.0;
+    float sq = sqrt(disc);
+    float t0 = (-B - sq) / A;
+    float t1 = (-B + sq) / A;
+    float t = (t0 > 0.08) ? t0 : ((t1 > 0.08) ? t1 : -1.0);
+    if (t > 0.08) {
+        vec3 hp = ro + rd * t;
+        if (hp.y >= base.y && hp.y <= apex.y) {
+            vec2 xz = hp.xz - apex.xz;
+            outN = normalize(vec3(xz.x, length(xz) * k + 0.12, xz.y));
+            return t;
+        }
     }
     return -1.0;
+}
+
+// Fast heightfield raymarch against alpine mountains, valleys, cliffs & highway roadbed!
+float marchTerrain(vec3 ro, vec3 rd, float maxT, int steps, out vec4 outSamp) {
+    float t = 1.2;
+    float dt = mix(3.2, 6.0, clamp(maxT / 550.0, 0.0, 1.0));
+    float prevT = t;
+    outSamp = vec4(0.0);
+    for (int i = 0; i < 40; ++i) {
+        if (i >= steps || t > maxT) break;
+        vec3 p = ro + rd * t;
+        if (abs(p.x) > kTerrHalf || abs(p.z) > kTerrHalf || p.y > 260.0) {
+            if (p.y > 260.0 && rd.y >= 0.0) return -1.0;
+            prevT = t; t += dt; dt *= 1.12; continue;
+        }
+        vec4 ts = sampleTerrain(p.xz);
+        if (p.y <= ts.x) {
+            // 4-step binary refinement for razor-sharp ridge silhouettes
+            float lo = prevT, hi = t;
+            for (int b = 0; b < 4; ++b) {
+                float mid = (lo + hi) * 0.5;
+                vec3 mp = ro + rd * mid;
+                vec4 ms = sampleTerrain(mp.xz);
+                if (mp.y <= ms.x) { hi = mid; outSamp = ms; } else { lo = mid; }
+            }
+            return hi;
+        }
+        prevT = t;
+        t += max(dt, (p.y - ts.x) * 0.42);
+        dt *= 1.08;
+    }
+    return -1.0;
+}
+
+float terrainSunShadow(vec3 p, vec3 sunDir) {
+    float t = 2.5;
+    for (int i = 0; i < 8; ++i) {
+        vec3 sp = p + sunDir * t;
+        if (sp.y > 240.0 || abs(sp.x) > kTerrHalf || abs(sp.z) > kTerrHalf) break;
+        if (sampleTerrain(sp.xz).x > sp.y + 0.35) return 0.12;
+        t *= 1.75;
+    }
+    return 1.0;
+}
+
+vec3 sampleSky(vec3 dir, float rough, vec3 sunDir, vec3 sunCol, float sunInt) {
+    vec3 env = clamp(textureLod(uEnvCube, dir, rough * 4.5).rgb, 0.0, 4.0);
+    float sunLobe = pow(max(dot(dir, sunDir), 0.0), mix(112.0, 14.0, rough));
+    env += sunCol * sunInt * sunLobe * (1.0 - rough * 0.65) * 0.55;
+    return env;
+}
+
+vec3 applyFog(vec3 col, vec3 hitPos, vec3 origin, vec3 sunDir, vec3 sunCol) {
+    float d = length(hitPos - origin);
+    float hFactor = exp(-max(hitPos.y + 8.0, 0.0) * 0.0085);
+    float f = clamp(1.0 - exp(-pow(max(d * g.uFogColorDens.w * (0.68 + 0.55 * hFactor), 1e-6), 1.32)), 0.0, 0.94);
+    float sunScatter = pow(max(dot(normalize(hitPos - origin + vec3(1e-5)), sunDir), 0.0), 6.0) * 0.42;
+    return mix(col, g.uFogColorDens.rgb + sunCol * sunScatter, f);
 }
 
 void main() {
@@ -129,7 +216,7 @@ void main() {
     vec2 uv = (vec2(px) + 0.5) / vec2(sz);
     vec4 nSample = texture(uNormal, uv);
     float reflMask = nSample.a;
-    if (reflMask < 0.04) {
+    if (reflMask < 0.05) {
         imageStore(uOutImg, px, vec4(0.0));
         return;
     }
@@ -139,108 +226,143 @@ void main() {
         return;
     }
 
-    vec3 vp = viewPosFromDepth(uv, depth);
-    vec3 vn = normalize(nSample.xyz * 2.0 - 1.0);
-    vec3 vv = normalize(-vp);
-    vec3 vr = normalize(reflect(-vv, vn));
-
     vec3 wPos = worldPosFromDepth(uv, depth);
+    vec3 camPos = g.uCamPosTime.xyz;
+    float camDist = length(camPos - wPos);
+    if (camDist > 195.0) {
+        imageStore(uOutImg, px, vec4(0.0));
+        return;
+    }
+
+    vec3 vn = normalize(nSample.xyz * 2.0 - 1.0);
     vec3 wn = normalize(transpose(mat3(g.uView)) * vn);
-    vec3 wv = normalize(g.uCamPosTime.xyz - wPos);
+    vec3 wv = (camPos - wPos) / max(camDist, 1e-4);
     vec3 wr = normalize(reflect(-wv, wn));
 
-    // ---- Stage 1: Adaptive Screen-Space Raymarch (pixel-exact on-screen reflections!) ----
+    float roughApprox = clamp(1.0 - reflMask, 0.02, 0.62);
+    float jitStr = roughApprox * 0.05;
+    if (jitStr > 0.008) {
+        float h1 = ignHash(vec2(px) + vec2(g.uRtExtra.z * 7.13, 13.7));
+        float h2 = ignHash(vec2(px) * 1.37 + vec2(29.1, g.uRtExtra.z * 3.91));
+        vec3 up = abs(wr.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 T = normalize(cross(up, wr));
+        vec3 B = cross(wr, T);
+        float a = h1 * 6.2831853;
+        wr = normalize(wr + (T * cos(a) + B * sin(a)) * (sqrt(h2) * jitStr));
+    }
+
+    vec3 sunDir = normalize(g.uSunDirInt.xyz);
+    vec3 sunCol = g.uSunColorExp.rgb;
+    float sunInt = g.uSunDirInt.w;
+    vec3 ground = g.uGroundLamp.rgb;
+    vec3 skyAmb = g.uSkyAmbBoost.rgb;
+    float wWet = g.uWeatherParams.x;
+    float wSnow = g.uWeatherParams.y;
+
+    vec3 ro = wPos + wn * 0.14;
+    float distCar = length(wPos - g.uCarPosWaterY.xyz);
+    bool skipSelf = (distCar < 3.2 && reflMask > 0.65);
+
+    // 1) Pure world-space analytical proxy trace (cars, Mirror Plaza glass/chrome, Gallery LEDs, pines, broadleafs, boulders)
+    float bestT = (reflMask > 0.55) ? 580.0 : 240.0;
+    int hitType = 0; // 0=sky, 1=proxy, 2=terrain
+    int hitKind = 0;
+    vec3 hitN = vec3(0, 1, 0);
     vec3 hitCol = vec3(0.0);
-    float hitConf = 0.0;
-    if (vr.z < 0.72) {
-        int maxSteps = (g.uRtParams.z > 1.5) ? 26 : ((g.uRtParams.z > 0.5) ? 18 : 12);
-        float stepLen = mix(0.65, 2.2, clamp(length(vp) / 65.0, 0.0, 1.0));
-        float jit = ignHash(vec2(px));
-        vec3 rayP = vp + vn * 0.08 + vr * (stepLen * (0.2 + jit * 0.5));
-        float prevZ = rayP.z;
-        for (int i = 0; i < 26; ++i) {
-            if (i >= maxSteps) break;
-            rayP += vr * stepLen;
-            stepLen *= 1.09;
-            vec4 clip = g.uProj * vec4(rayP, 1.0);
-            if (clip.w <= 0.001) break;
-            vec2 suv = (clip.xy / clip.w) * 0.5 + 0.5;
-            if (suv.x < 0.002 || suv.x > 0.998 || suv.y < 0.002 || suv.y > 0.998) break;
-            float sd = texture(uDepth, suv).r;
-            if (sd >= 0.9998) { prevZ = rayP.z; continue; }
-            vec3 sp = viewPosFromDepth(suv, sd);
-            float dz = sp.z - rayP.z;
-            float thick = max(stepLen * 1.9, 0.70);
-            if (dz > 0.03 && dz < thick && prevZ >= sp.z - 0.5) {
-                vec3 lo = rayP - vr * stepLen, hi = rayP;
-                vec2 hitUv = suv;
-                for (int bi = 0; bi < 4; ++bi) {
-                    vec3 mid = (lo + hi) * 0.5;
-                    vec4 mc = g.uProj * vec4(mid, 1.0);
-                    vec2 muv = (mc.xy / max(mc.w, 1e-4)) * 0.5 + 0.5;
-                    vec3 msp = viewPosFromDepth(muv, texture(uDepth, muv).r);
-                    if (msp.z > mid.z) hi = mid; else lo = mid;
-                    hitUv = muv;
-                }
-                vec3 hitW = worldPosFromDepth(hitUv, texture(uDepth, hitUv).r);
-                vec4 pClip = g.uPrevVP * vec4(hitW, 1.0);
-                vec2 pUv = (pClip.xy / max(pClip.w, 1e-4)) * 0.5 + 0.5;
-                float pOk = step(0.002, pUv.x) * step(pUv.x, 0.998) * step(0.002, pUv.y) * step(pUv.y, 0.998) * step(0.0, pClip.w) * g.uRtExtra.w;
-                float eX = smoothstep(0.0, 0.08, hitUv.x) * smoothstep(1.0, 0.92, hitUv.x);
-                float eY = smoothstep(0.0, 0.08, hitUv.y) * smoothstep(1.0, 0.92, hitUv.y);
-                if (pOk > 0.5) {
-                    hitCol = clamp(texture(uSceneHdr, pUv).rgb, 0.0, 5.0);
-                    hitConf = eX * eY * reflMask;
-                }
-                break;
-            }
-            prevZ = rayP.z;
+    vec3 hitLocal = vec3(0.0);
+    float hitRough = 0.5, hitMetal = 0.0;
+
+    int maxProxy = (g.uRtParams.z > 1.5) ? 128 : ((g.uRtParams.z > 0.5) ? 96 : 64);
+    for (int i = 0; i < 128; ++i) {
+        if (i >= maxProxy) break;
+        int kind = int(uProxy.objs[i].extKind.w + 0.5);
+        if (kind == 0) break;
+        if (i == 0 && skipSelf) continue;
+        float t = -1.0;
+        vec3 n = vec3(0, 1, 0);
+        vec3 loc = vec3(0.0);
+        if (kind == 1 || kind == 4 || kind == 5 || kind == 6) {
+            t = hitOBB(ro, wr, uProxy.objs[i].posRad.xyz, uProxy.objs[i].extKind.xyz, uProxy.objs[i].fwdYaw.xyz, n, loc);
+        } else if (kind == 2) {
+            t = hitPineCone(ro, wr, uProxy.objs[i].posRad.xyz, uProxy.objs[i].extKind.x, uProxy.objs[i].extKind.y, n);
+        } else if (kind == 3) {
+            t = hitSphere(ro, wr, uProxy.objs[i].posRad.xyz, uProxy.objs[i].posRad.w, n);
+        }
+        if (t > 0.0 && t < bestT) {
+            bestT = t;
+            hitType = 1;
+            hitKind = kind;
+            hitN = n;
+            hitLocal = loc;
+            hitCol = uProxy.objs[i].colorRough.rgb;
+            hitRough = uProxy.objs[i].colorRough.w;
+            hitMetal = uProxy.objs[i].fwdYaw.w;
         }
     }
 
-    // ---- Stage 2: World-Space Analytical Proxy Ray Tracer (off-screen fallback when SSR misses!) ----
-    if (hitConf < 0.55) {
-        vec3 ro = wPos + wn * 0.12;
-        float bestT = 220.0;
-        vec3 proxyCol = vec3(0.0);
-        bool pHit = false;
-        float distCar = length(wPos - g.uCarPosWaterY.xyz);
-        bool skipSelf = (distCar < 3.2 && reflMask > 0.65);
-
-        for (int i = 0; i < 80; ++i) {
-            int kind = int(uProxy.objs[i].extKind.w + 0.5);
-            if (kind == 0) break;
-            if (i == 0 && skipSelf) continue;
-            float t = -1.0;
-            if (kind == 1) {
-                t = hitOBB(ro, wr, uProxy.objs[i].posRad.xyz, uProxy.objs[i].extKind.xyz, uProxy.objs[i].fwdYaw.xyz);
-            } else if (kind == 2) {
-                t = hitPineCone(ro, wr, uProxy.objs[i].posRad.xyz, uProxy.objs[i].extKind.x, uProxy.objs[i].extKind.y);
-            } else if (kind == 3) {
-                t = hitSphere(ro, wr, uProxy.objs[i].posRad.xyz, uProxy.objs[i].posRad.w);
-            }
-            if (t > 0.0 && t < bestT) {
-                bestT = t;
-                vec3 sunCol = g.uSunColorExp.rgb;
-                float sunInt = g.uSunDirInt.w;
-                vec3 amb = mix(g.uGroundLamp.rgb, g.uSkyAmbBoost.rgb, 0.72);
-                proxyCol = uProxy.objs[i].colorRough.rgb * (amb + sunCol * sunInt * (kind == 1 ? 0.68 : 0.42));
-                if (kind == 1) {
-                    proxyCol += clamp(textureLod(uEnvCube, normalize(vec3(wr.x, abs(wr.y) + 0.2, wr.z)), 0.8).rgb, 0.0, 2.5) * 0.35;
-                }
-                pHit = true;
-            }
-        }
-
-        vec3 env = clamp(textureLod(uEnvCube, wr, clamp(1.0 - reflMask, 0.04, 0.65) * 4.5).rgb, 0.0, 3.5);
-        vec3 fallback = pHit ? proxyCol : env;
-        if (pHit) {
-            float fogF = clamp(1.0 - exp(-bestT * g.uFogColorDens.w * 0.9), 0.0, 0.85);
-            fallback = mix(fallback, g.uFogColorDens.rgb, fogF);
-        }
-        hitCol = mix(fallback, hitCol, hitConf);
-        hitConf = max(hitConf, pHit ? reflMask * 0.92 : reflMask * 0.68);
+    // 2) Pure world-space heightfield terrain raymarch (mountains, snow peaks, valleys, highway!)
+    int tSteps = (g.uRtParams.z > 1.5) ? 38 : ((g.uRtParams.z > 0.5) ? 28 : 20);
+    vec4 tSamp;
+    float tTerr = marchTerrain(ro, wr, bestT, tSteps, tSamp);
+    if (tTerr > 0.0 && tTerr < bestT) {
+        bestT = tTerr;
+        hitType = 2;
+        hitN = terrainNormalFromSample(tSamp);
     }
 
-    imageStore(uOutImg, px, vec4(clamp(hitCol, 0.0, 6.0), clamp(hitConf, 0.0, 1.0)));
+    vec3 outCol;
+    if (hitType == 0) {
+        outCol = sampleSky(wr, roughApprox, sunDir, sunCol, sunInt);
+    } else if (hitType == 2) {
+        vec3 hp = ro + wr * bestT;
+        float lit = terrainSunShadow(hp + hitN * 0.4, sunDir);
+        float slope = clamp(1.0 - max(hitN.y, 0.0), 0.0, 1.0);
+        vec3 grassCol = vec3(0.14, 0.27, 0.09);
+        vec3 rockCol = vec3(0.38, 0.36, 0.34);
+        vec3 alb = mix(grassCol, rockCol, smoothstep(0.18, 0.46, slope));
+        float snowLine = smoothstep(72.0 - wSnow * 78.0, 118.0 - wSnow * 72.0, hp.y) * smoothstep(0.34, 0.76, hitN.y);
+        alb = mix(alb, vec3(0.92, 0.95, 0.99), clamp(snowLine + wSnow * smoothstep(0.45, 0.85, hitN.y) * 0.85, 0.0, 1.0));
+        if (tSamp.w > 0.5) {
+            alb = mix(vec3(0.18, 0.18, 0.20), vec3(0.09, 0.09, 0.11), wWet * 0.6);
+        }
+        float NdotL = max(dot(hitN, sunDir), 0.0);
+        vec3 amb = mix(ground, skyAmb, hitN.y * 0.5 + 0.5);
+        outCol = alb * (amb + sunCol * sunInt * NdotL * lit * 0.78);
+        outCol = applyFog(outCol, hp, ro, sunDir, sunCol);
+    } else {
+        vec3 hp = ro + wr * bestT;
+        float lit = terrainSunShadow(hp + hitN * 0.35, sunDir);
+        float NdotL = max(dot(hitN, sunDir), 0.0);
+        vec3 amb = mix(ground, skyAmb, hitN.y * 0.5 + 0.5);
+        vec3 alb = hitCol;
+        if ((hitKind == 2 || hitKind == 3) && wSnow > 0.05) {
+            alb = mix(alb, vec3(0.88, 0.92, 0.97), smoothstep(0.28, 0.78, hitN.y) * wSnow * 0.78);
+        }
+        vec3 emissive = vec3(0.0);
+        if (hitKind == 6) {
+            emissive = hitCol * 2.2;
+        } else if (hitKind == 1) {
+            // Headlights / taillights on reflected car OBBs!
+            if (hitLocal.z > 0.82 && hitLocal.y > -0.4 && hitLocal.y < 0.2 && abs(hitLocal.x) > 0.35) {
+                emissive = vec3(1.8, 1.65, 1.3);
+            } else if (hitLocal.z < -0.82 && hitLocal.y > -0.2 && hitLocal.y < 0.35 && abs(hitLocal.x) > 0.35) {
+                emissive = vec3(2.2, 0.15, 0.10);
+            }
+        }
+        outCol = alb * (amb + sunCol * sunInt * NdotL * lit * 0.74) + emissive;
+        if (hitKind == 1 || hitKind == 4 || hitKind == 5) {
+            // True 2nd bounce sky/terrain trace on mirrors & glossy cars!
+            vec3 R2 = normalize(reflect(wr, hitN));
+            vec4 s2;
+            float t2 = marchTerrain(hp + hitN * 0.12, R2, 220.0, 12, s2);
+            vec3 b2 = (t2 > 0.0)
+                ? mix(vec3(0.14, 0.27, 0.09), vec3(0.88, 0.92, 0.97), smoothstep(75.0, 120.0, (hp + R2 * t2).y)) * (amb + sunCol * sunInt * 0.35)
+                : sampleSky(R2, hitRough, sunDir, sunCol, sunInt);
+            float f = (hitKind == 5) ? 0.82 : (hitKind == 4 ? 0.72 : 0.42);
+            outCol = mix(outCol, b2, f * (0.4 + 0.6 * hitMetal));
+        }
+        outCol = applyFog(outCol, hp, ro, sunDir, sunCol);
+    }
+
+    imageStore(uOutImg, px, vec4(clamp(outCol, 0.0, 6.0), clamp(reflMask, 0.22, 1.0)));
 }

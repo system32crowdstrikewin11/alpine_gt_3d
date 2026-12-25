@@ -36,10 +36,12 @@ public:
     bool loadCustomModelBytes(VkContext& vk, const std::string& name, const uint8_t* data, size_t size, std::string& err);
     void applyAction(VkContext& vk, UIAction act, int param = 0);
     void setStateForCapture(int gameState, int todIdx, bool corrMode, bool garageOpen, float sOffset, float orbitYaw, float orbitPitch, float orbitDist);
+    void setWeatherForCapture(int weatherIdx, float lightningFlash = 0.0f);
     void stepSimOnly(float dt, const VehicleInput& input);
 
     const CarState& car() const { return car_; }
     const HudSnapshot& hudState() const { return hudSnap_; }
+    const ApexRenderer& renderer() const { return renderer_; }
     FitOptions& fitOptions() { return fit_; }
     TuningParams& tuning() { return tune_; }
 
@@ -91,9 +93,11 @@ private:
     bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keySpace_ = false, keyShift_ = false;
 
     float timeSec_ = 0.0f, toastTimer_ = 0.0f, fpsAcc_ = 0.0f;
+    float lightningTimer_ = 4.5f, lightningFlash_ = 0.0f;
+    float appliedResScale_ = 1.0f;
     int fpsN_ = 0;
     bool qualityDirty_ = false;
-    bool fsrDirty_ = false;
+    bool upscalerDirty_ = false;
     bool pendingHeldFrame_ = false;
     bool resizeDirty_ = false;
     uint32_t pendingW_ = 1280, pendingH_ = 720;

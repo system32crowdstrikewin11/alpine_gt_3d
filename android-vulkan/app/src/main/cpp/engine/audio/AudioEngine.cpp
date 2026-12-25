@@ -53,10 +53,16 @@ void AudioEngine::shutdown() {
 #endif
 }
 
-void AudioEngine::update(float rpm, float speedKmh, float throttle, float slip, bool racing, float pitchScale, float waterSplash) {
+void AudioEngine::update(float rpm, float speedKmh, float throttle, float slip, bool racing, float pitchScale,
+                         float waterSplash, float rainIntensity) {
     rpm_.store(rpm); speed_.store(speedKmh); throttle_.store(throttle);
     slip_.store(slip); racing_.store(racing); pitchScale_.store(pitchScale);
     waterSplash_.store(waterSplash);
+    rainIntensity_.store(std::clamp(rainIntensity, 0.0f, 1.0f));
+}
+
+void AudioEngine::triggerThunder() {
+    thunderEnv_.store(1.0f);
 }
 
 void AudioEngine::chime(float freqHz, float durationSec) {
@@ -79,6 +85,8 @@ void AudioEngine::renderPCM(float* out, int32_t numFrames) {
     float sl = slip_.load();
     float ps = pitchScale_.load();
     float wsp = waterSplash_.load();
+    float rain = rainIntensity_.load();
+    float thund = thunderEnv_.load();
     float cFreq = chimeFreq_.load();
     float cRem = chimeRemain_.load();
 
@@ -127,6 +135,31 @@ void AudioEngine::renderPCM(float* out, int32_t numFrames) {
                     sR += rushR * wsp * 0.30f;
                 }
             }
+            // Stereo band-limited rain ambient hiss (active on title & driving whenever RAIN/STORM)
+            if (rain > 0.02f) {
+                noiseRng_ = noiseRng_ * 1664525u + 1013904223u;
+                float rnL = ((float)(noiseRng_ & 0xFFFFu) / 32768.0f) - 1.0f;
+                noiseRng_ = noiseRng_ * 1664525u + 1013904223u;
+                float rnR = ((float)(noiseRng_ & 0xFFFFu) / 32768.0f) - 1.0f;
+                rainLpL_ = rainLpL_ * 0.84f + rnL * 0.16f;
+                rainLpR_ = rainLpR_ * 0.84f + rnR * 0.16f;
+                rainHpL_ = rainHpL_ * 0.985f + rainLpL_ * 0.015f;
+                rainHpR_ = rainHpR_ * 0.985f + rainLpR_ * 0.015f;
+                float rGain = rain * 0.13f;
+                sL += (rainLpL_ - rainHpL_ * 0.72f) * rGain;
+                sR += (rainLpR_ - rainHpR_ * 0.72f) * rGain;
+            }
+            // Low-pass rolling thunder decay
+            if (thund > 0.005f) {
+                noiseRng_ = noiseRng_ * 1664525u + 1013904223u;
+                float tn = ((float)(noiseRng_ & 0xFFFFu) / 32768.0f) - 1.0f;
+                thunderLp_ = thunderLp_ * 0.992f + tn * 0.008f;
+                thunderLp2_ = thunderLp2_ * 0.988f + thunderLp_ * 0.012f;
+                float rumble = thunderLp2_ * thund * thund * 5.2f;
+                sL += rumble;
+                sR += rumble * 0.94f;
+                thund *= (1.0f - invSr * 0.72f);
+            }
             if (cRem > 0.0f) {
                 chimePhase_ += cFreq * invSr; chimePhase_ -= std::floor(chimePhase_);
                 float env = std::min(1.0f, cRem * 8.0f);
@@ -158,6 +191,7 @@ void AudioEngine::renderPCM(float* out, int32_t numFrames) {
         out[i*2+1] = std::clamp(sR, -0.95f, 0.95f);
     }
     chimeRemain_.store(std::max(0.0f, cRem));
+    thunderEnv_.store(thund > 0.005f ? thund : 0.0f);
 }
 
 } // namespace apex

@@ -1,6 +1,7 @@
 #pragma once
 #include "../vk/VkContext.h"
 #include "../vk/RtContext.h"
+#include "FfxAndSgsr.h"
 #include "../assets/ProceduralTextures.h"
 #include "../assets/ModelImporter.h"
 #include "../scene/Track.h"
@@ -22,19 +23,36 @@ struct TodPreset {
     float cloudCov, starAlpha, exposure, ambientBoost, lampPower, volStrength;
 };
 
+struct WeatherPreset {
+    const char* name;
+    float roadWetness;
+    float snowCover;
+    float fogMul;
+    float cloudCovAdd;
+    float sunMul;
+    float gripMul;
+    int rainMode;     // 0=none, 1=rain, 2=storm
+    bool snowFx;
+    bool lightning;
+};
+
 extern const TodPreset kTodPresets[4];
+extern const WeatherPreset kWeatherPresets[5];
 
 struct RenderState {
     int todIdx = 0;
+    int weatherIdx = 0;  // 0=CLEAR, 1=RAIN, 2=STORM, 3=FOG, 4=SNOW
     int paintIdx = 0;
-    int quality = 1; // 0 Bal, 1 High, 2 Ultra
+    int quality = 1;     // 0 Bal, 1 High, 2 Ultra
     bool aoOn = true;
     bool cloudsOn = true;
     bool rtOn = true;
-    int rtMode = 1;      // 0 = OFF, 1 = HW Ray Query, 2 = Compute Shader Fallback
+    int rtMode = 1;      // 0=OFF, 1=HW Ray Query, 2=Pure World-Space Compute RT
     bool ssrOn = true;
-    int fsrMode = 0;     // 0 = OFF (Native), 1 = QUAL (0.67x), 2 = BAL (0.59x), 3 = PERF (0.50x)
-    bool frameGenOn = false;
+    int upMode = 0;      // 0=OFF (Native), 1=Real AMD FSR 3.1.4, 2=Real Qualcomm SGSR2 (3-pass CS)
+    float resScale = 1.0f; // Independent internal render scale 0.50..1.00
+    bool frameGenOn = false; // Real AMD FidelityFX Optical Flow v5 + Frame Interpolation
+    float lightningFlash = 0.0f;
     bool corrMode = false;
     bool timeTrial = true;
     bool racing = false;
@@ -47,8 +65,9 @@ struct RenderState {
 class ApexRenderer {
 public:
     bool init(VkContext& vk, const PlatformIO& io, const TrackData& track,
-              const WorldMeshes& world, const ForestMeshes& forest, const CarMeshes& carMeshes);
-    void resizeTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, int fsrMode);
+              WorldMeshes& world, ForestMeshes& forest, CarMeshes& carMeshes,
+              const TextureSet& tex);
+    void resizeTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode);
     void destroy(VkContext& vk);
 
     void renderFrame(VkContext& vk, uint32_t swapImgIdx,
@@ -64,33 +83,31 @@ public:
                      const TextureSet& tex,
                      const HudRenderer& hud);
 
-    // Presents held real frame N right after Tick A presented midpoint (N-0.5) — zero 3D cost!
     void renderGeneratedPresent(VkContext& vk, uint32_t swapImgIdx, const HudRenderer& hud);
-    bool hasValidFgMid() const { return fgValid_ && computeReady_; }
+    bool hasValidFgMid() const { return fgValid_ && ffx_.fgReady(); }
     bool copyFgMidToSwapchain(VkContext& vk, uint32_t swapImgIdx, const HudRenderer& hud);
 
     void markCubeDirty() { cubeDirty_ = true; prevValid_ = false; fgFrames_ = 0; fgValid_ = false; }
     bool rtReady() const { return rt_.ready(); }
     bool computeReady() const { return computeReady_; }
-    bool fgReady() const { return computeReady_ && fgValid_; }
+    bool fsr3Ready() const { return ffx_.fsr3Ready(); }
+    bool sgsr2Ready() const { return ffx_.sgsr2Ready(); }
+    bool fgReady() const { return ffx_.fgReady() && fgValid_; }
+    bool fgCapable() const { return ffx_.fgReady(); }
     uint32_t lastSwapW() const { return outW_; }
     uint32_t lastSwapH() const { return outH_; }
     uint32_t renderW() const { return W_; }
     uint32_t renderH() const { return H_; }
-    static float fsrScaleForMode(int fsrMode) {
-        if (fsrMode == 1) return 0.67f;
-        if (fsrMode == 2) return 0.59f;
-        if (fsrMode == 3) return 0.50f;
-        return 1.0f;
-    }
+    uint32_t lastCulledChunks() const { return culledChunks_; }
+    uint32_t lastDrawnChunks() const { return drawnChunks_; }
 
 private:
     bool createLayoutsAndDescriptors(VkContext& vk);
     bool createRenderPasses(VkContext& vk);
     bool createPipelines(VkContext& vk, const PlatformIO& io);
-    void createTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, int fsrMode);
+    void createTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode);
     void destroyTargets(VkContext& vk);
-    void writeDescriptorSets(VkContext& vk, const TextureSet& tex);
+    void writeDescriptorSets(VkContext& vk, const TextureSet& tex, const WorldMeshes& world);
     void presentImageWithUI(VkCommandBuffer cmd, VkContext& vk, uint32_t swapImgIdx,
                             VkDescriptorSet blitDs, const HudRenderer& hud);
 
@@ -103,12 +120,17 @@ private:
     void recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const CarMeshes& cm, const AdaptedCar* customCar,
                        const FitOptions& fit, const CarState& car, const RenderState& rs,
                        int paintIdx, const Mat4& matCar, bool gbufOrShadow);
+    void recordDrawForestCulled(VkCommandBuffer cmd, const ForestMeshes& forest,
+                                const Frustum& frustum, const Vec3& camPos,
+                                bool isShadow, bool isCube, bool isRefl,
+                                VkPipeline pipeStd, VkPipeline pipeGrass, VkPipelineLayout pl,
+                                bool drawGrassAndShrubs);
     void recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, uint32_t frameIdx,
                          const WorldMeshes& world, const ForestMeshes& forest,
                          const CarMeshes& cm, const AdaptedCar* customCar,
                          const FitOptions& fit, const CarState& car, const RenderState& rs,
                          const std::vector<TrafficCar>& traffic, const Mat4& matCar,
-                         bool isCube, bool isRefl, bool useRtHw);
+                         const Frustum& frustum, bool isCube, bool isRefl, bool useRtHw);
 
     uint32_t outW_ = 1280, outH_ = 720;
     uint32_t W_ = 1280, H_ = 720, aoW_ = 640, aoH_ = 360, reflW_ = 640, reflH_ = 360;
@@ -118,8 +140,10 @@ private:
     VkFormat hdrFmt_ = VK_FORMAT_R16G16B16A16_SFLOAT;
     VkFormat gbufNormFmt_ = VK_FORMAT_R8G8B8A8_UNORM;
     bool computeReady_ = false;
+    uint32_t culledChunks_ = 0, drawnChunks_ = 0;
 
     RtContext rt_;
+    FfxAndSgsr ffx_;
 
     // Render targets
     GpuImage shadowImg_, gbufNorm_, gbufDepth_;
@@ -129,7 +153,6 @@ private:
     GpuImage hdrCol_, hdrDepth_;
     GpuImage cloudCol_, volCol_;
     GpuImage brightCol_, bloomH_, bloomV_;
-    GpuImage fsrMotion_, fsrHist_[2], fsrSharp_;
     GpuImage fgImg_[2], fgMid_;
     GpuImage envCube_, dummyCube_, dummyRefl_;
     VkImageView cubeFaceViews_[6]{};
@@ -162,17 +185,12 @@ private:
     VkDescriptorSetLayout dslPost3_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslRtComp_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslDenoise_ = VK_NULL_HANDLE;
-    VkDescriptorSetLayout dslMotion_ = VK_NULL_HANDLE;
-    VkDescriptorSetLayout dslFsrUp_ = VK_NULL_HANDLE;
-    VkDescriptorSetLayout dslRcas_ = VK_NULL_HANDLE;
-    VkDescriptorSetLayout dslFg_ = VK_NULL_HANDLE;
 
     VkPipelineLayout plPbr_ = VK_NULL_HANDLE, plInst_ = VK_NULL_HANDLE;
     VkPipelineLayout plPbrRt_ = VK_NULL_HANDLE, plInstRt_ = VK_NULL_HANDLE;
     VkPipelineLayout plPost1_ = VK_NULL_HANDLE, plPost2_ = VK_NULL_HANDLE, plPost3_ = VK_NULL_HANDLE;
     VkPipelineLayout plShadow_ = VK_NULL_HANDLE, plGbuf_ = VK_NULL_HANDLE, plFx_ = VK_NULL_HANDLE, plUI_ = VK_NULL_HANDLE;
     VkPipelineLayout plRtComp_ = VK_NULL_HANDLE, plRtCompHw_ = VK_NULL_HANDLE, plDenoise_ = VK_NULL_HANDLE;
-    VkPipelineLayout plMotion_ = VK_NULL_HANDLE, plFsrUp_ = VK_NULL_HANDLE, plRcas_ = VK_NULL_HANDLE, plFg_ = VK_NULL_HANDLE;
 
     GpuBuffer uboMainBuf_, uboReflBuf_, uboCubeBuf_[6];
     VkDescriptorSet dsUboMain_ = VK_NULL_HANDLE, dsUboRefl_ = VK_NULL_HANDLE, dsUboCube_[6]{};
@@ -185,11 +203,11 @@ private:
     VkDescriptorSet dsSsr_ = VK_NULL_HANDLE, dsSsrComp_ = VK_NULL_HANDLE;
     VkDescriptorSet dsCloud_ = VK_NULL_HANDLE, dsCloudComp_ = VK_NULL_HANDLE;
     VkDescriptorSet dsVol_ = VK_NULL_HANDLE, dsVolComp_ = VK_NULL_HANDLE;
-    VkDescriptorSet dsBright_ = VK_NULL_HANDLE, dsBrightFsr_ = VK_NULL_HANDLE, dsBloomH_ = VK_NULL_HANDLE, dsBloomV_ = VK_NULL_HANDLE;
-    VkDescriptorSet dsComp_ = VK_NULL_HANDLE, dsCompFsr_ = VK_NULL_HANDLE, dsUI_ = VK_NULL_HANDLE;
+    VkDescriptorSet dsBright_ = VK_NULL_HANDLE, dsBrightFsr_ = VK_NULL_HANDLE, dsBrightSgsr_ = VK_NULL_HANDLE;
+    VkDescriptorSet dsBloomH_ = VK_NULL_HANDLE, dsBloomV_ = VK_NULL_HANDLE;
+    VkDescriptorSet dsComp_ = VK_NULL_HANDLE, dsCompFsr_ = VK_NULL_HANDLE, dsCompSgsr_ = VK_NULL_HANDLE, dsUI_ = VK_NULL_HANDLE;
     VkDescriptorSet dsBlitFg_[2]{}, dsBlitMid_ = VK_NULL_HANDLE;
     VkDescriptorSet dsRtComp_ = VK_NULL_HANDLE, dsDenoise_ = VK_NULL_HANDLE;
-    VkDescriptorSet dsMotion_ = VK_NULL_HANDLE, dsFsrUp_[2]{}, dsRcas_[2]{}, dsFg_[2]{};
 
     // Graphics Pipelines
     VkPipeline pipeShadow_ = VK_NULL_HANDLE, pipeShadowInst_ = VK_NULL_HANDLE;
@@ -213,17 +231,13 @@ private:
     VkPipeline pipeRtReflHw_ = VK_NULL_HANDLE;
     VkPipeline pipeRtReflCs_ = VK_NULL_HANDLE;
     VkPipeline pipeRtDenoise_ = VK_NULL_HANDLE;
-    VkPipeline pipeFsrMotion_ = VK_NULL_HANDLE;
-    VkPipeline pipeFsrUpscale_ = VK_NULL_HANDLE;
-    VkPipeline pipeFsrRcas_ = VK_NULL_HANDLE;
-    VkPipeline pipeFsrFg_ = VK_NULL_HANDLE;
 
     Vec4 ssaoSamples_[24]{};
     Mat4 prevUnjitVP_ = Mat4::identity();
+    Mat4 prevInvUnjitVP_ = Mat4::identity();
     Vec2 prevJitNdc_{0.0f, 0.0f};
     Vec3 prevCarPos_{0.0f, 0.0f, 0.0f};
     bool prevValid_ = false;
-    int histCur_ = 0;
     int fgCur_ = 0;
     uint32_t fgFrames_ = 0;
     bool fgValid_ = false;

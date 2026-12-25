@@ -17,6 +17,7 @@ set(ENGINE_SOURCES
     engine/physics/VehiclePhysics.cpp
     engine/audio/AudioEngine.cpp
     engine/ui/HudRenderer.cpp
+    engine/renderer/FfxAndSgsr.cpp
     engine/renderer/ApexRenderer.cpp
     engine/app/ApexApp.cpp
 )

@@ -197,6 +197,11 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
     vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_R16G16_SFLOAT, &stRgProps);
     storageRg16fSupported = (stRgProps.optimalTilingFeatures & stReq) == stReq;
 
+    VkFormatProperties stR32uiProps{};
+    vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_R32_UINT, &stR32uiProps);
+    const VkFormatFeatureFlags stIntReq = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    storageR32uiSupported = (stR32uiProps.optimalTilingFeatures & stIntReq) == stIntReq;
+
     VkPhysicalDeviceProperties devProps{};
     vkGetPhysicalDeviceProperties(physicalDevice, &devProps);
     VkPhysicalDeviceFeatures availFeats{};
@@ -206,8 +211,49 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
         feats.samplerAnisotropy = VK_TRUE;
         maxAnisotropy = std::min(16.0f, devProps.limits.maxSamplerAnisotropy);
     }
+    if (availFeats.shaderImageGatherExtended) {
+        feats.shaderImageGatherExtended = VK_TRUE;
+        imageGatherExtended = true;
+    }
+    if (availFeats.shaderStorageImageReadWithoutFormat) {
+        feats.shaderStorageImageReadWithoutFormat = VK_TRUE;
+        storageReadNoFmt = true;
+    }
+    if (availFeats.shaderStorageImageWriteWithoutFormat) {
+        feats.shaderStorageImageWriteWithoutFormat = VK_TRUE;
+        storageWriteNoFmt = true;
+    }
+    if (availFeats.shaderStorageImageExtendedFormats) {
+        feats.shaderStorageImageExtendedFormats = VK_TRUE;
+    }
+    if (availFeats.shaderInt16) {
+        feats.shaderInt16 = VK_TRUE;
+    }
 
-    // Runtime probe for hardware Ray Query RT (Xiaomi 2311DRK48I & Lavapipe expose all 4!)
+    // Runtime probe for hardware Ray Query RT & Vulkan 1.1+ subgroup support
+    auto fnGetFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+        vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2"));
+    if (!fnGetFeats2) {
+        fnGetFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2KHR"));
+    }
+    auto fnGetProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+        vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2"));
+    if (!fnGetProps2) {
+        fnGetProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2KHR"));
+    }
+    if (apiVersionUsed >= VK_API_VERSION_1_1 && fnGetProps2) {
+        VkPhysicalDeviceSubgroupProperties sgProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        VkPhysicalDeviceProperties2 qSg{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        qSg.pNext = &sgProps;
+        fnGetProps2(physicalDevice, &qSg);
+        const VkSubgroupFeatureFlags needSg = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT |
+                                              VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+        subgroupComputeOk = (sgProps.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+                            ((sgProps.supportedOperations & needSg) == needSg);
+    }
+
     uint32_t extCount = 0;
     vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &extCount, nullptr);
     std::vector<VkExtensionProperties> availExts(extCount);
@@ -226,38 +272,26 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
     VkPhysicalDeviceAccelerationStructureFeaturesKHR availAs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
     VkPhysicalDeviceRayQueryFeaturesKHR availRq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
     VkPhysicalDeviceFeatures2 qFeats2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    if (hasRtExts) {
-        auto fnGetFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
-            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2"));
-        if (!fnGetFeats2) {
-            fnGetFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
-                vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2KHR"));
-        }
-        auto fnGetProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
-            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2"));
-        if (!fnGetProps2) {
-            fnGetProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
-                vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2KHR"));
-        }
-        if (fnGetFeats2 && fnGetProps2) {
-            qFeats2.pNext = &availBda;
-            availBda.pNext = &availAs;
-            availAs.pNext = &availRq;
-            fnGetFeats2(physicalDevice, &qFeats2);
-            if (availBda.bufferDeviceAddress && availAs.accelerationStructure && availRq.rayQuery) {
-                rtSupported = true;
-                VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
-                VkPhysicalDeviceProperties2 qProps2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-                qProps2.pNext = &asProps;
-                fnGetProps2(physicalDevice, &qProps2);
-                asScratchAlign = std::max(16u, asProps.minAccelerationStructureScratchOffsetAlignment);
-            }
+    if (hasRtExts && fnGetFeats2 && fnGetProps2) {
+        qFeats2.pNext = &availBda;
+        availBda.pNext = &availAs;
+        availAs.pNext = &availRq;
+        fnGetFeats2(physicalDevice, &qFeats2);
+        if (availBda.bufferDeviceAddress && availAs.accelerationStructure && availRq.rayQuery) {
+            rtSupported = true;
+            VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+            VkPhysicalDeviceProperties2 qProps2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            qProps2.pNext = &asProps;
+            fnGetProps2(physicalDevice, &qProps2);
+            asScratchAlign = std::max(16u, asProps.minAccelerationStructureScratchOffsetAlignment);
         }
     }
 
-    APEX_LOGI("Selected depthFormat=%d hdrSupported=%d hdrMip=%d aniso=%.1f rtSupported=%d asScratch=%u",
-              (int)depthFormat, hdrSupported ? 1 : 0, hdrMipSupported ? 1 : 0, maxAnisotropy,
-              rtSupported ? 1 : 0, asScratchAlign);
+    APEX_LOGI("depthFmt=%d hdr=%d mip=%d r32ui=%d gather=%d noFmtRW=%d/%d sg=%d aniso=%.1f rt=%d align=%u",
+              (int)depthFormat, hdrSupported ? 1 : 0, hdrMipSupported ? 1 : 0,
+              storageR32uiSupported ? 1 : 0, imageGatherExtended ? 1 : 0,
+              storageReadNoFmt ? 1 : 0, storageWriteNoFmt ? 1 : 0, subgroupComputeOk ? 1 : 0,
+              maxAnisotropy, rtSupported ? 1 : 0, asScratchAlign);
 
     float qPrio = 1.0f;
     VkDeviceQueueCreateInfo qci{};
@@ -893,12 +927,37 @@ GpuImage VkContext::uploadTextureRGBA8(const uint8_t* pixels, uint32_t w, uint32
     return img;
 }
 
-GpuMesh VkContext::uploadMesh(const MeshData& data) {
+GpuImage VkContext::uploadTextureRGBA32F(const float* pixels, uint32_t w, uint32_t h, VkFormat fmt) {
+    uint32_t channels = (fmt == VK_FORMAT_R32_SFLOAT) ? 1 : (fmt == VK_FORMAT_R32G32_SFLOAT ? 2 : 4);
+    VkDeviceSize sz = (VkDeviceSize)w * h * channels * sizeof(float);
+    GpuImage img = createImage(w, h, fmt,
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, false);
+    GpuBuffer stage = createBuffer(sz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+    std::memcpy(stage.mapped, pixels, sz);
+    VkCommandBuffer cmd = beginOneShot();
+    transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 1, 0, 1);
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = {w, h, 1};
+    vkCmdCopyBufferToImage(cmd, stage.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 1, 0, 1);
+    img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    endOneShot(cmd);
+    destroyBuffer(stage);
+    return img;
+}
+
+GpuMesh VkContext::uploadMesh(const MeshData& data, bool keepCpu) {
     GpuMesh m{};
     m.vertexCount = (uint32_t)data.verts.size();
     m.indexCount = (uint32_t)data.indices.size();
     m.indexed = !data.indices.empty();
     if (m.vertexCount == 0) return m;
+    if (keepCpu) m.cpuData = data;
 
     VkDeviceSize vbSz = sizeof(Vertex) * m.vertexCount;
     GpuBuffer vStage = createBuffer(vbSz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -936,12 +995,13 @@ GpuMesh VkContext::uploadMesh(const MeshData& data) {
 void VkContext::destroyMesh(GpuMesh& m) {
     destroyBuffer(m.vb);
     destroyBuffer(m.ib);
+    m.releaseCpuData();
     m.indexCount = m.vertexCount = 0;
 }
 
-GpuInstancedMesh VkContext::createInstancedMesh(const MeshData& base, const std::vector<InstanceData>& initial, uint32_t maxCap) {
+GpuInstancedMesh VkContext::createInstancedMesh(const MeshData& base, const std::vector<InstanceData>& initial, uint32_t maxCap, bool keepCpu) {
     GpuInstancedMesh m{};
-    m.base = uploadMesh(base);
+    m.base = uploadMesh(base, keepCpu);
     m.maxInstances = maxCap > 0 ? maxCap : std::max<uint32_t>(1, (uint32_t)initial.size());
     m.activeInstances = (uint32_t)initial.size();
     VkDeviceSize sz = sizeof(InstanceData) * m.maxInstances;

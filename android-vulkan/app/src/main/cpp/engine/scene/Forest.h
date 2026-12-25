@@ -5,6 +5,13 @@
 
 namespace apex {
 
+struct ForestChunk {
+    uint32_t first = 0;
+    uint32_t count = 0;
+    Vec3 aabbMin, aabbMax;
+    Vec3 center;
+};
+
 struct ForestMeshes {
     GpuInstancedMesh pineTrunk;
     GpuInstancedMesh pineCrown;
@@ -13,6 +20,17 @@ struct ForestMeshes {
     GpuInstancedMesh shrub;
     GpuInstancedMesh boulder;
     GpuInstancedMesh grass;
+
+    // Low-poly LOD1 meshes sharing the same static chunked instance buffers!
+    GpuMesh pineTrunkLod1;
+    GpuMesh pineCrownLod1;
+    GpuMesh broadTrunkLod1;
+    GpuMesh broadCrownLod1;
+
+    std::vector<ForestChunk> pineChunks;
+    std::vector<ForestChunk> broadChunks;
+    std::vector<ForestChunk> shrubChunks;
+    std::vector<ForestChunk> boulderChunks;
 
     std::vector<InstanceData> pineInsts;
     std::vector<InstanceData> broadInsts;
@@ -23,6 +41,7 @@ struct ForestMeshes {
 
     void invalidateGrass() { lastGX = 1000000000; lastGZ = 1000000000; lastGrassMs = -1e9; }
     void updateGrassRing(VkContext& vk, const TrackData& track, float cx, float cz, int quality, double nowMs, bool force = false);
+    void releaseCpuData();
     void destroy(VkContext& vk);
 };
 

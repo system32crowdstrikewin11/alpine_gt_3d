@@ -70,7 +70,7 @@ jobs:
       - name: Upload APK & source archive as GitHub Actions artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: apex-pass-vulkan-v1.3.0
+          name: apex-pass-vulkan-v1.4.0
           path: |
             android-vulkan/build/apk/apex-pass-vulkan-arm64.apk
             android-vulkan/build/apk/SHA256SUMS.txt
@@ -94,13 +94,15 @@ jobs:
               android-vulkan/build/apk/apex-pass-vulkan-arm64.apk \
               android-vulkan/build/apk/SHA256SUMS.txt \
               apex-pass-vulkan-source.zip \
-              --title "APEX PASS ${TAG} — Full RT Reflections + Compute Fallback + FSR3 & FrameGen + Hydrodynamics" \
-              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.2.0, \`versionCode 5\`).
+              --title "APEX PASS ${TAG} — Real FSR 3.1.4 + SGSR2 + Pure World-Space RT + Weather & Showcase" \
+              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.3.0, \`versionCode 6\`).
 
           **What's New in ${TAG}:**
-          - **Upgraded 4-Wheel Hydrodynamic Water Physics**: per-wheel water depth & pitch-aware entry, asymmetrical edge-drag steering torque, downstream river current drift force, dynamic hydroplaning grip loss, chassis wave bobbing, residual tire wetness drying trail + road mist, 6-node Kelvin V-wake + concentric foam ripples (including oncoming traffic!), directional bow-wave V-sheets, and continuous stereo band-pass splash rush SFX.
-          - **Full-Coverage Ray-Traced Reflections Everywhere + Bilateral Denoiser**: moved opaque reflections into a dedicated half-res compute pass (\`rt_refl_hw.comp\` + \`rt_denoise.comp\`) covering player car, glass, chrome, rims, AI traffic, guardrails, lamp posts, wet road tracks, and wet shoreline boulders; tuned water RT blend for razor-sharp sunlit tree reflections.
-          - **Automatic Compute Shader RT Fallback (\`RT: CS\`)**: pure Vulkan 1.1+ compute shader (\`rt_refl_cs.comp\`) combining adaptive screen-space raymarching (\`uPrevVP\` reprojection) with analytical world-space OBB/cone/sphere proxy ray tracing (80 dynamic objects: player car, AI traffic, nearest pines, broadleafs, boulders) + mipmapped HDR cubemap. Live 3-way toggle: \`RT: HW\` / \`RT: CS\` / \`RT: OFF\`.
-          - **RT Performance Optimizations**: distance-sorted cached TLAS foliage updates (re-sorts only on >4.5m motion or every 4th frame), quality-scaled TLAS caps & shadow/AO ray counts, smooth RT-to-PCF shadow fade, and single-tap denoised reflection lookup in \`pbr.frag\`.
-          - **Built-In FSR3-Style Temporal Upscaling & Frame Generation**: pure zero-dependency Vulkan compute pipeline with Halton(2,3) subpixel jitter, dense motion vectors + car object compensation (\`fsr3_motion.comp\`), Catmull-Rom + YCoCg variance-clipped temporal upscaler (\`fsr3_upscale.comp\`), AMD FidelityFX RCAS sharpening (\`fsr3_rcas.comp\`), and monotonic optical-flow midpoint frame generator (\`fsr3_framegen.comp\`) presenting \`N-1 -> N-0.5 -> N\` with live crisp SDF UI drawn on top (zero HUD smearing!). Live toggles: \`FSR: 0/Q/B/P\` and \`FG: ON/OFF\`."
+          - **Real Official AMD FidelityFX FSR 3.1.4 + Optical Flow v5 + Frame Interpolation (MIT)**: vendored straight from \`GPUOpen-LibrariesAndSDKs/FidelityFX-SDK\` v1.1.4 (25 official GLSL shaders compiled to SPIR-V) — full 8-pass temporal upscaler with 128×1 Lanczos2 LUT & RCAS sharpening, plus 7-pass Optical Flow v5 + 10-pass Frame Interpolation with frame-2 OF history warmup and opaque swapchain blit (\`copy_opaque.frag\`).
+          - **Real Official Qualcomm Snapdragon GSR 2 (BSD-3-Clause)**: vendored straight from \`SnapdragonGameStudios/snapdragon-gsr\` (3-pass CS: convert, activate, upscale). *Note: Qualcomm does not publish an official SGSR2 frame-generation shader, so Frame Gen uses real AMD FSR 3.1.4 OF v5 + FI (usable with Native, FSR 3.1.4, or SGSR2 upscaling).*
+          - **Independent Resolution Scaler (\`50%–100%\`)**: quick \`RES\` HUD pill + live Garage slider showing \`renderW×renderH -> outW×outH\`.
+          - **True World-Space Ray Tracing (ZERO SSR Cheating)**: rewrote \`rt_refl_cs.comp\` to remove screen-space SSR completely, replacing it with a \`256×256\` \`RGBA32F\` terrain heightfield raymarch + 128 analytical OBB/cone/sphere proxies + secondary sun shadow & 2nd bounces. Upgraded \`rt_refl_hw.comp\` (15 BLASes) with barycentric normal/UV/vcol interpolation, unified geometry SSBOs, and real surface textures.
+          - **Upgraded Procedural Textures**: \`1024×1024\` tar-cracked asphalt + quartz/basalt flecks + chipped markings, formwork concrete with tie-rod holes/drips, galvanized guardrail spangle, meadow grass clover/tufts, fractured mossy granite, and deep conifer bark.
+          - **Base-Game Performance Optimizations**: \`4×4\` frustum-culled terrain chunks, \`8×8\` spatial forest/shrub/boulder chunks with widened guard-band culling (~81–84% culled cleanly), \`LOD1\` distant trees, planar reflection facing/distance culling, and \`envCube_\` update stride.
+          - **5 RT Showcase Locations & 5 Dynamic Weather Presets**: teleportable \`START\`, \`PLAZA\` (Mirror Plaza glass/chrome walls + arches), \`FORD\` (River Ford), \`GALLERY\` (Rock Gallery cyan/amber LED strips), and \`OVERLOOK\` (Glass Overlook skywalk), plus \`CLEAR\`, \`RAIN\`, \`STORM\` (lightning + stereo rain/thunder SFX), \`FOG\`, and \`SNOW\` with wet puddles/raindrop ripples (horizontal road surfaces only), snow blanket, weather grip scaling, and falling rain/snow particles."
           fi

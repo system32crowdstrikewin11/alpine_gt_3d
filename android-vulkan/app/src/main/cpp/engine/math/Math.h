@@ -229,4 +229,40 @@ struct MeshData {
     std::vector<uint32_t> indices;
 };
 
+struct Frustum {
+    Vec4 planes[6]; // normalized (nx, ny, nz, d) where dot(n, p) + d >= 0 is inside
+
+    static Frustum fromVP(const Mat4& vp) {
+        Frustum f{};
+        auto row = [&](int r) -> Vec4 {
+            return {vp.m[r], vp.m[4 + r], vp.m[8 + r], vp.m[12 + r]};
+        };
+        Vec4 r0 = row(0), r1 = row(1), r2 = row(2), r3 = row(3);
+        auto make = [](const Vec4& a, const Vec4& b, float s) -> Vec4 {
+            Vec4 p{a.x + b.x * s, a.y + b.y * s, a.z + b.z * s, a.w + b.w * s};
+            float l = std::sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+            if (l > 1e-6f) { p.x /= l; p.y /= l; p.z /= l; p.w /= l; }
+            return p;
+        };
+        f.planes[0] = make(r3, r0,  1.0f); // Left
+        f.planes[1] = make(r3, r0, -1.0f); // Right
+        f.planes[2] = make(r3, r1,  1.0f); // Bottom/Top
+        f.planes[3] = make(r3, r1, -1.0f); // Top/Bottom
+        f.planes[4] = make(r2, {0,0,0,0}, 0.0f); // Near (z >= 0)
+        f.planes[5] = make(r3, r2, -1.0f); // Far (z <= w)
+        return f;
+    }
+
+    bool intersectsAABB(const Vec3& bmin, const Vec3& bmax, float pad = 0.0f) const {
+        for (int i = 0; i < 6; ++i) {
+            const Vec4& p = planes[i];
+            float px = (p.x >= 0.0f) ? (bmax.x + pad) : (bmin.x - pad);
+            float py = (p.y >= 0.0f) ? (bmax.y + pad) : (bmin.y - pad);
+            float pz = (p.z >= 0.0f) ? (bmax.z + pad) : (bmin.z - pad);
+            if (p.x * px + p.y * py + p.z * pz + p.w < 0.0f) return false;
+        }
+        return true;
+    }
+};
+
 } // namespace apex

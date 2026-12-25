@@ -40,6 +40,7 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uPrevCarPosWet;
     vec4 uWakeNodes[6];
     vec4 uRtExtra;
+    vec4 uWeatherParams;
 } g;
 
 layout(push_constant) uniform DrawPush {
@@ -224,6 +225,12 @@ void main() {
         float cMask = smoothstep(-0.18, 0.25, depth) * exp(-depth * 0.16);
         direct += sunColor * vec3(0.65, 0.95, 0.90) * evalCaustics(vWPos.xz, time) * cMask * max(N.y, 0.25) * 0.65;
     }
+    // Frosted winter snow caps on pine/broadleaf trees & boulders in SNOW weather mode
+    if (isGrass == 0 && useAlphaTex != 1 && g.uWeatherParams.y > 0.05) {
+        float snCap = smoothstep(0.32, 0.72, N.y) * g.uWeatherParams.y;
+        baseCol = mix(baseCol, vec3(0.86, 0.90, 0.96), snCap * 0.85);
+    }
+
     vec3 col = baseCol * (direct + amb) + sssTint * sunInt * smoothstep(-0.04, 0.06, sunDir.y) * sssAmt * 0.48;
 
     // Wet shoreline & riverbed boulder Fresnel water sheen

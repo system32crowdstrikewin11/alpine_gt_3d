@@ -23,7 +23,8 @@ enum class UIAction {
     PitchP90, RollP90, AutoGround, ResetAlign, RestoreStock,
     PresetStock, PresetDrift, PresetHyper, PresetRally, PresetCruiser,
     TabModel, TabTune, ToggleInvSpin, ToggleSwapSteer, CycleWheelMode, ToggleSwatchPaint,
-    RetryRace, FreeCruise, ToggleRT, ToggleSSR, ToggleFSR, ToggleFG
+    RetryRace, FreeCruise, ToggleRT, ToggleSSR, CycleUpscaler, CycleResScale, ToggleFG,
+    CycleWeather, CycleLocation
 };
 
 struct UIHitRect {
@@ -43,6 +44,8 @@ struct HudSnapshot {
     int gameState = 0; // 0 title, 1 racing, 2 finished
     bool timeTrial = true;
     int todIdx = 0;
+    int weatherIdx = 0; // 0=CLEAR, 1=RAIN, 2=STORM, 3=FOG, 4=SNOW
+    int locIdx = 0;     // 0=START, 1=PLAZA, 2=FORD, 3=GALLERY, 4=OVERLOOK
     int paintIdx = 0;
     int quality = 1;
     int camMode = 0;
@@ -50,10 +53,15 @@ struct HudSnapshot {
     bool cloudsOn = true;
     bool rtSupported = false;
     bool computeSupported = false;
+    bool fsr3Supported = false;
+    bool sgsr2Supported = false;
+    bool fgCapable = false;
     bool rtOn = true;
-    int rtMode = 1;     // 0=OFF, 1=HW, 2=CS fallback
+    int rtMode = 1;      // 0=OFF, 1=HW, 2=CS pure world-space
     bool ssrOn = true;
-    int fsrMode = 0;    // 0=OFF, 1=QUA, 2=BAL, 3=PRF
+    int upMode = 0;      // 0=OFF, 1=FSR3.1.4, 2=SGSR2
+    float resScale = 1.0f;
+    uint32_t renderW = 1280, renderH = 720, outW = 1280, outH = 720;
     bool frameGenOn = false;
     bool paused = false;
     bool sfxMuted = false;
@@ -78,7 +86,7 @@ public:
     void destroy(VkContext& vk);
     void build(float W, float H, const HudSnapshot& hs, const CarState& car,
                const TrackData& track, const std::vector<TrafficCar>& traffic,
-               FitOptions& fit, TuningParams& tune);
+               FitOptions& fit, TuningParams& tune, float& resScaleRef);
 
     const std::vector<UIVertex>& vertices() const { return verts_; }
     const std::vector<UIHitRect>& hitRects() const { return hits_; }

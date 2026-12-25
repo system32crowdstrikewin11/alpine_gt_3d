@@ -29,14 +29,17 @@ const TodPreset kTodPresets[4] = {
      {0.34f, 0.30f, 0.44f}, {0.06f, 0.08f, 0.16f}, 0.48f, 0.95f, 1.28f, 0.78f, 2.60f, 0.18f},
 };
 
-static float haltonSeq(uint32_t idx, uint32_t base) {
-    float f = 1.0f, r = 0.0f;
-    while (idx > 0) { f /= (float)base; r += f * (float)(idx % base); idx /= base; }
-    return r;
-}
+const WeatherPreset kWeatherPresets[5] = {
+    {"CLEAR", 0.00f, 0.00f, 1.00f, 0.00f, 1.00f, 1.00f, 0, false, false},
+    {"RAIN",  0.88f, 0.00f, 1.38f, 0.22f, 0.62f, 0.84f, 1, false, false},
+    {"STORM", 1.00f, 0.00f, 1.82f, 0.36f, 0.36f, 0.74f, 2, false, true },
+    {"FOG",   0.26f, 0.00f, 3.25f, 0.18f, 0.68f, 0.95f, 0, false, false},
+    {"SNOW",  0.22f, 0.92f, 1.65f, 0.28f, 0.74f, 0.78f, 0, true,  false},
+};
 
-bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& /*track*/,
-                        const WorldMeshes& world, const ForestMeshes& forest, const CarMeshes& carMeshes) {
+bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& track,
+                        WorldMeshes& world, ForestMeshes& forest, CarMeshes& carMeshes,
+                        const TextureSet& tex) {
     hdrFmt_ = vk.hdrSupported ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
     cubeMips_ = vk.hdrMipSupported ? 6u : 1u;
     computeReady_ = vk.hdrSupported && vk.storageHdrSupported;
@@ -52,15 +55,22 @@ bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& /*
         ssaoSamples_[i] = {s.x, s.y, s.z, 0.0f};
     }
 
-    // Always init analytical proxy buffer for compute-RT fallback, plus HW BLAS/TLAS when supported
-    rt_.initProxyBuffer(vk);
+    // Init pure world-space proxy buffer (with Mirror Plaza/Gallery/Overlook OBBs!) + HW BLAS/TLAS & geometry SSBO
+    rt_.initProxyBuffer(vk, track);
     if (vk.rtSupported) {
-        rt_.init(vk, world, forest, carMeshes);
+        rt_.init(vk, world, forest, carMeshes, tex);
     }
+    // Free transient CPU vertex/index copies immediately after RT geometry SSBO packing!
+    world.releaseCpuData();
+    forest.releaseCpuData();
+    carMeshes.releaseCpuData();
 
     if (!createLayoutsAndDescriptors(vk)) return false;
     if (!createRenderPasses(vk)) return false;
     if (!createPipelines(vk, io)) return false;
+
+    // Init official Qualcomm SGSR2 (3-pass CS) & official AMD FidelityFX FSR 3.1.4 (Upscaler + OF + FI)
+    ffx_.init(vk, io, dslUbo_);
 
     uint8_t skyPx[4] = {120, 150, 200, 0};
     dummyRefl_ = vk.uploadTextureRGBA8(skyPx, 1, 1, false, false);
@@ -93,10 +103,10 @@ bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& /*
         vkCreateFramebuffer(vk.device, &fci, nullptr, &cubeFbs_[f]);
     }
 
-    createTargets(vk, vk.swapExtent.width, vk.swapExtent.height, 1, 0);
-    APEX_LOGI("ApexRenderer ready (HDR=%d, storageHDR=%d, HW-RT=%d, CS-RT/FSR3/FG=%d)",
-              vk.hdrSupported ? 1 : 0, vk.storageHdrSupported ? 1 : 0,
-              rt_.ready() ? 1 : 0, computeReady_ ? 1 : 0);
+    createTargets(vk, vk.swapExtent.width, vk.swapExtent.height, 1, 1.0f, 0);
+    APEX_LOGI("ApexRenderer ready (HDR=%d, HW-RT=%d, CS-RT=%d, FSR3=%d, SGSR2=%d, FFX-FG=%d)",
+              vk.hdrSupported ? 1 : 0, rt_.ready() ? 1 : 0, computeReady_ ? 1 : 0,
+              ffx_.fsr3Ready() ? 1 : 0, ffx_.sgsr2Ready() ? 1 : 0, ffx_.fgReady() ? 1 : 0);
     return true;
 }
 
@@ -114,7 +124,7 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
         for (uint32_t i = 0; i < n; ++i) b.push_back({i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
         return mkDsl(b);
     };
-    dslPbrTex_ = mkTexDsl(12); // bindings 0..10 + binding 11 uRtReflTex (denoised HW-RT/CS-RT/SSR)
+    dslPbrTex_ = mkTexDsl(12);
     dslInstTex_ = mkTexDsl(6);
     dslPost1_ = mkTexDsl(1);
     dslPost2_ = mkTexDsl(2);
@@ -122,34 +132,14 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
 
     const auto CS = VK_SHADER_STAGE_COMPUTE_BIT;
     dslRtComp_ = mkDsl({
-        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
-        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
-        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
-        {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, CS, nullptr},
-        {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, CS, nullptr},
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr}, // depth
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr}, // normal
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr}, // world terrainHeightTex (NO SSR!)
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr}, // envCube
+        {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, CS, nullptr},          // rtReflRaw out
+        {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, CS, nullptr},         // proxy SSBO (128 objs)
     });
     dslDenoise_ = mkDsl({
-        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
-        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
-        {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, CS, nullptr},
-    });
-    dslMotion_ = mkDsl({
-        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, CS, nullptr},
-    });
-    dslFsrUp_ = mkDsl({
-        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
-        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
-        {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, CS, nullptr},
-    });
-    dslRcas_ = mkDsl({
-        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, CS, nullptr},
-    });
-    dslFg_ = mkDsl({
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr},
@@ -179,13 +169,8 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
     plPost2_ = mkPl({dslUbo_, dslPost2_}, 16);
     plPost3_ = mkPl({dslUbo_, dslPost3_}, 16);
     plUI_ = mkPl({dslUbo_, dslPost1_}, 16);
-
     plRtComp_ = mkPl({dslUbo_, dslRtComp_}, 0, CS);
     plDenoise_ = mkPl({dslUbo_, dslDenoise_}, 0, CS);
-    plMotion_ = mkPl({dslUbo_, dslMotion_}, 0, CS);
-    plFsrUp_ = mkPl({dslUbo_, dslFsrUp_}, 0, CS);
-    plRcas_ = mkPl({dslUbo_, dslRcas_}, 16, CS);
-    plFg_ = mkPl({dslUbo_, dslFg_}, 0, CS);
 
     auto allocSet = [&](VkDescriptorSetLayout l) {
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -194,7 +179,6 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
         vkAllocateDescriptorSets(vk.device, &ai, &s);
         return s;
     };
-
     auto mkUbo = [&](GpuBuffer& b, VkDescriptorSet& s) {
         b = vk.createBuffer(sizeof(GlobalUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
@@ -218,15 +202,12 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
     dsSsr_ = allocSet(dslPost3_); dsSsrComp_ = allocSet(dslPost1_);
     dsCloud_ = allocSet(dslPost2_); dsCloudComp_ = allocSet(dslPost1_);
     dsVol_ = allocSet(dslPost3_); dsVolComp_ = allocSet(dslPost1_);
-    dsBright_ = allocSet(dslPost1_); dsBrightFsr_ = allocSet(dslPost1_);
+    dsBright_ = allocSet(dslPost1_); dsBrightFsr_ = allocSet(dslPost1_); dsBrightSgsr_ = allocSet(dslPost1_);
     dsBloomH_ = allocSet(dslPost1_); dsBloomV_ = allocSet(dslPost1_);
-    dsComp_ = allocSet(dslPost2_); dsCompFsr_ = allocSet(dslPost2_); dsUI_ = allocSet(dslPost1_);
+    dsComp_ = allocSet(dslPost2_); dsCompFsr_ = allocSet(dslPost2_); dsCompSgsr_ = allocSet(dslPost2_);
+    dsUI_ = allocSet(dslPost1_);
     dsBlitFg_[0] = allocSet(dslPost1_); dsBlitFg_[1] = allocSet(dslPost1_); dsBlitMid_ = allocSet(dslPost1_);
     dsRtComp_ = allocSet(dslRtComp_); dsDenoise_ = allocSet(dslDenoise_);
-    dsMotion_ = allocSet(dslMotion_);
-    dsFsrUp_[0] = allocSet(dslFsrUp_); dsFsrUp_[1] = allocSet(dslFsrUp_);
-    dsRcas_[0] = allocSet(dslRcas_); dsRcas_[1] = allocSet(dslRcas_);
-    dsFg_[0] = allocSet(dslFg_); dsFg_[1] = allocSet(dslFg_);
     return true;
 }
 
@@ -282,14 +263,10 @@ bool ApexRenderer::createPipelines(VkContext& vk, const PlatformIO& io) {
         }
     }
     if (computeReady_) {
-        pipeRtReflCs_   = vk.createComputePipeline(io, "rt_refl_cs.comp.spv", plRtComp_);
-        pipeRtDenoise_  = vk.createComputePipeline(io, "rt_denoise.comp.spv", plDenoise_);
-        pipeFsrMotion_  = vk.createComputePipeline(io, "fsr3_motion.comp.spv", plMotion_);
-        pipeFsrUpscale_ = vk.createComputePipeline(io, "fsr3_upscale.comp.spv", plFsrUp_);
-        pipeFsrRcas_    = vk.createComputePipeline(io, "fsr3_rcas.comp.spv", plRcas_);
-        pipeFsrFg_      = vk.createComputePipeline(io, "fsr3_framegen.comp.spv", plFg_);
-        if (!pipeRtReflCs_ || !pipeRtDenoise_ || !pipeFsrMotion_ || !pipeFsrUpscale_ || !pipeFsrRcas_ || !pipeFsrFg_) {
-            APEX_LOGW("One or more compute RT/FSR3 pipelines failed; disabling compute path.");
+        pipeRtReflCs_  = vk.createComputePipeline(io, "rt_refl_cs.comp.spv", plRtComp_);
+        pipeRtDenoise_ = vk.createComputePipeline(io, "rt_denoise.comp.spv", plDenoise_);
+        if (!pipeRtReflCs_ || !pipeRtDenoise_) {
+            APEX_LOGW("Compute RT pipelines failed; disabling compute RT.");
             computeReady_ = false;
         }
     }
@@ -307,7 +284,7 @@ bool ApexRenderer::createPipelines(VkContext& vk, const PlatformIO& io) {
     pipeGauss_  = mk({rpPost_, plPost1_, "full.vert.spv", "gauss.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, false, false});
     pipeComp_   = mk({vk.presentRenderPass, plPost2_, "full.vert.spv", "comp.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, false, false});
     pipeCompFg_ = mk({rpSceneOut_, plPost2_, "full.vert.spv", "comp.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, false, false});
-    pipeBlitSwap_ = mk({vk.presentRenderPass, plPost1_, "full.vert.spv", "copy.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, false, false});
+    pipeBlitSwap_ = mk({vk.presentRenderPass, plPost1_, "full.vert.spv", "copy_opaque.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, false, false});
     pipeUI_ = mk({vk.presentRenderPass, plUI_, "ui.vert.spv", "ui.frag.spv", VertexLayout::UI2D, VK_CULL_MODE_NONE, FF, false, false, VK_COMPARE_OP_ALWAYS, false, 0, 0, true, BlendMode::Alpha});
 
     bool ok = pipeShadow_ && pipeShadowInst_ && pipeGbuf_ && pipeGbufInst_ &&
@@ -331,18 +308,19 @@ static VkFramebuffer mkFb(VkDevice dev, VkRenderPass rp, const std::vector<VkIma
     return fb;
 }
 
-void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, int fsrMode) {
+void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode) {
     outW_ = std::max(outW, 64u);
     outH_ = std::max(outH, 64u);
-    float fScale = fsrScaleForMode(fsrMode);
-    if (fsrMode == 0 && quality == 0) fScale = 0.80f;
-    if (fsrMode == 0 && quality == 1) fScale = 0.95f;
+    float fScale = clampf(resScale, 0.50f, 1.00f);
+    if (upMode == 0 && resScale >= 0.999f) {
+        fScale = (quality == 0) ? 0.80f : (quality == 1 ? 0.95f : 1.00f);
+    }
     W_ = std::max((uint32_t)std::round(outW_ * fScale), 64u);
     H_ = std::max((uint32_t)std::round(outH_ * fScale), 64u);
     aoW_ = std::max(W_ / 2, 32u); aoH_ = std::max(H_ / 2, 32u);
     reflW_ = std::max(W_ / 2, 32u); reflH_ = std::max(H_ / 2, 32u);
-    cloudW_ = std::max(W_ / (quality >= 1 ? 2u : 3u), 32u);
-    cloudH_ = std::max(H_ / (quality >= 1 ? 2u : 3u), 32u);
+    cloudW_ = std::max(W_ / (quality >= 2 ? 2u : 3u), 32u);
+    cloudH_ = std::max(H_ / (quality >= 2 ? 2u : 3u), 32u);
     bW_ = std::max(outW_ / 4, 32u); bH_ = std::max(outH_ / 4, 32u);
     smapSz_ = quality >= 2 ? 2048u : (quality == 1 ? 1536u : 1024u);
 
@@ -358,7 +336,7 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     hdrCol_    = vk.createImage(W_, H_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     hdrDepth_  = vk.createImage(W_, H_, vk.depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     cloudCol_  = vk.createImage(cloudW_, cloudH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
-    volCol_    = vk.createImage(reflW_, reflH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    volCol_    = vk.createImage(cloudW_, cloudH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     brightCol_ = vk.createImage(bW_, bH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     bloomH_    = vk.createImage(bW_, bH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     bloomV_    = vk.createImage(bW_, bH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -366,13 +344,11 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     VkImageUsageFlags stUse = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (computeReady_ ? VK_IMAGE_USAGE_STORAGE_BIT : 0);
     rtReflRaw_ = vk.createImage(reflW_, reflH_, hdrFmt_, stUse, VK_IMAGE_ASPECT_COLOR_BIT);
     rtReflCol_ = vk.createImage(reflW_, reflH_, hdrFmt_, stUse, VK_IMAGE_ASPECT_COLOR_BIT);
-    fsrMotion_ = vk.createImage(W_, H_, hdrFmt_, stUse, VK_IMAGE_ASPECT_COLOR_BIT);
-    fsrHist_[0] = vk.createImage(outW_, outH_, hdrFmt_, stUse, VK_IMAGE_ASPECT_COLOR_BIT);
-    fsrHist_[1] = vk.createImage(outW_, outH_, hdrFmt_, stUse, VK_IMAGE_ASPECT_COLOR_BIT);
-    fsrSharp_   = vk.createImage(outW_, outH_, hdrFmt_, stUse, VK_IMAGE_ASPECT_COLOR_BIT);
     fgImg_[0] = vk.createImage(outW_, outH_, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     fgImg_[1] = vk.createImage(outW_, outH_, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     fgMid_    = vk.createImage(outW_, outH_, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (computeReady_ ? VK_IMAGE_USAGE_STORAGE_BIT : 0), VK_IMAGE_ASPECT_COLOR_BIT);
+
+    ffx_.resize(vk, W_, H_, outW_, outH_);
 
     VkCommandBuffer cmd = vk.beginOneShot();
     VkClearColorValue zc{{0,0,0,0}};
@@ -381,15 +357,16 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
         vk.transitionImage(cmd, im.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         vkCmdClearColorImage(cmd, im.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zc, 1, &r1);
         vk.transitionImage(cmd, im.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        im.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     };
     vk.transitionImage(cmd, shadowImg_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     vk.transitionImage(cmd, gbufDepth_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    gbufDepth_.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
     vk.transitionImage(cmd, blurV_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vk.transitionImage(cmd, reflCol_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vk.transitionImage(cmd, cloudCol_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vk.transitionImage(cmd, volCol_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     clearToRead(ssrCol_); clearToRead(hdrCol_); clearToRead(rtReflRaw_); clearToRead(rtReflCol_);
-    clearToRead(fsrMotion_); clearToRead(fsrHist_[0]); clearToRead(fsrHist_[1]); clearToRead(fsrSharp_);
     clearToRead(fgImg_[0]); clearToRead(fgImg_[1]); clearToRead(fgMid_);
     vk.endOneShot(cmd);
 
@@ -402,7 +379,7 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     fbSsr_    = mkFb(vk.device, rpPost_, {ssrCol_.view}, reflW_, reflH_);
     fbHdr_    = mkFb(vk.device, rpHdrClear_, {hdrCol_.view, hdrDepth_.view}, W_, H_);
     fbCloud_  = mkFb(vk.device, rpPost_, {cloudCol_.view}, cloudW_, cloudH_);
-    fbVol_    = mkFb(vk.device, rpPost_, {volCol_.view}, reflW_, reflH_);
+    fbVol_    = mkFb(vk.device, rpPost_, {volCol_.view}, cloudW_, cloudH_);
     fbBright_ = mkFb(vk.device, rpPost_, {brightCol_.view}, bW_, bH_);
     fbBloomH_ = mkFb(vk.device, rpPost_, {bloomH_.view}, bW_, bH_);
     fbBloomV_ = mkFb(vk.device, rpPost_, {bloomV_.view}, bW_, bH_);
@@ -425,17 +402,16 @@ void ApexRenderer::destroyTargets(VkContext& vk) {
     vk.destroyImage(hdrCol_); vk.destroyImage(hdrDepth_);
     vk.destroyImage(cloudCol_); vk.destroyImage(volCol_);
     vk.destroyImage(brightCol_); vk.destroyImage(bloomH_); vk.destroyImage(bloomV_);
-    vk.destroyImage(fsrMotion_); vk.destroyImage(fsrHist_[0]); vk.destroyImage(fsrHist_[1]); vk.destroyImage(fsrSharp_);
     vk.destroyImage(fgImg_[0]); vk.destroyImage(fgImg_[1]); vk.destroyImage(fgMid_);
 }
 
-void ApexRenderer::resizeTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, int fsrMode) {
+void ApexRenderer::resizeTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode) {
     vkDeviceWaitIdle(vk.device);
     destroyTargets(vk);
-    createTargets(vk, outW, outH, quality, fsrMode);
+    createTargets(vk, outW, outH, quality, resScale, upMode);
 }
 
-void ApexRenderer::writeDescriptorSets(VkContext& vk, const TextureSet& tex) {
+void ApexRenderer::writeDescriptorSets(VkContext& vk, const TextureSet& tex, const WorldMeshes& world) {
     auto upd = [&](VkDescriptorSet dst, const std::vector<std::tuple<uint32_t, VkImageView, VkSampler, VkImageLayout>>& items) {
         std::vector<VkDescriptorImageInfo> infos(items.size());
         std::vector<VkWriteDescriptorSet> writes(items.size());
@@ -486,22 +462,34 @@ void ApexRenderer::writeDescriptorSets(VkContext& vk, const TextureSet& tex) {
     upd(dsVol_, {{0, gbufDepth_.view, vk.sampNearestClamp, D}, {1, shadowImg_.view, vk.sampNearestClamp, D}, {2, tex.noise256.view, vk.sampLinearRepeat, S}});
     upd(dsVolComp_, {{0, volCol_.view, vk.sampLinearClamp, S}});
     upd(dsBright_, {{0, hdrCol_.view, vk.sampLinearClamp, S}});
-    upd(dsBrightFsr_, {{0, fsrSharp_.view, vk.sampLinearClamp, S}});
+    if (ffx_.fsr3Ready()) {
+        upd(dsBrightFsr_, {{0, ffx_.fsrOutput().view, vk.sampLinearClamp, S}});
+        upd(dsCompFsr_, {{0, ffx_.fsrOutput().view, vk.sampLinearClamp, S}, {1, bloomV_.view, vk.sampLinearClamp, S}});
+    } else {
+        upd(dsBrightFsr_, {{0, hdrCol_.view, vk.sampLinearClamp, S}});
+        upd(dsCompFsr_, {{0, hdrCol_.view, vk.sampLinearClamp, S}, {1, bloomV_.view, vk.sampLinearClamp, S}});
+    }
+    if (ffx_.sgsr2Ready()) {
+        upd(dsBrightSgsr_, {{0, ffx_.sgsrOutput().view, vk.sampLinearClamp, S}});
+        upd(dsCompSgsr_, {{0, ffx_.sgsrOutput().view, vk.sampLinearClamp, S}, {1, bloomV_.view, vk.sampLinearClamp, S}});
+    } else {
+        upd(dsBrightSgsr_, {{0, hdrCol_.view, vk.sampLinearClamp, S}});
+        upd(dsCompSgsr_, {{0, hdrCol_.view, vk.sampLinearClamp, S}, {1, bloomV_.view, vk.sampLinearClamp, S}});
+    }
     upd(dsBloomH_, {{0, brightCol_.view, vk.sampLinearClamp, S}});
     upd(dsBloomV_, {{0, bloomH_.view, vk.sampLinearClamp, S}});
     upd(dsComp_, {{0, hdrCol_.view, vk.sampLinearClamp, S}, {1, bloomV_.view, vk.sampLinearClamp, S}});
-    upd(dsCompFsr_, {{0, fsrSharp_.view, vk.sampLinearClamp, S}, {1, bloomV_.view, vk.sampLinearClamp, S}});
     upd(dsBlitFg_[0], {{0, fgImg_[0].view, vk.sampLinearClamp, S}});
     upd(dsBlitFg_[1], {{0, fgImg_[1].view, vk.sampLinearClamp, S}});
     upd(dsBlitMid_, {{0, fgMid_.view, vk.sampLinearClamp, S}});
     upd(dsUI_, {{0, tex.fontAtlas.view, vk.sampLinearClamp, S}});
 
     if (computeReady_) {
-        // RT Compute Pass descriptor set (HW + CS fallback share bindings 0..4; CS also uses binding 5 proxy SSBO)
+        // Pure world-space RT Compute Descriptor Set: binding 2 = terrainHeightTex (ZERO screen-space HDR!)
         VkDescriptorImageInfo ii[5]{
             {vk.sampNearestClamp, gbufDepth_.view, D},
             {vk.sampNearestClamp, gbufNorm_.view, S},
-            {vk.sampLinearClamp, hdrCol_.view, S},
+            {vk.sampLinearClamp, world.terrainHeightTex.view, S},
             {vk.sampLinearClamp, envCube_.view, S},
             {VK_NULL_HANDLE, rtReflRaw_.view, G},
         };
@@ -520,7 +508,6 @@ void ApexRenderer::writeDescriptorSets(VkContext& vk, const TextureSet& tex) {
         rw[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; rw[5].pBufferInfo = &pBi;
         vkUpdateDescriptorSets(vk.device, 6, rw, 0, nullptr);
 
-        // Denoiser
         VkDescriptorImageInfo di[4]{
             {vk.sampLinearClamp, rtReflRaw_.view, S},
             {vk.sampNearestClamp, gbufDepth_.view, D},
@@ -535,64 +522,6 @@ void ApexRenderer::writeDescriptorSets(VkContext& vk, const TextureSet& tex) {
             dw[i].pImageInfo = &di[i];
         }
         vkUpdateDescriptorSets(vk.device, 4, dw, 0, nullptr);
-
-        // Motion Vectors
-        VkDescriptorImageInfo mi[2]{
-            {vk.sampNearestClamp, gbufDepth_.view, D},
-            {VK_NULL_HANDLE, fsrMotion_.view, G},
-        };
-        VkWriteDescriptorSet mw[2]{};
-        mw[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; mw[0].dstSet = dsMotion_; mw[0].dstBinding = 0; mw[0].descriptorCount = 1;
-        mw[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; mw[0].pImageInfo = &mi[0];
-        mw[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; mw[1].dstSet = dsMotion_; mw[1].dstBinding = 1; mw[1].descriptorCount = 1;
-        mw[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; mw[1].pImageInfo = &mi[1];
-        vkUpdateDescriptorSets(vk.device, 2, mw, 0, nullptr);
-
-        // FSR3 Upscale + RCAS ping-pong (histIdx 0 writes hist[0] reading hist[1], and vice versa)
-        for (int hi = 0; hi < 2; ++hi) {
-            int prev = 1 - hi;
-            VkDescriptorImageInfo ui[4]{
-                {vk.sampLinearClamp, hdrCol_.view, S},
-                {vk.sampLinearClamp, fsrMotion_.view, S},
-                {vk.sampLinearClamp, fsrHist_[prev].view, S},
-                {VK_NULL_HANDLE, fsrHist_[hi].view, G},
-            };
-            VkWriteDescriptorSet uw[4]{};
-            for (int i = 0; i < 4; ++i) {
-                uw[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                uw[i].dstSet = dsFsrUp_[hi]; uw[i].dstBinding = i; uw[i].descriptorCount = 1;
-                uw[i].descriptorType = (i == 3) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                uw[i].pImageInfo = &ui[i];
-            }
-            vkUpdateDescriptorSets(vk.device, 4, uw, 0, nullptr);
-
-            VkDescriptorImageInfo ri[2]{
-                {vk.sampLinearClamp, fsrHist_[hi].view, S},
-                {VK_NULL_HANDLE, fsrSharp_.view, G},
-            };
-            VkWriteDescriptorSet rw2[2]{};
-            rw2[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; rw2[0].dstSet = dsRcas_[hi]; rw2[0].dstBinding = 0; rw2[0].descriptorCount = 1;
-            rw2[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; rw2[0].pImageInfo = &ri[0];
-            rw2[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; rw2[1].dstSet = dsRcas_[hi]; rw2[1].dstBinding = 1; rw2[1].descriptorCount = 1;
-            rw2[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; rw2[1].pImageInfo = &ri[1];
-            vkUpdateDescriptorSets(vk.device, 2, rw2, 0, nullptr);
-
-            // FrameGen: fi=hi means curr is fgImg_[hi], prev is fgImg_[1-hi]
-            VkDescriptorImageInfo fi[4]{
-                {vk.sampLinearClamp, fgImg_[prev].view, S},
-                {vk.sampLinearClamp, fgImg_[hi].view, S},
-                {vk.sampLinearClamp, fsrMotion_.view, S},
-                {VK_NULL_HANDLE, fgMid_.view, G},
-            };
-            VkWriteDescriptorSet fw[4]{};
-            for (int i = 0; i < 4; ++i) {
-                fw[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                fw[i].dstSet = dsFg_[hi]; fw[i].dstBinding = i; fw[i].descriptorCount = 1;
-                fw[i].descriptorType = (i == 3) ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                fw[i].pImageInfo = &fi[i];
-            }
-            vkUpdateDescriptorSets(vk.device, 4, fw, 0, nullptr);
-        }
     }
     descriptorsInitialized_ = true;
 }
@@ -603,6 +532,9 @@ void ApexRenderer::fillGlobalUBO(GlobalUBO& u, const RenderState& rs, const Mat4
                                  const AdaptedCar* customCar, bool isCube, bool usePlanar, bool clipEnabled,
                                  bool rtHwActive, int activeRtMode, Vec2 jitNdc) {
     const auto& tod = kTodPresets[std::clamp(rs.todIdx, 0, 3)];
+    const auto& wth = kWeatherPresets[std::clamp(rs.weatherIdx, 0, 4)];
+    float lFlash = rs.lightningFlash;
+
     u.uViewProj = vp;
     Mat4::invert(vp, u.uInvVP);
     u.uView = view;
@@ -611,16 +543,19 @@ void ApexRenderer::fillGlobalUBO(GlobalUBO& u, const RenderState& rs, const Mat4
     u.uLightVP = lightVP;
     u.uReflVP = reflVP;
     u.uCamPosTime = {eye.x, eye.y, eye.z, rs.timeSec};
-    u.uSunDirInt = {tod.sunDir, tod.sunIntensity};
-    u.uSunColorExp = {tod.sunColor, tod.exposure};
-    u.uZenithCov = {tod.zenithColor, tod.cloudCov};
-    u.uHorizonStar = {tod.horizonColor, tod.starAlpha};
-    u.uGroundLamp = {tod.groundBounce, tod.lampPower};
-    u.uSkyAmbBoost = {tod.skyAmb, tod.ambientBoost};
-    u.uFogColorDens = {tod.fogColor, tod.fogDensity};
-    u.uCloudLitVol = {tod.cloudColor, tod.volStrength};
+    u.uSunDirInt = {tod.sunDir, tod.sunIntensity * wth.sunMul + lFlash * 3.8f};
+    Vec3 sunC = Vec3::lerp(tod.sunColor, {0.72f, 0.84f, 1.0f}, clampf(lFlash * 0.85f, 0.0f, 1.0f));
+    u.uSunColorExp = {sunC, tod.exposure * (1.0f + lFlash * 0.28f)};
+    float cov = clampf(tod.cloudCov + wth.cloudCovAdd, 0.0f, 0.94f);
+    u.uZenithCov = {Vec3::lerp(tod.zenithColor, {0.14f, 0.17f, 0.24f}, wth.cloudCovAdd * 1.4f), cov};
+    u.uHorizonStar = {Vec3::lerp(tod.horizonColor, {0.42f, 0.48f, 0.56f}, wth.cloudCovAdd * 1.2f), tod.starAlpha * (1.0f - wth.cloudCovAdd * 2.0f)};
+    u.uGroundLamp = {tod.groundBounce, std::max(tod.lampPower, wth.rainMode > 0 ? 1.15f : 0.0f)};
+    u.uSkyAmbBoost = {tod.skyAmb * (0.85f + 0.15f * wth.sunMul) + Vec3{0.25f, 0.30f, 0.42f} * lFlash, tod.ambientBoost};
+    Vec3 fogC = Vec3::lerp(tod.fogColor, wth.snowFx ? Vec3{0.70f, 0.76f, 0.84f} : Vec3{0.42f, 0.48f, 0.56f}, clampf(wth.fogMul * 0.24f - 0.16f, 0.0f, 0.78f));
+    u.uFogColorDens = {fogC + Vec3{0.3f, 0.35f, 0.45f} * lFlash, tod.fogDensity * wth.fogMul};
+    u.uCloudLitVol = {Vec3::lerp(tod.cloudColor, {0.58f, 0.62f, 0.70f}, wth.cloudCovAdd), tod.volStrength * (wth.fogMul > 2.0f ? 1.45f : 1.0f)};
     float speedFx = car.boosting ? 1.0f : clampf((car.speed - 190.0f) / 110.0f, 0.0f, 0.65f);
-    u.uCloudShadeSpd = {tod.cloudShade, rs.racing ? speedFx : 0.0f};
+    u.uCloudShadeSpd = {Vec3::lerp(tod.cloudShade, {0.14f, 0.16f, 0.22f}, wth.cloudCovAdd), rs.racing ? speedFx : 0.0f};
 
     float offX = customCar ? fit.offsetX : 0.0f;
     float offY = customCar ? fit.offsetY : 0.0f;
@@ -641,8 +576,8 @@ void ApexRenderer::fillGlobalUBO(GlobalUBO& u, const RenderState& rs, const Mat4
     u.uInvScreenFlags = {1.0f / W_, 1.0f / H_, 1.0f / smapSz_, (rs.aoOn && !isCube && !clipEnabled) ? 1.0f : 0.0f};
     float smallTaps = rs.quality == 2 ? 12.0f : (rs.quality == 1 ? 10.0f : 8.0f);
     float bigTaps   = rs.quality == 2 ? 12.0f : (rs.quality == 1 ? 8.0f  : 6.0f);
-    float cSteps    = rs.quality == 2 ? 32.0f : (rs.quality == 1 ? 22.0f : 14.0f);
-    float vSteps    = rs.quality == 2 ? 24.0f : (rs.quality == 1 ? 16.0f : 10.0f);
+    float cSteps    = rs.quality == 2 ? 28.0f : (rs.quality == 1 ? 18.0f : 12.0f);
+    float vSteps    = rs.quality == 2 ? 20.0f : (rs.quality == 1 ? 14.0f : 9.0f);
     u.uRenderFlags = {isCube ? 1.0f : 0.0f, usePlanar ? 1.0f : 0.0f, clipEnabled ? 1.0f : 0.0f, smallTaps};
     u.uQualityParams = {bigTaps, cSteps, vSteps, rs.quality == 2 ? 4.0f : 3.0f};
     u.uScreenBlur = {(float)aoW_, (float)aoH_, 0.0f, 0.0f};
@@ -654,7 +589,8 @@ void ApexRenderer::fillGlobalUBO(GlobalUBO& u, const RenderState& rs, const Mat4
     u.uFsrParams = {(float)W_, (float)H_, (float)outW_, (float)outH_};
     u.uPrevCarPosWet = {prevCarPos_.x, prevCarPos_.y, prevCarPos_.z, car.wetness};
     for (int i = 0; i < 6; ++i) u.uWakeNodes[i] = car.wakeNodes[i];
-    u.uRtExtra = {(float)activeRtMode, (float)rs.fsrMode, (float)(frameCount_ & 1023u), prevValid_ ? 1.0f : 0.0f};
+    u.uRtExtra = {(float)activeRtMode, (float)rs.upMode, (float)(frameCount_ & 1023u), prevValid_ ? 1.0f : 0.0f};
+    u.uWeatherParams = {wth.roadWetness, wth.snowCover, (float)rs.weatherIdx, lFlash};
 }
 
 static void bindAndDrawMesh(VkCommandBuffer cmd, const GpuMesh& m) {
@@ -669,16 +605,61 @@ static void bindAndDrawMesh(VkCommandBuffer cmd, const GpuMesh& m) {
     }
 }
 
-static void bindAndDrawInst(VkCommandBuffer cmd, const GpuInstancedMesh& m) {
-    if (m.activeInstances == 0 || m.base.vertexCount == 0) return;
-    VkBuffer bufs[2] = {m.base.vb.buffer, m.instBuf.buffer};
+static void bindAndDrawInstRange(VkCommandBuffer cmd, const GpuMesh& mesh, const GpuBuffer& instBuf, uint32_t first, uint32_t count) {
+    if (count == 0 || mesh.vertexCount == 0) return;
+    VkBuffer bufs[2] = {mesh.vb.buffer, instBuf.buffer};
     VkDeviceSize offs[2] = {0, 0};
     vkCmdBindVertexBuffers(cmd, 0, 2, bufs, offs);
-    if (m.base.indexed) {
-        vkCmdBindIndexBuffer(cmd, m.base.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, m.base.indexCount, m.activeInstances, 0, 0, 0);
+    if (mesh.indexed) {
+        vkCmdBindIndexBuffer(cmd, mesh.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, mesh.indexCount, count, 0, 0, first);
     } else {
-        vkCmdDraw(cmd, m.base.vertexCount, m.activeInstances, 0, 0);
+        vkCmdDraw(cmd, mesh.vertexCount, count, 0, first);
+    }
+}
+
+void ApexRenderer::recordDrawForestCulled(VkCommandBuffer cmd, const ForestMeshes& forest,
+                                          const Frustum& frustum, const Vec3& camPos,
+                                          bool isShadow, bool isCube, bool isRefl,
+                                          VkPipeline pipeStd, VkPipeline pipeGrass, VkPipelineLayout pl,
+                                          bool drawGrassAndShrubs) {
+    constexpr float kKeepNear = 64.0f; // 360-degree safety bubble around camera so quick look-backs NEVER pop!
+    constexpr float kLod1Dist = 135.0f;
+    constexpr float kPad = 14.0f;
+    auto pushInst = [&](int isGrass, int kind) {
+        DrawPush pc{Mat4::identity(), {1,1,1,0}, {0,0,0,0.9f}, {0,0,0,0}, {0,0,isGrass,kind}};
+        vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
+    };
+    auto drawChunkList = [&](const std::vector<ForestChunk>& chunks, const GpuInstancedMesh& lod0, const GpuMesh* lod1, int kind, float maxCullDist) {
+        for (const auto& ch : chunks) {
+            float d = (ch.center - camPos).len();
+            if (d > maxCullDist) { if (!isShadow && !isCube && !isRefl) culledChunks_++; continue; }
+            if (!isShadow && !isCube && d > kKeepNear && !frustum.intersectsAABB(ch.aabbMin, ch.aabbMax, kPad)) {
+                culledChunks_++;
+                continue;
+            }
+            const GpuMesh& useM = (lod1 && (d > kLod1Dist || isCube || isRefl)) ? *lod1 : lod0.base;
+            if (!isShadow && !isCube && !isRefl) {
+                pushInst(0, kind);
+                drawnChunks_++;
+            }
+            bindAndDrawInstRange(cmd, useM, lod0.instBuf, ch.first, ch.count);
+        }
+    };
+    float maxTreeD = isShadow ? 140.0f : (isCube ? 320.0f : 680.0f);
+    drawChunkList(forest.pineChunks, forest.pineTrunk, &forest.pineTrunkLod1, 1, maxTreeD);
+    drawChunkList(forest.pineChunks, forest.pineCrown, &forest.pineCrownLod1, 0, maxTreeD);
+    drawChunkList(forest.broadChunks, forest.broadTrunk, &forest.broadTrunkLod1, 1, maxTreeD);
+    drawChunkList(forest.broadChunks, forest.broadCrown, &forest.broadCrownLod1, 0, maxTreeD);
+    drawChunkList(forest.boulderChunks, forest.boulder, nullptr, 2, isShadow ? 120.0f : 480.0f);
+    if (drawGrassAndShrubs && !isCube && !isRefl) {
+        drawChunkList(forest.shrubChunks, forest.shrub, nullptr, 0, 260.0f);
+        if (pipeGrass && forest.grass.activeInstances > 0) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeGrass);
+            pushInst(1, 0);
+            bindAndDrawInstRange(cmd, forest.grass.base, forest.grass.instBuf, 0, forest.grass.activeInstances);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeStd);
+        }
     }
 }
 
@@ -687,7 +668,8 @@ void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const
                                  int paintIdx, const Mat4& matCar, bool gbufOrShadow) {
     const auto& paint = kCarPaints[std::clamp(paintIdx, 0, 5)];
     const auto& tod = kTodPresets[std::clamp(rs.todIdx, 0, 3)];
-    float hlBoost = 2.1f + tod.lampPower * 1.9f;
+    const auto& wth = kWeatherPresets[std::clamp(rs.weatherIdx, 0, 4)];
+    float hlBoost = 2.1f + std::max(tod.lampPower, wth.rainMode > 0 ? 1.35f : 0.0f) * 1.9f;
     float tlBoost = car.braking ? 5.2f : (1.65f + tod.lampPower * 1.35f);
 
     auto push = [&](const Mat4& m, int mode, Vec3 base, float metal, Vec3 flake, float rough, Vec3 em, float cc) {
@@ -699,7 +681,7 @@ void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const
         float spinSign = fit.invertWheelSpin ? -1.0f : 1.0f;
         auto drawItem = [&](const CustomDrawItem& it, const Mat4& mm) {
             if (gbufOrShadow) {
-                float mask = (it.role == 1 || it.role == 3) ? 0.92f : (it.role == 0 ? 0.78f : 0.10f);
+                float mask = (it.role == 1 || it.role == 3) ? 0.92f : (it.role == 0 ? 0.80f : 0.10f);
                 push(mm, 0, {1,1,1}, 0, {0,0,0}, 1, {0,0,0}, mask);
                 bindAndDrawMesh(cmd, it.mesh);
                 return;
@@ -747,7 +729,7 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
                                    const CarMeshes& cm, const AdaptedCar* customCar,
                                    const FitOptions& fit, const CarState& car, const RenderState& rs,
                                    const std::vector<TrafficCar>& traffic, const Mat4& matCar,
-                                   bool isCube, bool isRefl, bool useRtHw) {
+                                   const Frustum& frustum, bool isCube, bool isRefl, bool useRtHw) {
     bool rtOk = useRtHw && rt_.ready() && pipePbrMainRt_ && pipeInstMainRt_ && !isCube && !isRefl;
     VkPipelineLayout plPbr = rtOk ? plPbrRt_ : plPbr_;
     VkPipelineLayout plInst = rtOk ? plInstRt_ : plInst_;
@@ -757,8 +739,8 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
     VkPipeline pipeSky = isCube ? pipeSkyCube_ : (isRefl ? pipeSkyRefl_ : pipeSkyMain_);
     VkDescriptorSet dsBase = isCube ? dsPbrCubeSafe_ : (isRefl ? dsPbrReflSafe_ : dsPbrRoad_);
     Mat4 id = Mat4::identity();
-    auto pushPbr = [&](const Mat4& m, int mode, float metal, float rough, Vec3 em = {0,0,0}) {
-        DrawPush pc{m, {1,1,1,metal}, {0,0,0,rough}, {em,0}, {mode,0,0,0}};
+    auto pushPbr = [&](const Mat4& m, int mode, float metal, float rough, Vec3 em = {0,0,0}, float cc = 0.0f, Vec3 base = {1,1,1}) {
+        DrawPush pc{m, {base, metal}, {0,0,0,rough}, {em, cc}, {mode,0,0,0}};
         vkCmdPushConstants(cmd, plPbr, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
     };
 
@@ -769,7 +751,19 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
         VkDescriptorSet rtDs = rt_.descriptorSet(frameIdx);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 2, 1, &rtDs, 0, nullptr);
     }
-    pushPbr(id, 1, 0.0f, 0.92f); bindAndDrawMesh(cmd, world.terrainMesh);
+
+    // 4x4 Frustum-culled Terrain chunks (with generous guard band!)
+    pushPbr(id, 1, 0.0f, 0.92f);
+    for (int c = 0; c < 16; ++c) {
+        const auto& tc = world.terrainChunks[c];
+        if (!isCube && !frustum.intersectsAABB(tc.aabbMin, tc.aabbMax, 28.0f)) {
+            if (!isRefl) culledChunks_++;
+            continue;
+        }
+        if (!isRefl && !isCube) drawnChunks_++;
+        bindAndDrawMesh(cmd, tc.mesh);
+    }
+
     pushPbr(id, 0, 0.02f, 0.92f); bindAndDrawMesh(cmd, world.roadMesh);
 
     if (!isCube && !isRefl) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, &dsPbrConc_, 0, nullptr);
@@ -778,10 +772,16 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
     pushPbr(id, 0, 0.72f, 0.34f); bindAndDrawMesh(cmd, world.railMesh);
     if (!isCube && !isRefl) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, &dsPbrWhite_, 0, nullptr);
     pushPbr(id, 0, 0.74f, 0.32f); bindAndDrawMesh(cmd, world.lampPostMesh);
-    float lp = 0.65f + kTodPresets[rs.todIdx].lampPower * 2.2f;
+
+    // RT Showcase Architectural Landmarks (Mirror Plaza chrome arches + curtain walls + LEDs, Gallery ribs, Glass Overlook!)
+    pushPbr(id, 3, 0.98f, 0.03f, {0,0,0}, 0.95f, {0.94f, 0.96f, 0.99f}); bindAndDrawMesh(cmd, world.showcaseChromeMesh);
+    pushPbr(id, 3, 0.96f, 0.025f, {0,0,0}, 1.00f, {0.48f, 0.62f, 0.76f}); bindAndDrawMesh(cmd, world.showcaseGlassMesh);
+    pushPbr(id, 5, 0.0f,  0.10f, {1.4f, 1.5f, 1.6f}, 0.0f, {0.2f, 0.2f, 0.2f}); bindAndDrawMesh(cmd, world.showcaseGlowMesh);
+
+    float lp = 0.65f + std::max(kTodPresets[rs.todIdx].lampPower, kWeatherPresets[rs.weatherIdx].rainMode > 0 ? 1.15f : 0.0f) * 2.2f;
     pushPbr(id, 5, 0.0f, 0.1f, {1.0f*lp, 0.82f*lp, 0.48f*lp}); bindAndDrawMesh(cmd, world.lampBulbMesh);
 
-    // Instanced Forest, Boulders, Shrubs & Grass
+    // Instanced Forest, Boulders, Shrubs & Grass (Spatial Frustum Culling + LOD0/LOD1!)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeInst);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plInst, 0, 1, &uboSet, 0, nullptr);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plInst, 1, 1, &dsInst_, 0, nullptr);
@@ -789,22 +789,9 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
         VkDescriptorSet rtDs = rt_.descriptorSet(frameIdx);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plInst, 2, 1, &rtDs, 0, nullptr);
     }
-    auto pushInst = [&](int isGrass, int kind) {
-        DrawPush pc{id, {1,1,1,0}, {0,0,0,0.9f}, {0,0,0,0}, {0,0,isGrass,kind}};
-        vkCmdPushConstants(cmd, plInst, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
-    };
-    pushInst(0, 1); bindAndDrawInst(cmd, forest.pineTrunk);
-    pushInst(0, 0); bindAndDrawInst(cmd, forest.pineCrown);
-    pushInst(0, 1); bindAndDrawInst(cmd, forest.broadTrunk);
-    pushInst(0, 0); bindAndDrawInst(cmd, forest.broadCrown);
-    pushInst(0, 2); bindAndDrawInst(cmd, forest.boulder);
-    if (!isCube && !isRefl) {
-        pushInst(0, 0); bindAndDrawInst(cmd, forest.shrub);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeGrass);
-        pushInst(1, 0); bindAndDrawInst(cmd, forest.grass);
-    }
+    recordDrawForestCulled(cmd, forest, frustum, rs.camPos, false, isCube, isRefl, pipeInst, pipeGrass, plInst, true);
 
-    // Player Car & AI Traffic (both receive denoised full-coverage RT reflections!)
+    // Player Car & AI Traffic
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipePbr);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 0, 1, &uboSet, 0, nullptr);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, isCube ? &dsPbrCubeSafe_ : (isRefl ? &dsPbrReflSafe_ : &dsPbrWhite_), 0, nullptr);
@@ -863,12 +850,11 @@ void ApexRenderer::presentImageWithUI(VkCommandBuffer cmd, VkContext& vk, uint32
 
 void ApexRenderer::renderGeneratedPresent(VkContext& vk, uint32_t swapImgIdx, const HudRenderer& hud) {
     if (!descriptorsInitialized_) return;
-    // Zero 3D cost! Presents the held real frame N right after Tick A presented midpoint (N-0.5)
     presentImageWithUI(vk.cmds[vk.frameIdx], vk, swapImgIdx, dsBlitFg_[fgCur_], hud);
 }
 
 bool ApexRenderer::copyFgMidToSwapchain(VkContext& vk, uint32_t swapImgIdx, const HudRenderer& hud) {
-    if (!fgValid_ || !computeReady_ || !descriptorsInitialized_) return false;
+    if (!fgValid_ || !ffx_.fgReady() || !descriptorsInitialized_) return false;
     presentImageWithUI(vk.cmds[vk.frameIdx], vk, swapImgIdx, dsBlitMid_, hud);
     return true;
 }
@@ -885,20 +871,25 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
                                const CarMeshes& cm,
                                const TextureSet& tex,
                                const HudRenderer& hud) {
-    if (!descriptorsInitialized_) writeDescriptorSets(vk, tex);
+    if (!descriptorsInitialized_) writeDescriptorSets(vk, tex, world);
     frameCount_++;
+    culledChunks_ = 0;
+    drawnChunks_ = 0;
     VkCommandBuffer cmd = vk.cmds[vk.frameIdx];
     const auto& tod = kTodPresets[std::clamp(rs.todIdx, 0, 3)];
+    const auto& wth = kWeatherPresets[std::clamp(rs.weatherIdx, 0, 4)];
 
-    // Resolve active RT mode: 0=OFF, 1=HW Ray Query (when supported), 2=Compute Shader Fallback
     int activeRtMode = rs.rtMode;
     if (activeRtMode == 1 && (!rt_.ready() || !pipePbrMainRt_ || !pipeWaterMainRt_)) {
-        activeRtMode = computeReady_ ? 2 : 0; // Automatic seamless fallback to Compute Shader RT!
+        activeRtMode = computeReady_ ? 2 : 0;
     }
     if (activeRtMode == 2 && !computeReady_) activeRtMode = 0;
     bool rtHwActive = (activeRtMode == 1);
-    bool useFsr = (rs.fsrMode > 0 && computeReady_);
-    bool useFg  = (rs.frameGenOn && computeReady_);
+
+    bool useFsr3  = (rs.upMode == 1 && ffx_.fsr3Ready());
+    bool useSgsr2 = (rs.upMode == 2 && ffx_.sgsr2Ready());
+    bool useUp    = useFsr3 || useSgsr2;
+    bool useFg    = (rs.frameGenOn && ffx_.fgReady());
 
     auto setVP = [&](uint32_t w, uint32_t h) {
         VkViewport vp{0, 0, (float)w, (float)h, 0.0f, 1.0f};
@@ -917,20 +908,24 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         setVP(w, h);
     };
 
-    // Un-jittered & Halton(2,3) jittered projections for FSR3 temporal super-resolution!
-    Mat4 projUnjit = Mat4::perspectiveVK(rs.camFov, (float)outW_ / outH_, 0.25f, 1600.0f);
+    float aspect = (float)outW_ / std::max(1.0f, (float)outH_);
+    Mat4 projUnjit = Mat4::perspectiveVK(rs.camFov, aspect, 0.25f, 1600.0f);
     Mat4 proj = projUnjit;
-    Vec2 jitNdc{0.0f, 0.0f};
-    if (useFsr) {
-        uint32_t ji = (uint32_t)(frameCount_ % 8u) + 1u;
-        jitNdc.x = (haltonSeq(ji, 2u) - 0.5f) * (2.0f / (float)W_);
-        jitNdc.y = (haltonSeq(ji, 3u) - 0.5f) * (2.0f / (float)H_);
+    Vec2 jitPx{0.0f, 0.0f}, jitNdc{0.0f, 0.0f};
+    if (useUp) {
+        jitPx = FfxAndSgsr::haltonJitterPx(frameCount_, W_, outW_);
+        jitNdc.x = jitPx.x * (2.0f / (float)W_);
+        jitNdc.y = jitPx.y * (2.0f / (float)H_);
         proj.m[8] += jitNdc.x;
         proj.m[9] += jitNdc.y;
     }
     Mat4 view = Mat4::lookAt(rs.camPos, rs.camTarget, {0,1,0});
     Mat4 vp = Mat4::mul(proj, view);
     Mat4 vpUnjit = Mat4::mul(projUnjit, view);
+
+    // Wide guard-band culling frustum (+40% FOV!) so quick camera turns NEVER expose missing sides!
+    Mat4 cullProj = Mat4::perspectiveVK(std::min(rs.camFov * 1.40f, 2.15f), aspect, 0.1f, 1750.0f);
+    Frustum cullFrustum = Frustum::fromVP(Mat4::mul(cullProj, view));
 
     float snapX = std::round(car.x / 0.25f) * 0.25f;
     float snapY = std::round(car.y / 0.25f) * 0.25f;
@@ -944,6 +939,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     Vec3 reflTgt{rs.camTarget.x, 2.0f*kLakeY - rs.camTarget.y, rs.camTarget.z};
     Mat4 rView = Mat4::lookAt(reflEye, reflTgt, {0,1,0});
     Mat4 reflVP = Mat4::mul(projUnjit, rView);
+    Frustum reflFrustum = Frustum::fromVP(Mat4::mul(cullProj, rView));
 
     float offX = customCar ? fit.offsetX : 0.0f;
     float offY = customCar ? fit.offsetY : 0.0f;
@@ -952,10 +948,15 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     Mat4 matCar = Mat4::fromPosYawPitchRoll(car.x + cy*offX + sy*offZ, car.y + offY, car.z - sy*offX + cy*offZ,
                                             car.yaw, -car.pitch + car.suspPitch, car.roll + car.suspRoll);
 
-    bool nearLake = std::hypot(kLakeCX - rs.camPos.x, kLakeCZ - rs.camPos.z) < 580.0f;
+    // Distance + facing check for planar water reflection (skipped far away or facing away, or when HW-RT handles far lake!)
+    Vec3 camFwd = (rs.camTarget - rs.camPos).normalized();
+    float lakeDx = kLakeCX - rs.camPos.x, lakeDz = kLakeCZ - rs.camPos.z;
+    float lakeDist = std::hypot(lakeDx, lakeDz);
+    bool facingLake = (lakeDist < 220.0f) || ((camFwd.x * lakeDx + camFwd.z * lakeDz) / std::max(lakeDist, 1.0f) > -0.35f);
+    bool nearLake = (lakeDist < 540.0f) && facingLake;
     bool nearRiver = (rs.camPos.x > 60.0f && rs.camPos.x < 810.0f &&
-                      std::fabs(rs.camPos.z - riverCenterZ(rs.camPos.x)) < 260.0f);
-    bool needPlanar = rs.camPos.y > kLakeY + 0.05f && (nearLake || nearRiver);
+                      std::fabs(rs.camPos.z - riverCenterZ(rs.camPos.x)) < 240.0f);
+    bool needPlanar = (rs.camPos.y > kLakeY + 0.05f) && (nearLake || nearRiver) && (activeRtMode != 1 || nearRiver || lakeDist < 340.0f);
 
     fillGlobalUBO(*static_cast<GlobalUBO*>(uboMainBuf_.mapped), rs, vp, view, proj, lightVP, reflVP,
                   rs.camPos, car, fit, customCar, false, needPlanar, false, rtHwActive, activeRtMode, jitNdc);
@@ -964,21 +965,21 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
                       reflEye, car, fit, customCar, false, false, true, false, 0, {0,0});
     }
 
-    // ---- PASS 0: HW TLAS OR COMPUTE PROXY SCENE UPDATE ----
+    // ---- PASS 0: HW TLAS OR PURE WORLD-SPACE CS PROXY UPDATE ----
     if (activeRtMode == 1) {
         rt_.updateTLAS(cmd, vk, vk.frameIdx, car, matCar, rs.paintIdx, traffic, forest, rs.quality);
     } else if (activeRtMode == 2) {
         rt_.updateProxyScene(car, rs.paintIdx, traffic, forest);
     }
 
-    // ---- PASS 1: LIVE ENVIRONMENT CUBEMAP (256x256 HDR, mipmapped) ----
+    // ---- PASS 1: LIVE ENVIRONMENT CUBEMAP (throttled: ULT 2, HIGH 3, BAL 4!) ----
     static const struct { Vec3 d, u; } kCubeDirs[6] = {
         {{1,0,0},{0,-1,0}}, {{-1,0,0},{0,-1,0}}, {{0,1,0},{0,0,1}},
         {{0,-1,0},{0,0,-1}}, {{0,0,1},{0,-1,0}}, {{0,0,-1},{0,-1,0}}
     };
     Mat4 cProj = Mat4::perspectiveVK(kPi * 0.5f, 1.0f, 0.4f, 1500.0f);
     Vec3 cEye{car.x, car.y + 1.15f, car.z};
-    int cubeStride = rs.quality == 2 ? 1 : (rs.quality == 1 ? 2 : 3);
+    int cubeStride = rs.quality == 2 ? 2 : (rs.quality == 1 ? 3 : 4);
     int startF = cubeDirty_ ? 0 : (frameCount_ % cubeStride == 0 ? cubeCursor_ : -1);
     int endF = cubeDirty_ ? 6 : (startF >= 0 ? startF + 1 : -1);
     if (startF >= 0) {
@@ -988,7 +989,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
             fillGlobalUBO(*static_cast<GlobalUBO*>(uboCubeBuf_[f].mapped), rs, cVP, cView, cProj, lightVP, reflVP,
                           cEye, car, fit, customCar, true, false, false, false, 0, {0,0});
             beginRp(rpCube_, cubeFbs_[f], kCubeSz, kCubeSz, {tod.fogColor, 1.0f}, true, true);
-            recordDrawWorld(cmd, dsUboCube_[f], vk.frameIdx, world, forest, cm, customCar, fit, car, rs, traffic, matCar, true, false, false);
+            recordDrawWorld(cmd, dsUboCube_[f], vk.frameIdx, world, forest, cm, customCar, fit, car, rs, traffic, matCar, cullFrustum, true, false, false);
             vkCmdEndRenderPass(cmd);
         }
         if (cubeMips_ > 1 && (cubeDirty_ || endF == 6)) {
@@ -1001,7 +1002,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         cubeCursor_ = endF % 6;
     }
 
-    // ---- PASS 2: DIRECTIONAL SUN SHADOW MAP ----
+    // ---- PASS 2: DIRECTIONAL SUN SHADOW MAP (culled to sun distance!) ----
     beginRp(rpShadow_, fbShadow_, smapSz_, smapSz_, {0,0,0,0}, false, true);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeShadow_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plShadow_, 0, 1, &dsUboMain_, 0, nullptr);
@@ -1011,54 +1012,58 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     bindAndDrawMesh(cmd, world.concMesh);
     bindAndDrawMesh(cmd, world.railMesh);
     bindAndDrawMesh(cmd, world.lampPostMesh);
+    bindAndDrawMesh(cmd, world.showcaseChromeMesh);
+    bindAndDrawMesh(cmd, world.showcaseGlassMesh);
     recordDrawCar(cmd, plShadow_, cm, customCar, fit, car, rs, rs.paintIdx, matCar, true);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeShadowInst_);
-    bindAndDrawInst(cmd, forest.pineTrunk);
-    bindAndDrawInst(cmd, forest.pineCrown);
-    bindAndDrawInst(cmd, forest.broadTrunk);
-    bindAndDrawInst(cmd, forest.broadCrown);
-    bindAndDrawInst(cmd, forest.boulder);
+    recordDrawForestCulled(cmd, forest, cullFrustum, {car.x, car.y, car.z}, true, false, false, pipeShadowInst_, VK_NULL_HANDLE, plShadow_, false);
     vkCmdEndRenderPass(cmd);
 
-    // ---- PASS 3: G-BUFFER (full reflectivity masks for car, rims, traffic, rails, lamps, road!) + SSAO ----
+    // ---- PASS 3: G-BUFFER (full reflectivity masks for car, rims, traffic, rails, Showcase chrome/glass, road!) + SSAO ----
     beginRp(rpGbuf_, fbGbuf_, W_, H_, {0.5f,0.5f,1.0f,0.0f}, true, true);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeGbuf_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plGbuf_, 0, 1, &dsUboMain_, 0, nullptr);
-    shPc.uEmissiveCC.w = 0.0f; // terrain matte
+    shPc.uEmissiveCC.w = 0.0f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
-    bindAndDrawMesh(cmd, world.terrainMesh);
-    shPc.uEmissiveCC.w = 0.38f; // highway asphalt wheel tracks + wet River Ford
+    for (int c = 0; c < 16; ++c) {
+        if (!cullFrustum.intersectsAABB(world.terrainChunks[c].aabbMin, world.terrainChunks[c].aabbMax, 28.0f)) continue;
+        bindAndDrawMesh(cmd, world.terrainChunks[c].mesh);
+    }
+    shPc.uEmissiveCC.w = (wth.roadWetness > 0.1f) ? 0.72f : 0.38f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.roadMesh);
     shPc.uEmissiveCC.w = 0.0f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.concMesh);
-    shPc.uEmissiveCC.w = 0.68f; // steel W-beam guardrail
+    shPc.uEmissiveCC.w = 0.68f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.railMesh);
-    shPc.uEmissiveCC.w = 0.62f; // metallic lamp posts
+    shPc.uEmissiveCC.w = 0.62f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.lampPostMesh);
-    // Player car (body, glass, trim, chrome, rims!)
+    shPc.uEmissiveCC.w = 0.97f; // Mirror Plaza / Gallery / Overlook polished chrome!
+    vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
+    bindAndDrawMesh(cmd, world.showcaseChromeMesh);
+    shPc.uEmissiveCC.w = 0.96f; // Mirror Plaza / Glass Overlook curtain-wall glass!
+    vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
+    bindAndDrawMesh(cmd, world.showcaseGlassMesh);
     recordDrawCar(cmd, plGbuf_, cm, customCar, fit, car, rs, rs.paintIdx, matCar, true);
-    // AI Traffic cars (now get full RT reflections + appear in CS-RT + motion vectors!)
     for (const auto& tc : traffic) {
         if (std::hypot(tc.pos.x - car.x, tc.pos.z - car.z) > 320.0f) continue;
         Mat4 mt = Mat4::fromPosYawPitchRoll(tc.pos.x, tc.pos.y, tc.pos.z, tc.yaw, -tc.pitch, 0, 0.95f, 0.98f, 0.95f);
-        DrawPush tPc{mt, {1,1,1,0}, {0,0,0,1}, {0,0,0,0.82f}, {0,0,0,0}};
+        DrawPush tPc{mt, {1,1,1,0}, {0,0,0,1}, {0,0,0,0.84f}, {0,0,0,0}};
         vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &tPc);
         bindAndDrawMesh(cmd, cm.tfBody);
-        tPc.uEmissiveCC.w = 0.94f;
+        tPc.uEmissiveCC.w = 0.95f;
         vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &tPc);
         bindAndDrawMesh(cmd, cm.tfGlass);
     }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeGbufInst_);
     shPc.uEmissiveCC.w = 0.0f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
-    bindAndDrawInst(cmd, forest.pineTrunk);
-    bindAndDrawInst(cmd, forest.broadTrunk);
-    bindAndDrawInst(cmd, forest.boulder);
+    recordDrawForestCulled(cmd, forest, cullFrustum, rs.camPos, false, false, false, pipeGbufInst_, VK_NULL_HANDLE, plGbuf_, false);
     vkCmdEndRenderPass(cmd);
+    gbufDepth_.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
     if (rs.aoOn) {
         beginRp(rpPost_, fbSsao_, aoW_, aoH_, {1,1,1,1}, true, false);
@@ -1090,11 +1095,11 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     // ---- PASS 3b: HALF-RES PLANAR WATER REFLECTION ----
     if (needPlanar) {
         beginRp(rpRefl_, fbRefl_, reflW_, reflH_, {tod.fogColor, 1.0f}, true, true);
-        recordDrawWorld(cmd, dsUboRefl_, vk.frameIdx, world, forest, cm, customCar, fit, car, rs, traffic, matCar, false, true, false);
+        recordDrawWorld(cmd, dsUboRefl_, vk.frameIdx, world, forest, cm, customCar, fit, car, rs, traffic, matCar, reflFrustum, false, true, false);
         vkCmdEndRenderPass(cmd);
     }
 
-    // ---- PASS 3c: HALF-RES FULL-COVERAGE RT REFLECTIONS (HW Ray Query OR Compute Shader Fallback!) + BILATERAL DENOISE ----
+    // ---- PASS 3c: HALF-RES TRUE WORLD-SPACE RT REFLECTIONS (HW Barycentric/Textured + 2nd Bounce OR Pure World-Space CS Heightfield/OBB!) ----
     if (computeReady_ && activeRtMode > 0) {
         vk.transitionImage(cmd, rtReflRaw_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
         uint32_t gx = (reflW_ + 7u) / 8u, gy = (reflH_ + 7u) / 8u;
@@ -1118,22 +1123,14 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plDenoise_, 1, 1, &dsDenoise_, 0, nullptr);
         vkCmdDispatch(cmd, gx, gy, 1);
         vk.transitionImage(cmd, rtReflCol_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-        // Explicit hazard barrier before Pass 4 clears hdrCol_ (which rt_refl_cs read as prevHdr)
-        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-        mb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                             0, 1, &mb, 0, nullptr, 0, nullptr);
     }
 
-    // ---- PASS 4: MAIN FORWARD HDR OPAQUE SCENE (samples denoised rtReflCol_ in 1 tap!) ----
+    // ---- PASS 4: MAIN FORWARD HDR OPAQUE SCENE ----
     beginRp(rpHdrClear_, fbHdr_, W_, H_, {tod.fogColor, 1.0f}, true, true);
-    recordDrawWorld(cmd, dsUboMain_, vk.frameIdx, world, forest, cm, customCar, fit, car, rs, traffic, matCar, false, false, rtHwActive);
+    recordDrawWorld(cmd, dsUboMain_, vk.frameIdx, world, forest, cm, customCar, fit, car, rs, traffic, matCar, cullFrustum, false, false, rtHwActive);
     vkCmdEndRenderPass(cmd);
+    hdrCol_.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-    // ---- PASS 4b: Legacy fragment SSR only when RT is OFF and SSR is ON ----
     if (activeRtMode == 0 && rs.ssrOn) {
         beginRp(rpPost_, fbSsr_, reflW_, reflH_, {0,0,0,0}, true, false);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSsr_);
@@ -1143,7 +1140,6 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdEndRenderPass(cmd);
     }
 
-    // ---- PASS 4c: 3D RAYMARCHED VOLUMETRIC CLOUDS ----
     if (rs.cloudsOn) {
         beginRp(rpPost_, fbCloud_, cloudW_, cloudH_, {0,0,0,0}, true, false);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeCloud_);
@@ -1153,15 +1149,14 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdEndRenderPass(cmd);
     }
 
-    // ---- PASS 4d: SHADOW-AWARE VOLUMETRIC GOD-RAY FOG ----
-    beginRp(rpPost_, fbVol_, reflW_, reflH_, {0,0,0,0}, true, false);
+    beginRp(rpPost_, fbVol_, cloudW_, cloudH_, {0,0,0,0}, true, false);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeVolFog_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost3_, 0, 1, &dsUboMain_, 0, nullptr);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost3_, 1, 1, &dsVol_, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
 
-    // ---- PASS 5: COMPOSITE CLOUDS + VOLFOG + TRANSLUCENT LAKE & RIVER FORD + FX ----
+    // ---- PASS 5: COMPOSITE CLOUDS + VOLFOG + WATER + FX + WEATHER (RAIN/SNOW) ----
     beginRp(rpHdrLoad_, fbHdr_, W_, H_, {0,0,0,0}, false, false);
     if (rs.cloudsOn) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeCloudComp_);
@@ -1181,7 +1176,6 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
 
-    // Translucent Alpine Lake & Shallow River Ford (6-node Kelvin V-wake + Planar + HW-RT or CS-proxy car reflection!)
     {
         bool waterRt = rtHwActive && pipeWaterMainRt_;
         VkPipelineLayout wPl = waterRt ? plPbrRt_ : plPbr_;
@@ -1216,12 +1210,13 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
             bindAndDrawMesh(cmd, cm.flameInner);
         }
     }
-    if (tod.lampPower > 0.4f) {
+    if (tod.lampPower > 0.4f || wth.rainMode > 0) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFxAdd_);
+        float coneA = std::min(0.26f, std::max(tod.lampPower, wth.rainMode > 0 ? 1.2f : 0.0f) * 0.10f);
         for (int hi = 0; hi < 2; ++hi) {
             Vec3 hp = customCar ? customCar->headlightLocal[hi] : Vec3{hi == 0 ? -0.64f : 0.64f, 0.60f, 2.08f};
             DrawPush pc{Mat4::mul(matCar, Mat4::fromPosYawPitchRoll(hp.x, hp.y, hp.z + 0.06f, 0, 0.04f, 0)),
-                        {1.0f,0.94f,0.78f, std::min(0.24f, tod.lampPower * 0.09f)}, {0,0,0,0}, {0,0,0,0}, {0,0,3,0}};
+                        {1.0f,0.94f,0.78f, coneA}, {0,0,0,0}, {0,0,0,0}, {0,0,3,0}};
             vkCmdPushConstants(cmd, plFx_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
             bindAndDrawMesh(cmd, cm.cone);
         }
@@ -1260,42 +1255,47 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
             bindAndDrawMesh(cmd, cm.smokeQuad);
         }
     }
+    // Falling Rain Streaks (fxMode 6) & Winter Snowfall (fxMode 7) parallax sheets!
+    if (wth.rainMode > 0 || wth.snowFx) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFxAlpha_);
+        float fYaw = std::atan2(-camFwd.x, -camFwd.z);
+        int fxM = wth.snowFx ? 7 : 6;
+        Vec4 wCol = wth.snowFx ? Vec4{0.96f, 0.98f, 1.0f, 0.62f}
+                               : Vec4{0.82f, 0.90f, 1.0f, wth.rainMode == 2 ? 0.56f : 0.40f};
+        for (int s = 0; s < 2; ++s) {
+            float d = (s == 0) ? 7.5f : 16.5f;
+            float sc = (s == 0) ? 14.0f : 28.0f;
+            Vec3 wp = rs.camPos + camFwd * d;
+            DrawPush pc{Mat4::fromPosYawPitchRoll(wp.x, wp.y, wp.z, fYaw, 0, 0, sc, sc * 0.62f, 1.0f),
+                        wCol, {0,0,0,0}, {0,0,0,0}, {0,0,fxM,0}};
+            vkCmdPushConstants(cmd, plFx_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
+            bindAndDrawMesh(cmd, cm.smokeQuad);
+        }
+    }
     vkCmdEndRenderPass(cmd);
 
-    // ---- PASS 6a: FSR3 MOTION VECTORS + TEMPORAL SUPER-RESOLUTION + RCAS ----
-    if (computeReady_ && (useFsr || useFg)) {
-        vk.transitionImage(cmd, fsrMotion_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeFsrMotion_);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plMotion_, 0, 1, &dsUboMain_, 0, nullptr);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plMotion_, 1, 1, &dsMotion_, 0, nullptr);
-        vkCmdDispatch(cmd, (W_ + 7u) / 8u, (H_ + 7u) / 8u, 1);
-        vk.transitionImage(cmd, fsrMotion_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    // ---- PASS 6a: MOTION VECTORS + OFFICIAL QUALCOMM SGSR2 OR OFFICIAL AMD FIDELITYFX FSR 3.1.4 ----
+    if (useUp || useFg) {
+        ffx_.recordMotionVectors(cmd, vk, dsUboMain_, gbufDepth_);
     }
-
-    if (useFsr) {
-        histCur_ = 1 - histCur_;
-        vk.transitionImage(cmd, fsrHist_[histCur_].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeFsrUpscale_);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plFsrUp_, 0, 1, &dsUboMain_, 0, nullptr);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plFsrUp_, 1, 1, &dsFsrUp_[histCur_], 0, nullptr);
-        vkCmdDispatch(cmd, (outW_ + 7u) / 8u, (outH_ + 7u) / 8u, 1);
-        vk.transitionImage(cmd, fsrHist_[histCur_].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-        vk.transitionImage(cmd, fsrSharp_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeFsrRcas_);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plRcas_, 0, 1, &dsUboMain_, 0, nullptr);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plRcas_, 1, 1, &dsRcas_[histCur_], 0, nullptr);
-        Vec4 rcasP{0.85f, 0.0f, 0.0f, 0.0f};
-        vkCmdPushConstants(cmd, plRcas_, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, &rcasP);
-        vkCmdDispatch(cmd, (outW_ + 7u) / 8u, (outH_ + 7u) / 8u, 1);
-        vk.transitionImage(cmd, fsrSharp_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (useFsr3) {
+        ffx_.recordFsr3Upscale(cmd, vk, hdrCol_, gbufDepth_, W_, H_, outW_, outH_,
+                               jitPx, rs.camFov, 0.25f, 1600.0f, 0.016f, 0.80f, !prevValid_);
+    } else if (useSgsr2) {
+        Mat4 invCurrUnjit;
+        Mat4::invert(vpUnjit, invCurrUnjit);
+        Mat4 clipToPrevClip = Mat4::mul(prevUnjitVP_, invCurrUnjit);
+        float camFovH = 2.0f * std::atan(std::tan(rs.camFov * 0.5f) * aspect);
+        ffx_.recordSgsr2Upscale(cmd, vk, hdrCol_, gbufDepth_, W_, H_, outW_, outH_,
+                                  clipToPrevClip, jitPx, camFovH, 0.25f, !prevValid_);
     }
 
     // ---- PASS 6b: HDR BLOOM ----
+    VkDescriptorSet brightDs = useFsr3 ? dsBrightFsr_ : (useSgsr2 ? dsBrightSgsr_ : dsBright_);
     beginRp(rpPost_, fbBright_, bW_, bH_, {0,0,0,1}, true, false);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeBright_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 0, 1, &dsUboMain_, 0, nullptr);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 1, 1, useFsr ? &dsBrightFsr_ : &dsBright_, 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 1, 1, &brightDs, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
 
@@ -1317,29 +1317,26 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
 
-    // ---- PASS 7: ACES TONEMAP -> (optional) MONOTONIC FSR3 FRAMEGEN -> CRISP NATIVE SDF UI ----
-    VkDescriptorSet compDs = useFsr ? dsCompFsr_ : dsComp_;
+    // ---- PASS 7: ACES TONEMAP -> (optional) OFFICIAL AMD FSR 3.1.4 OPTICAL FLOW + FRAME INTERPOLATION -> UI ----
+    VkDescriptorSet compDs = useFsr3 ? dsCompFsr_ : (useSgsr2 ? dsCompSgsr_ : dsComp_);
     if (useFg) {
+        int prevFg = fgCur_;
         fgCur_ = 1 - fgCur_;
-        // Render tonemapped scene-only (NO UI!) to fgImg_[fgCur_] so FG never smears HUD/text
         beginRp(rpSceneOut_, fbFg_[fgCur_], outW_, outH_, {0,0,0,1}, true, false);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeCompFg_);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost2_, 0, 1, &dsUboMain_, 0, nullptr);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost2_, 1, 1, &compDs, 0, nullptr);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRenderPass(cmd);
+        fgImg_[fgCur_].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
         fgFrames_++;
-        fgValid_ = (fgFrames_ >= 2);
+        fgValid_ = (fgFrames_ >= 3);
+        if (fgFrames_ >= 2) {
+            ffx_.recordFsr3FrameGen(cmd, vk, fgImg_[prevFg], fgImg_[fgCur_], gbufDepth_, fgMid_,
+                                    W_, H_, outW_, outH_, jitPx, rs.camFov, 0.25f, 1600.0f, 0.016f, fgFrames_ == 2);
+        }
         if (fgValid_) {
-            // Compute exact midpoint interpolated frame (N-0.5) between N-1 and N!
-            vk.transitionImage(cmd, fgMid_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeFsrFg_);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plFg_, 0, 1, &dsUboMain_, 0, nullptr);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plFg_, 1, 1, &dsFg_[fgCur_], 0, nullptr);
-            vkCmdDispatch(cmd, (outW_ + 7u) / 8u, (outH_ + 7u) / 8u, 1);
-            vk.transitionImage(cmd, fgMid_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            // Present midpoint (N-0.5) first; Tick B presents real frame N right after!
             presentImageWithUI(cmd, vk, swapImgIdx, dsBlitMid_, hud);
         } else {
             presentImageWithUI(cmd, vk, swapImgIdx, dsBlitFg_[fgCur_], hud);
@@ -1351,7 +1348,6 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost2_, 0, 1, &dsUboMain_, 0, nullptr);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost2_, 1, 1, &compDs, 0, nullptr);
         vkCmdDraw(cmd, 3, 1, 0, 0);
-
         if (hud.activeVerts > 0) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeUI_);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plUI_, 0, 1, &dsUboMain_, 0, nullptr);
@@ -1365,8 +1361,8 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdEndRenderPass(cmd);
     }
 
-    // Store un-jittered history state for next frame's motion vectors & CS-RT reprojection
     prevUnjitVP_ = vpUnjit;
+    Mat4::invert(vpUnjit, prevInvUnjitVP_);
     prevJitNdc_ = jitNdc;
     prevCarPos_ = {car.x + cy*offX + sy*offZ, car.y, car.z - sy*offX + cy*offZ};
     prevValid_ = true;
@@ -1374,6 +1370,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
 
 void ApexRenderer::destroy(VkContext& vk) {
     vkDeviceWaitIdle(vk.device);
+    ffx_.destroy(vk);
     destroyTargets(vk);
     rt_.destroy(vk);
     for (int f = 0; f < 6; ++f) {
@@ -1397,18 +1394,16 @@ void ApexRenderer::destroy(VkContext& vk) {
     dp(pipeFxAlpha_); dp(pipeFxAdd_);
     dp(pipeBright_); dp(pipeGauss_); dp(pipeComp_); dp(pipeCompFg_); dp(pipeBlitSwap_); dp(pipeUI_);
     dp(pipeRtReflHw_); dp(pipeRtReflCs_); dp(pipeRtDenoise_);
-    dp(pipeFsrMotion_); dp(pipeFsrUpscale_); dp(pipeFsrRcas_); dp(pipeFsrFg_);
 
     auto dpl = [&](VkPipelineLayout& l) { if (l) { vkDestroyPipelineLayout(vk.device, l, nullptr); l = VK_NULL_HANDLE; } };
     dpl(plPbr_); dpl(plInst_); dpl(plPbrRt_); dpl(plInstRt_);
     dpl(plShadow_); dpl(plGbuf_); dpl(plFx_);
     dpl(plPost1_); dpl(plPost2_); dpl(plPost3_); dpl(plUI_);
     dpl(plRtComp_); dpl(plRtCompHw_); dpl(plDenoise_);
-    dpl(plMotion_); dpl(plFsrUp_); dpl(plRcas_); dpl(plFg_);
 
     auto ddl = [&](VkDescriptorSetLayout& l) { if (l) { vkDestroyDescriptorSetLayout(vk.device, l, nullptr); l = VK_NULL_HANDLE; } };
     ddl(dslUbo_); ddl(dslPbrTex_); ddl(dslInstTex_); ddl(dslPost1_); ddl(dslPost2_); ddl(dslPost3_);
-    ddl(dslRtComp_); ddl(dslDenoise_); ddl(dslMotion_); ddl(dslFsrUp_); ddl(dslRcas_); ddl(dslFg_);
+    ddl(dslRtComp_); ddl(dslDenoise_);
 
     auto drp = [&](VkRenderPass& r) { if (r) { vkDestroyRenderPass(vk.device, r, nullptr); r = VK_NULL_HANDLE; } };
     drp(rpShadow_); drp(rpGbuf_); drp(rpPost_); drp(rpHdrClear_); drp(rpHdrLoad_); drp(rpRefl_); drp(rpCube_); drp(rpSceneOut_);

@@ -96,6 +96,7 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
                         const TrackData& track, const std::vector<Checkpoint>& checkpoints,
                         const TuningParams& tune, const VehicleInput& in,
                         float halfW, float halfL, float offX, float offZ, float wheelR,
-                        bool racing, bool timeTrial, float dt, bool& outFinished, int& outChimeHz);
+                        bool racing, bool timeTrial, float dt, bool& outFinished, int& outChimeHz,
+                        float weatherGripMul = 1.0f);
 
 } // namespace apex

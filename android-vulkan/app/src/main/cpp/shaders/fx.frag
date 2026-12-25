@@ -55,6 +55,28 @@ void main() {
         a *= smoothstep(1.0, 0.05, d) * spark;
         fragColor = vec4(col.rgb * (0.95 + 0.25 * (1.0 - d)), a);
         return;
+    } else if (fxMode == 6) {
+        // Diagonal falling rain streak sheet (camera-anchored parallax layers!)
+        vec2 p = vec2(vUv.x * 26.0 + vUv.y * 3.8, vUv.y * 5.2 + time * 6.8);
+        vec2 id = floor(p);
+        vec2 f = fract(p);
+        float rnd = fract(sin(dot(id, vec2(127.1, 311.7))) * 43758.5453);
+        float xPos = 0.18 + 0.64 * rnd;
+        float streak = smoothstep(0.08, 0.0, abs(f.x - xPos)) * smoothstep(0.0, 0.25, f.y) * smoothstep(1.0, 0.35, f.y) * step(0.32, rnd);
+        float edge = smoothstep(0.0, 0.15, vUv.y) * smoothstep(1.0, 0.85, vUv.y);
+        fragColor = vec4(col.rgb * streak * col.a * edge, streak * col.a * edge);
+        return;
+    } else if (fxMode == 7) {
+        // Soft drifting winter snowfall sheet
+        vec2 p = vec2(vUv.x * 14.0 + sin(time * 0.8 + vUv.y * 6.0) * 0.35, vUv.y * 9.0 + time * 1.4);
+        vec2 id = floor(p);
+        vec2 f = fract(p) - 0.5;
+        float rnd = fract(sin(dot(id, vec2(91.7, 241.3))) * 43758.5453);
+        vec2 off = (vec2(rnd, fract(rnd * 17.3)) - 0.5) * 0.62;
+        float flake = smoothstep(0.18, 0.02, length(f - off)) * step(0.45, rnd);
+        float edge = smoothstep(0.0, 0.12, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
+        fragColor = vec4(col.rgb * flake * col.a * edge, flake * col.a * edge);
+        return;
     }
     fragColor = vec4(col.rgb * a, a);
 }

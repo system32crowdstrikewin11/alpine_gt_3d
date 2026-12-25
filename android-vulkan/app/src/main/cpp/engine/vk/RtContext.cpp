@@ -1,4 +1,5 @@
 #include "RtContext.h"
+#include "../assets/ProceduralTextures.h"
 #include <cstring>
 #include <algorithm>
 #include <cmath>
@@ -18,8 +19,23 @@ static VkDeviceAddress alignUp(VkDeviceAddress v, VkDeviceAddress a) {
     return (v + a - 1) & ~(a - 1);
 }
 
-bool RtContext::buildBlas(VkContext& vk, const GpuMesh& mesh, BlasObj& out) {
+bool RtContext::buildBlas(VkContext& vk, const GpuMesh& mesh, BlasObj& out,
+                          std::vector<Vec4>& allVerts, std::vector<uint32_t>& allIdx) {
     if (!mesh.indexed || mesh.indexCount < 3 || !mesh.vb.deviceAddress || !mesh.ib.deviceAddress) return false;
+
+    // Pack CPU mesh vertices/indices into unified std430 SSBOs for true barycentric RT shading!
+    out.vertOff = (uint32_t)(allVerts.size() / 3);
+    out.idxOff = (uint32_t)allIdx.size();
+    if (!mesh.cpuData.verts.empty() && !mesh.cpuData.indices.empty()) {
+        allVerts.reserve(allVerts.size() + mesh.cpuData.verts.size() * 3);
+        for (const auto& v : mesh.cpuData.verts) {
+            allVerts.push_back({v.px, v.py, v.pz, v.u});
+            allVerts.push_back({v.nx, v.ny, v.nz, v.v});
+            allVerts.push_back({v.r,  v.g,  v.b,  0.0f});
+        }
+        allIdx.insert(allIdx.end(), mesh.cpuData.indices.begin(), mesh.cpuData.indices.end());
+    }
+
     uint32_t primCount = mesh.indexCount / 3;
 
     VkAccelerationStructureGeometryTrianglesDataKHR tri{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR};
@@ -84,7 +100,7 @@ bool RtContext::buildBlas(VkContext& vk, const GpuMesh& mesh, BlasObj& out) {
     mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
     vkCmdPipelineBarrier(cmd,
         VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-        VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0, 1, &mb, 0, nullptr, 0, nullptr);
     vk.endOneShot(cmd);
     vk.destroyBuffer(scratch);
@@ -99,12 +115,14 @@ void RtContext::destroyBlas(VkContext& vk, BlasObj& b) {
     if (b.handle && fnDestroyAs_) { fnDestroyAs_(vk.device, b.handle, nullptr); b.handle = VK_NULL_HANDLE; }
     vk.destroyBuffer(b.buf);
     b.address = 0;
+    b.vertOff = b.idxOff = 0;
 }
 
 bool RtContext::init(VkContext& vk,
                      const WorldMeshes& world,
                      const ForestMeshes& forest,
-                     const CarMeshes& carMeshes) {
+                     const CarMeshes& carMeshes,
+                     const TextureSet& tex) {
     if (!vk.rtSupported) return false;
     fnCreateAs_   = reinterpret_cast<PFN_vkCreateAccelerationStructureKHR>(vkGetDeviceProcAddr(vk.device, "vkCreateAccelerationStructureKHR"));
     fnDestroyAs_  = reinterpret_cast<PFN_vkDestroyAccelerationStructureKHR>(vkGetDeviceProcAddr(vk.device, "vkDestroyAccelerationStructureKHR"));
@@ -116,24 +134,57 @@ bool RtContext::init(VkContext& vk,
         return false;
     }
 
-    // Build static & prototype BLASes once
-    bool ok = buildBlas(vk, world.terrainMesh, blasTerrain_) &&
-              buildBlas(vk, world.roadMesh, blasRoad_) &&
-              buildBlas(vk, world.concMesh, blasConc_) &&
-              buildBlas(vk, world.railMesh, blasRail_) &&
-              buildBlas(vk, world.lampPostMesh, blasLamp_) &&
-              buildBlas(vk, carMeshes.body, blasCarBody_) &&
-              buildBlas(vk, carMeshes.trim, blasCarTrim_) &&
-              buildBlas(vk, carMeshes.glass, blasCarGlass_) &&
-              buildBlas(vk, carMeshes.tfBody, blasTraffic_) &&
-              buildBlas(vk, forest.pineTrunk.base, blasPineTrunk_) &&
-              buildBlas(vk, forest.pineCrown.base, blasPineCrown_) &&
-              buildBlas(vk, forest.broadCrown.base, blasBroadCrown_) &&
-              buildBlas(vk, forest.boulder.base, blasBoulder_);
+    std::vector<Vec4> allVerts;
+    std::vector<uint32_t> allIdx;
+    allVerts.reserve(120000 * 3);
+    allIdx.reserve(240000);
+
+    // Build 15 static & prototype BLASes + pack real attributes into SSBOs for true barycentric RT shading!
+    bool ok = buildBlas(vk, world.terrainMesh, blasTerrain_, allVerts, allIdx) &&
+              buildBlas(vk, world.roadMesh, blasRoad_, allVerts, allIdx) &&
+              buildBlas(vk, world.concMesh, blasConc_, allVerts, allIdx) &&
+              buildBlas(vk, world.railMesh, blasRail_, allVerts, allIdx) &&
+              buildBlas(vk, world.lampPostMesh, blasLamp_, allVerts, allIdx) &&
+              buildBlas(vk, world.showcaseChromeMesh, blasShowcaseChrome_, allVerts, allIdx) &&
+              buildBlas(vk, world.showcaseGlassMesh, blasShowcaseGlass_, allVerts, allIdx) &&
+              buildBlas(vk, carMeshes.body, blasCarBody_, allVerts, allIdx) &&
+              buildBlas(vk, carMeshes.trim, blasCarTrim_, allVerts, allIdx) &&
+              buildBlas(vk, carMeshes.glass, blasCarGlass_, allVerts, allIdx) &&
+              buildBlas(vk, carMeshes.tfBody, blasTraffic_, allVerts, allIdx) &&
+              buildBlas(vk, forest.pineTrunk.base, blasPineTrunk_, allVerts, allIdx) &&
+              buildBlas(vk, forest.pineCrown.base, blasPineCrown_, allVerts, allIdx) &&
+              buildBlas(vk, forest.broadCrown.base, blasBroadCrown_, allVerts, allIdx) &&
+              buildBlas(vk, forest.boulder.base, blasBoulder_, allVerts, allIdx);
     if (!ok) {
         APEX_LOGW("One or more BLAS builds failed; disabling RT.");
         destroy(vk);
         return false;
+    }
+
+    // Upload unified device-local vertex & index SSBOs once
+    {
+        VkDeviceSize vSz = std::max<VkDeviceSize>(16, allVerts.size() * sizeof(Vec4));
+        VkDeviceSize iSz = std::max<VkDeviceSize>(16, allIdx.size() * sizeof(uint32_t));
+        GpuBuffer vSt = vk.createBuffer(vSz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+        GpuBuffer iSt = vk.createBuffer(iSz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+        if (!allVerts.empty()) std::memcpy(vSt.mapped, allVerts.data(), allVerts.size() * sizeof(Vec4));
+        if (!allIdx.empty()) std::memcpy(iSt.mapped, allIdx.data(), allIdx.size() * sizeof(uint32_t));
+        vertsBuf_ = vk.createBuffer(vSz, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+        idxBuf_ = vk.createBuffer(iSz, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+        VkCommandBuffer cmd = vk.beginOneShot();
+        VkBufferCopy vc{0, 0, vSz}, ic{0, 0, iSz};
+        vkCmdCopyBuffer(cmd, vSt.buffer, vertsBuf_.buffer, 1, &vc);
+        vkCmdCopyBuffer(cmd, iSt.buffer, idxBuf_.buffer, 1, &ic);
+        vk.endOneShot(cmd);
+        vk.destroyBuffer(vSt);
+        vk.destroyBuffer(iSt);
+        APEX_LOGI("Packed RT geometry SSBOs: %zu verts (%.2f MB), %zu indices (%.2f MB)",
+                  allVerts.size() / 3, (double)vSz / (1024.0 * 1024.0),
+                  allIdx.size(), (double)iSz / (1024.0 * 1024.0));
     }
 
     // Create TLAS + Instance Buffer + Scratch Buffer per frame-in-flight
@@ -158,14 +209,25 @@ bool RtContext::init(VkContext& vk,
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
 
-    VkDescriptorSetLayoutBinding bindings[2]{};
-    bindings[0] = {0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    bindings[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkShaderStageFlags rtStages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+    VkDescriptorSetLayoutBinding bindings[11]{};
+    bindings[0] = {0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, rtStages, nullptr};
+    bindings[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, rtStages, nullptr};
+    bindings[2] = {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, rtStages, nullptr};
+    bindings[3] = {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, rtStages, nullptr};
+    for (uint32_t b = 4; b <= 10; ++b) {
+        bindings[b] = {b, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    }
     VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dslci.bindingCount = 2; dslci.pBindings = bindings;
+    dslci.bindingCount = 11; dslci.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(vk.device, &dslci, nullptr, &dslRt_) != VK_SUCCESS) {
         destroy(vk); return false;
     }
+
+    VkImageView texViews[7] = {
+        tex.roadAlb.view, tex.concrete.view, tex.guardrail.view,
+        tex.terrain.view, tex.rock.view, tex.bark.view, tex.noise256.view
+    };
 
     VkDeviceSize align = vk.asScratchAlign;
     for (int i = 0; i < VkContext::kMaxFramesInFlight; ++i) {
@@ -198,25 +260,48 @@ bool RtContext::init(VkContext& vk,
         asWrite.accelerationStructureCount = 1;
         asWrite.pAccelerationStructures = &tlas_[i];
         VkDescriptorBufferInfo matBi{matBuf_.buffer, 0, sizeof(RtMaterialEntry) * maxInstances_};
+        VkDescriptorBufferInfo vBi{vertsBuf_.buffer, 0, vertsBuf_.size};
+        VkDescriptorBufferInfo iBi{idxBuf_.buffer, 0, idxBuf_.size};
+        VkDescriptorImageInfo imgInfos[7]{};
+        for (int k = 0; k < 7; ++k) {
+            imgInfos[k] = {vk.sampLinearRepeat, texViews[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        }
 
-        VkWriteDescriptorSet writes[2]{};
+        VkWriteDescriptorSet writes[11]{};
         writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[0].pNext = &asWrite;
         writes[0].dstSet = dsRt_[i]; writes[0].dstBinding = 0; writes[0].descriptorCount = 1;
         writes[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+
         writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[1].dstSet = dsRt_[i]; writes[1].dstBinding = 1; writes[1].descriptorCount = 1;
-        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writes[1].pBufferInfo = &matBi;
-        vkUpdateDescriptorSets(vk.device, 2, writes, 0, nullptr);
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; writes[1].pBufferInfo = &matBi;
+
+        writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[2].dstSet = dsRt_[i]; writes[2].dstBinding = 2; writes[2].descriptorCount = 1;
+        writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; writes[2].pBufferInfo = &vBi;
+
+        writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[3].dstSet = dsRt_[i]; writes[3].dstBinding = 3; writes[3].descriptorCount = 1;
+        writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; writes[3].pBufferInfo = &iBi;
+
+        for (int k = 0; k < 7; ++k) {
+            writes[4 + k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[4 + k].dstSet = dsRt_[i]; writes[4 + k].dstBinding = (uint32_t)(4 + k);
+            writes[4 + k].descriptorCount = 1;
+            writes[4 + k].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[4 + k].pImageInfo = &imgInfos[k];
+        }
+        vkUpdateDescriptorSets(vk.device, 11, writes, 0, nullptr);
     }
 
     ready_ = true;
-    APEX_LOGI("Hardware VK_KHR_ray_query RT initialized (13 BLASes, TLAS cap=%u, scratchAlign=%u)", maxInstances_, (uint32_t)align);
+    APEX_LOGI("Hardware VK_KHR_ray_query RT initialized (15 BLASes, textured barycentric SSBO, TLAS cap=%u, scratchAlign=%u)",
+              maxInstances_, (uint32_t)align);
     return true;
 }
 
-bool RtContext::initProxyBuffer(VkContext& vk) {
+bool RtContext::initProxyBuffer(VkContext& vk, const TrackData& track) {
     if (proxyBuf_.buffer) return true;
     proxyScratch_.resize(kMaxProxyObjs);
     proxyBuf_ = vk.createBuffer(
@@ -225,6 +310,37 @@ bool RtContext::initProxyBuffer(VkContext& vk) {
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
     if (!proxyBuf_.buffer || !proxyBuf_.mapped) return false;
     std::memset(proxyBuf_.mapped, 0, sizeof(RtProxyObj) * kMaxProxyObjs);
+
+    // Pre-build static architectural Mirror Plaza / Rock Gallery / Glass Overlook OBB proxies for pure world-space CS-RT!
+    staticShowcaseProxies_.clear();
+    auto addP = [&](Vec3 pos, float rad, Vec3 ext, float kind, Vec3 col, float rough, Vec3 fwd, float metal) {
+        staticShowcaseProxies_.push_back({{pos.x, pos.y, pos.z, rad}, {ext.x, ext.y, ext.z, kind}, {col.x, col.y, col.z, rough}, {fwd.x, fwd.y, fwd.z, metal}});
+    };
+    const auto& S = track.samples;
+    for (int i = 0; i < kTrackN; ++i) {
+        const auto& a = S[i];
+        // Mirror Plaza mirror-glass walls + chrome arches
+        if (a.frac >= 0.058f && a.frac <= 0.116f && (i % 6 == 0)) {
+            for (float side : {-1.0f, 1.0f}) {
+                Vec3 wallC = a.pos + a.right * (side * (kRoadHalfW + 2.35f)) + Vec3{0, 3.1f, 0};
+                addP(wallC, 12.0f, {0.20f, 3.0f, 11.0f}, 4.0f, {0.10f, 0.16f, 0.24f}, 0.04f, a.tan, 0.85f);
+            }
+            Vec3 spanC = a.pos + Vec3{0, 8.15f, 0};
+            addP(spanC, 12.0f, {kRoadHalfW + 2.3f, 0.45f, 0.65f}, 5.0f, {0.94f, 0.96f, 1.0f}, 0.06f, a.tan, 0.98f);
+        }
+        // Rock Gallery ceiling glow ribs
+        if (a.isTunnel && (i % 7 == 0)) {
+            Vec3 roofC = a.pos + Vec3{0, 6.2f, 0};
+            addP(roofC, 12.0f, {kRoadHalfW + 0.5f, 0.25f, 0.35f}, 6.0f, {1.0f, 0.82f, 0.48f}, 0.10f, a.tan, 0.0f);
+        }
+        // Glass Overlook panoramic glass panels
+        if (a.frac >= 0.808f && a.frac <= 0.878f && (i % 8 == 0)) {
+            for (float side : {-1.0f, 1.0f}) {
+                Vec3 pan = a.pos + a.right * (side * (kRoadHalfW + 0.95f)) + Vec3{0, 1.45f, 0};
+                addP(pan, 12.0f, {0.12f, 0.95f, 12.0f}, 4.0f, {0.14f, 0.22f, 0.30f}, 0.04f, a.tan, 0.85f);
+            }
+        }
+    }
     return true;
 }
 
@@ -262,7 +378,7 @@ void RtContext::updateProxyScene(const CarState& car, int paintIdx,
         };
     };
 
-    // 0: Player car OBB proxy (for off-screen reflections in water, traffic & guardrails)
+    // 0: Player car OBB proxy (world-space reflections in water, traffic, guardrails, Mirror Plaza!)
     const auto& paint = kCarPaints[std::clamp(paintIdx, 0, 5)];
     Vec3 carFwd{std::sin(car.yaw), 0.0f, std::cos(car.yaw)};
     pushProxy({car.x, car.y + 0.65f, car.z}, 2.7f, {1.05f, 0.62f, 2.30f}, 1.0f, paint.base, paint.rough, carFwd, paint.metal);
@@ -271,30 +387,38 @@ void RtContext::updateProxyScene(const CarState& car, int paintIdx,
     for (const auto& tc : traffic) {
         if (std::hypot(tc.pos.x - car.x, tc.pos.z - car.z) > 220.0f) continue;
         Vec3 tf{std::sin(tc.yaw), 0.0f, std::cos(tc.yaw)};
-        pushProxy({tc.pos.x, tc.pos.y + 0.72f, tc.pos.z}, 2.6f, {0.96f, 0.68f, 2.15f}, 1.0f, tc.color, 0.24f, tf, 0.60f);
+        pushProxy({tc.pos.x, tc.pos.y + 0.72f, tc.pos.z}, 2.6f, {0.96f, 0.68f, 2.15f}, 1.0f, tc.color, 0.24f, tf, 0.65f);
     }
 
-    // Nearest pines (cones), broadleaf crowns (spheres), and boulders (spheres) for rich off-screen compute RT!
+    // Nearest architectural Showcase Glass / Chrome / LED proxies (so CS-RT reflects Mirror Plaza & Gallery walls!)
+    for (const auto& sp : staticShowcaseProxies_) {
+        if (proxyCount_ >= 44) break;
+        float dx = sp.posRad.x - car.x, dz = sp.posRad.z - car.z;
+        if (dx * dx + dz * dz < 165.0f * 165.0f) {
+            proxyScratch_[proxyCount_++] = sp;
+        }
+    }
+
+    // Nearest pines (cones), broadleaf crowns (spheres), and boulders (spheres)
     std::vector<uint32_t> tmp;
-    pickNearestIndices(forest.pineInsts, car.x, car.z, 130.0f, 36, tmp);
+    pickNearestIndices(forest.pineInsts, car.x, car.z, 135.0f, 44, tmp);
     for (uint32_t i : tmp) {
         const auto& d = forest.pineInsts[i];
         float h = 11.5f * d.scale;
-        pushProxy({d.x, d.y + 1.8f * d.scale, d.z}, 3.1f * d.scale, {3.1f * d.scale, h, 0.0f}, 2.0f, {0.09f, 0.22f, 0.08f}, 0.88f, {0,1,0}, 0.0f);
+        pushProxy({d.x, d.y + 1.8f * d.scale, d.z}, 3.1f * d.scale, {3.1f * d.scale, h, 0.0f}, 2.0f, {0.06f, 0.16f, 0.055f}, 0.88f, {0,1,0}, 0.0f);
     }
-    pickNearestIndices(forest.broadInsts, car.x, car.z, 125.0f, 18, tmp);
+    pickNearestIndices(forest.broadInsts, car.x, car.z, 130.0f, 24, tmp);
     for (uint32_t i : tmp) {
         const auto& d = forest.broadInsts[i];
         float r = 3.2f * d.scale;
-        pushProxy({d.x, d.y + 5.2f * d.scale, d.z}, r, {r, r, r}, 3.0f, {0.22f, 0.36f, 0.11f}, 0.86f, {0,1,0}, 0.0f);
+        pushProxy({d.x, d.y + 5.2f * d.scale, d.z}, r, {r, r, r}, 3.0f, {0.20f, 0.34f, 0.10f}, 0.86f, {0,1,0}, 0.0f);
     }
-    pickNearestIndices(forest.boulderInsts, car.x, car.z, 100.0f, 12, tmp);
+    pickNearestIndices(forest.boulderInsts, car.x, car.z, 105.0f, 16, tmp);
     for (uint32_t i : tmp) {
         const auto& d = forest.boulderInsts[i];
         float r = 1.65f * d.scale;
         pushProxy({d.x, d.y + 0.65f * d.scale, d.z}, r, {r, r, r}, 3.0f, {0.46f, 0.44f, 0.41f}, 0.78f, {0,1,0}, 0.0f);
     }
-    // Zero remaining unused slots
     for (uint32_t k = proxyCount_; k < kMaxProxyObjs; ++k) {
         proxyScratch_[k].extKind.w = 0.0f;
     }
@@ -310,7 +434,7 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
     uint32_t fi = frameIdx % VkContext::kMaxFramesInFlight;
     instScratch_.clear();
 
-    auto pushInst = [&](const BlasObj& b, const Mat4& m, Vec3 col, float kind, float rough, float metal, uint32_t mask = 0xFF) {
+    auto pushInst = [&](const BlasObj& b, const Mat4& m, Vec3 col, float kind, float rough, float metal, float matFlags = 0.0f, uint32_t texId = 0, uint32_t mask = 0xFF) {
         if (!b.address || instScratch_.size() >= maxInstances_) return;
         uint32_t id = (uint32_t)instScratch_.size();
         VkAccelerationStructureInstanceKHR inst{};
@@ -321,30 +445,31 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
         inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
         inst.accelerationStructureReference = b.address;
         instScratch_.push_back(inst);
-        matScratch_[id] = {{col.x, col.y, col.z, kind}, {rough, metal, 0.0f, 0.0f}};
+        matScratch_[id] = {{col.x, col.y, col.z, kind}, {rough, metal, 0.0f, matFlags}, b.vertOff, b.idxOff, texId, 0};
     };
 
     Mat4 idM = Mat4::identity();
-    pushInst(blasTerrain_, idM, {0.22f, 0.34f, 0.14f}, 1.0f, 0.90f, 0.0f);
-    pushInst(blasRoad_,    idM, {0.20f, 0.20f, 0.21f}, 0.0f, 0.78f, 0.0f);
-    pushInst(blasConc_,    idM, {0.58f, 0.56f, 0.53f}, 2.0f, 0.85f, 0.0f);
-    pushInst(blasRail_,    idM, {0.68f, 0.70f, 0.74f}, 3.0f, 0.30f, 0.75f);
-    pushInst(blasLamp_,    idM, {0.42f, 0.44f, 0.48f}, 3.0f, 0.38f, 0.65f);
+    pushInst(blasTerrain_,        idM, {0.22f, 0.34f, 0.14f}, 1.0f, 0.90f, 0.0f, 0.0f, 3);
+    pushInst(blasRoad_,           idM, {0.95f, 0.95f, 0.95f}, 0.0f, 0.72f, 0.0f, 0.0f, 0);
+    pushInst(blasConc_,           idM, {0.95f, 0.95f, 0.95f}, 2.0f, 0.85f, 0.0f, 0.0f, 1);
+    pushInst(blasRail_,           idM, {0.95f, 0.96f, 0.98f}, 3.0f, 0.28f, 0.80f, 0.0f, 2);
+    pushInst(blasLamp_,           idM, {0.42f, 0.44f, 0.48f}, 3.0f, 0.38f, 0.65f, 0.0f, 2);
+    pushInst(blasShowcaseChrome_, idM, {0.94f, 0.96f, 1.0f},  3.0f, 0.04f, 0.98f, 1.0f, 2); // mirror 2nd bounce!
+    pushInst(blasShowcaseGlass_,  idM, {0.10f, 0.16f, 0.24f}, 3.0f, 0.03f, 0.88f, 2.0f, 2); // architectural glass 2nd bounce!
 
-    // Player car in TLAS (mask 0x02 so water/road/traffic reflect the car while self-rays can skip self!)
+    // Player car in TLAS (mask 0x02 so water/road/traffic/plaza reflect the car while self-rays can skip self!)
     const auto& paint = kCarPaints[std::clamp(paintIdx, 0, 5)];
-    pushInst(blasCarBody_,  matCar, paint.base,            6.0f, paint.rough, paint.metal, 0x02);
-    pushInst(blasCarTrim_,  matCar, {0.12f, 0.12f, 0.14f}, 6.0f, 0.45f,       0.25f,       0x02);
-    pushInst(blasCarGlass_, matCar, {0.03f, 0.05f, 0.08f}, 6.0f, 0.04f,       0.35f,       0x02);
+    pushInst(blasCarBody_,  matCar, paint.base,            6.0f, paint.rough, paint.metal, 4.0f, 0, 0x02);
+    pushInst(blasCarTrim_,  matCar, {0.12f, 0.12f, 0.14f}, 6.0f, 0.45f,       0.25f,       0.0f, 0, 0x02);
+    pushInst(blasCarGlass_, matCar, {0.03f, 0.05f, 0.09f}, 6.0f, 0.03f,       0.45f,       3.0f, 0, 0x02);
 
-    // All nearby AI traffic cars update every frame
+    // Nearby AI traffic cars update every frame
     for (const auto& tc : traffic) {
         if (std::hypot(tc.pos.x - car.x, tc.pos.z - car.z) > 250.0f) continue;
         Mat4 mt = Mat4::fromPosYawPitchRoll(tc.pos.x, tc.pos.y, tc.pos.z, tc.yaw, -tc.pitch, 0.0f, 0.95f, 0.98f, 0.95f);
-        pushInst(blasTraffic_, mt, tc.color, 7.0f, 0.24f, 0.65f);
+        pushInst(blasTraffic_, mt, tc.color, 7.0f, 0.24f, 0.65f, 4.0f, 0, 0xFF);
     }
 
-    // Distance-sorted cached foliage: re-sort ONLY when car moved > 4.5m or every 4th frame (massive mobile CPU win!)
     float moved = std::hypot(car.x - lastSortPos_.x, car.z - lastSortPos_.z);
     if (moved > 4.5f || (tlasFrame_ & 3u) == 1u) {
         lastSortPos_ = {car.x, car.y, car.z};
@@ -357,24 +482,23 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
         pickNearestIndices(forest.boulderInsts, car.x, car.z, maxD * 0.78f, bldCap, cachedBouldIdx_);
     }
 
-    auto emitCached = [&](const std::vector<InstanceData>& arr, const std::vector<uint32_t>& idxs, const BlasObj& blas, Vec3 col, float kind) {
+    auto emitCached = [&](const std::vector<InstanceData>& arr, const std::vector<uint32_t>& idxs, const BlasObj& blas, Vec3 col, float kind, float flags, uint32_t texId) {
         for (uint32_t idx : idxs) {
             if (idx >= arr.size() || instScratch_.size() >= maxInstances_) break;
             const auto& d = arr[idx];
             Mat4 mm = Mat4::fromPosYawPitchRoll(d.x, d.y, d.z, -d.yaw, 0.0f, 0.0f, d.scale, d.scale, d.scale);
-            pushInst(blas, mm, col, kind, 0.88f, 0.0f);
+            pushInst(blas, mm, col, kind, 0.88f, 0.0f, flags, texId, 0xFF);
         }
     };
-    emitCached(forest.pineInsts, cachedPineIdx_, blasPineCrown_, {0.09f, 0.22f, 0.08f}, 4.0f);
-    // Trunks only for closest half of pines (cuts TLAS build/traversal cost ~30% with zero reflection loss)
+    emitCached(forest.pineInsts, cachedPineIdx_, blasPineCrown_, {1.0f, 1.0f, 1.0f}, 4.0f, 0.0f, 3);
     size_t trunkN = std::min<size_t>(cachedPineIdx_.size(), quality >= 2 ? 70 : (quality == 1 ? 44 : 20));
     for (size_t k = 0; k < trunkN && instScratch_.size() < maxInstances_; ++k) {
         const auto& d = forest.pineInsts[cachedPineIdx_[k]];
         Mat4 mm = Mat4::fromPosYawPitchRoll(d.x, d.y, d.z, -d.yaw, 0.0f, 0.0f, d.scale, d.scale, d.scale);
-        pushInst(blasPineTrunk_, mm, {0.28f, 0.19f, 0.12f}, 5.0f, 0.88f, 0.0f);
+        pushInst(blasPineTrunk_, mm, {0.95f, 0.92f, 0.88f}, 5.0f, 0.88f, 0.0f, 6.0f, 5, 0xFF);
     }
-    emitCached(forest.broadInsts, cachedBroadIdx_, blasBroadCrown_, {0.24f, 0.36f, 0.11f}, 4.0f);
-    emitCached(forest.boulderInsts, cachedBouldIdx_, blasBoulder_, {0.46f, 0.44f, 0.41f}, 5.0f);
+    emitCached(forest.broadInsts, cachedBroadIdx_, blasBroadCrown_, {1.0f, 1.0f, 1.0f}, 4.0f, 0.0f, 3);
+    emitCached(forest.boulderInsts, cachedBouldIdx_, blasBoulder_, {1.0f, 1.0f, 1.0f}, 5.0f, 5.0f, 4);
 
     uint32_t instCount = (uint32_t)instScratch_.size();
     std::memcpy(instBuf_[fi].mapped, instScratch_.data(), sizeof(VkAccelerationStructureInstanceKHR) * instCount);
@@ -420,10 +544,13 @@ void RtContext::destroy(VkContext& vk) {
         vk.destroyBuffer(scratchBuf_[i]);
     }
     vk.destroyBuffer(matBuf_);
+    vk.destroyBuffer(vertsBuf_);
+    vk.destroyBuffer(idxBuf_);
     vk.destroyBuffer(proxyBuf_);
     if (dslRt_) { vkDestroyDescriptorSetLayout(vk.device, dslRt_, nullptr); dslRt_ = VK_NULL_HANDLE; }
     destroyBlas(vk, blasTerrain_); destroyBlas(vk, blasRoad_);
     destroyBlas(vk, blasConc_);    destroyBlas(vk, blasRail_); destroyBlas(vk, blasLamp_);
+    destroyBlas(vk, blasShowcaseChrome_); destroyBlas(vk, blasShowcaseGlass_);
     destroyBlas(vk, blasCarBody_); destroyBlas(vk, blasCarTrim_); destroyBlas(vk, blasCarGlass_);
     destroyBlas(vk, blasTraffic_);
     destroyBlas(vk, blasPineTrunk_); destroyBlas(vk, blasPineCrown_);

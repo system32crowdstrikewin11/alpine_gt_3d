@@ -227,8 +227,17 @@ float TrackData::getTerrainHeight(float x, float z, const TrackQuery* nearestPre
     return h;
 }
 
+const ShowcaseSpot kShowcaseSpots[kShowcaseCount] = {
+    {"START",   12.0f},
+    {"PLAZA",  255.0f},
+    {"FORD",   548.0f},
+    {"GALLERY",1510.0f},
+    {"OVERLOOK",2680.0f},
+};
+
 const char* TrackData::getLandmarkName(float frac) const {
-    if (frac < 0.06f || frac > 0.95f) return "START STRAIGHT";
+    if (frac < 0.055f || frac > 0.95f) return "START STRAIGHT";
+    if (frac >= 0.055f && frac <= 0.118f) return "MIRROR PLAZA";
     if (frac >= 0.156f && frac <= 0.196f) return "RIVER FORD";
     if (frac < 0.24f) return "EAST FOOTHILLS";
     if (frac < 0.36f) return "PINE CLIMB";
@@ -236,17 +245,33 @@ const char* TrackData::getLandmarkName(float frac) const {
     if (frac < 0.52f) return "ROCK GALLERY";
     if (frac < 0.67f) return "WEST DESCENT";
     if (frac < 0.775f) return "SWITCHBACK";
+    if (frac >= 0.805f && frac <= 0.880f) return "GLASS OVERLOOK";
     if (frac < 0.915f) return "SKYLINE VIADUCT";
     return "LAKEFRONT BEND";
 }
 
+void WorldMeshes::releaseCpuData() {
+    terrainMesh.releaseCpuData();
+    roadMesh.releaseCpuData();
+    concMesh.releaseCpuData();
+    railMesh.releaseCpuData();
+    lampPostMesh.releaseCpuData();
+    showcaseChromeMesh.releaseCpuData();
+    showcaseGlassMesh.releaseCpuData();
+}
+
 void WorldMeshes::destroy(VkContext& vk) {
     vk.destroyMesh(terrainMesh);
+    for (auto& ch : terrainChunks) vk.destroyMesh(ch.mesh);
+    vk.destroyImage(terrainHeightTex);
     vk.destroyMesh(roadMesh);
     vk.destroyMesh(concMesh);
     vk.destroyMesh(railMesh);
     vk.destroyMesh(lampPostMesh);
     vk.destroyMesh(lampBulbMesh);
+    vk.destroyMesh(showcaseChromeMesh);
+    vk.destroyMesh(showcaseGlassMesh);
+    vk.destroyMesh(showcaseGlowMesh);
     vk.destroyMesh(lakeMesh);
     vk.destroyMesh(riverMesh);
     vk.destroyMesh(gateMesh);
@@ -435,6 +460,65 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
     }
     terrG.computeSmoothNormals();
 
+    // 3b) Build 256x256 RGBA32F world-space terrainHeightTex (height, nx, nz, roadMask) for pure world-space CS-RT!
+    {
+        std::vector<float> hmap((TN + 1) * (TN + 1) * 4);
+        // Actually pack top-left TN x TN -> wait, upload TN x TN using exact vertex heights/normals
+        std::vector<float> hm(TN * TN * 4);
+        for (int gz = 0; gz < TN; ++gz) {
+            for (int gx = 0; gx < TN; ++gx) {
+                const auto& v = terrG.data.verts[gz * (TN + 1) + gx];
+                TrackQuery q = track.queryNearest(v.px, v.pz);
+                float roadMask = (q.dist < kRoadHalfW + 1.2f && !q.sample.isAnyBridge) ? 1.0f : 0.0f;
+                // Encoded water mask = 2.0 when under lake/river? No, keep 0..1 roadMask cleanly
+                size_t o = (gz * TN + gx) * 4;
+                hm[o + 0] = v.py;
+                hm[o + 1] = v.nx;
+                hm[o + 2] = v.nz;
+                hm[o + 3] = roadMask;
+            }
+        }
+        wm.terrainHeightTex = vk.uploadTextureRGBA32F(hm.data(), TN, TN, VK_FORMAT_R32G32B32A32_SFLOAT);
+    }
+
+    // 3c) Split 256x256 terrain into 4x4 (64x64 cell) frustum-culled chunks with tight AABBs!
+    {
+        const int CSZ = TN / 4; // 64
+        for (int cz = 0; cz < 4; ++cz) {
+            for (int cx = 0; cx < 4; ++cx) {
+                MeshData cm;
+                cm.verts.reserve((CSZ + 1) * (CSZ + 1));
+                cm.indices.reserve(CSZ * CSZ * 6);
+                Vec3 bmin{1e9f, 1e9f, 1e9f}, bmax{-1e9f, -1e9f, -1e9f};
+                for (int lz = 0; lz <= CSZ; ++lz) {
+                    int gz = cz * CSZ + lz;
+                    for (int lx = 0; lx <= CSZ; ++lx) {
+                        int gx = cx * CSZ + lx;
+                        const auto& v = terrG.data.verts[gz * (TN + 1) + gx];
+                        cm.verts.push_back(v);
+                        bmin.x = std::min(bmin.x, v.px); bmin.y = std::min(bmin.y, v.py); bmin.z = std::min(bmin.z, v.pz);
+                        bmax.x = std::max(bmax.x, v.px); bmax.y = std::max(bmax.y, v.py); bmax.z = std::max(bmax.z, v.pz);
+                    }
+                }
+                for (int lz = 0; lz < CSZ; ++lz) {
+                    for (int lx = 0; lx < CSZ; ++lx) {
+                        uint32_t i0 = lz * (CSZ + 1) + lx;
+                        cm.indices.push_back(i0);
+                        cm.indices.push_back(i0 + (CSZ + 1));
+                        cm.indices.push_back(i0 + (CSZ + 1) + 1);
+                        cm.indices.push_back(i0);
+                        cm.indices.push_back(i0 + (CSZ + 1) + 1);
+                        cm.indices.push_back(i0 + 1);
+                    }
+                }
+                int idx = cz * 4 + cx;
+                wm.terrainChunks[idx].mesh = vk.uploadMesh(cm, false);
+                wm.terrainChunks[idx].aabbMin = bmin;
+                wm.terrainChunks[idx].aabbMax = bmax;
+            }
+        }
+    }
+
     // 4) Alpine Lake plane
     GeomBuilder lakeG;
     {
@@ -466,6 +550,73 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
         }
     }
 
+    // 5b) RT Showcase Landmarks: MIRROR PLAZA, upgraded ROCK GALLERY chrome/LED arches, GLASS OVERLOOK viaduct skywalk!
+    GeomBuilder chromeG, glassG, glowG;
+    for (int i = 0; i < kTrackN; ++i) {
+        const auto& a = S[i];
+        const auto& b = S[(i + 1) % kTrackN];
+        float segL = (b.pos - a.pos).len() * 0.54f;
+
+        // MIRROR PLAZA (frac 0.058..0.116): towering dark mirror-glass pavilions + chrome portal arches + cyan/amber LED strips!
+        if (a.frac >= 0.058f && a.frac <= 0.116f) {
+            for (float side : {-1.0f, 1.0f}) {
+                // Full-height mirror-glass curtain wall reflecting cars, trees & sky
+                Vec3 wallC = a.pos + a.right * (side * (kRoadHalfW + 2.35f)) + Vec3{0, 3.1f, 0};
+                addOBB(glassG, wallC, a.right, {0,1,0}, a.tan, 0.14f, 3.0f, segL * 0.92f, {0.10f, 0.14f, 0.20f});
+                // Vertical chrome mullions every 2 segments
+                if (i % 2 == 0) {
+                    Vec3 mC = a.pos + a.right * (side * (kRoadHalfW + 2.18f)) + Vec3{0, 3.2f, 0};
+                    addOBB(chromeG, mC, a.right, {0,1,0}, a.tan, 0.18f, 3.25f, 0.18f, {0.92f, 0.94f, 0.98f});
+                }
+                // Warm amber/cyan lower reflecting plinth LED accent strip
+                Vec3 ledC = a.pos + a.right * (side * (kRoadHalfW + 2.10f)) + Vec3{0, 0.45f, 0};
+                Vec3 ledCol = (side > 0) ? Vec3{0.18f, 0.88f, 1.0f} : Vec3{1.0f, 0.62f, 0.18f};
+                addOBB(glowG, ledC, a.right, {0,1,0}, a.tan, 0.06f, 0.08f, segL * 0.95f, ledCol);
+            }
+            // Sweeping twin-rib polished chrome portal arches spanning over the highway!
+            if (i % 5 == 0) {
+                for (float side : {-1.0f, 1.0f}) {
+                    Vec3 colC = a.pos + a.right * (side * (kRoadHalfW + 1.85f)) + Vec3{0, 4.1f, 0};
+                    addOBB(chromeG, colC, a.right, {0,1,0}, a.tan, 0.42f, 4.15f, 0.52f, {0.94f, 0.96f, 1.0f});
+                }
+                Vec3 spanC = a.pos + Vec3{0, 8.15f, 0};
+                addOBB(chromeG, spanC, a.right, {0,1,0}, a.tan, kRoadHalfW + 2.3f, 0.42f, 0.58f, {0.96f, 0.97f, 1.0f});
+                addOBB(glowG, spanC - Vec3{0, 0.46f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW + 1.2f, 0.08f, 0.24f, {0.35f, 0.92f, 1.0f});
+            }
+        }
+
+        // Upgraded ROCK GALLERY Tunnel: sleek chrome ceiling ribs + continuous cyan/amber LED strips!
+        if (a.isTunnel) {
+            for (float side : {-1.0f, 1.0f}) {
+                Vec3 sLed = a.pos + a.right * (side * (kRoadHalfW + 0.22f)) + Vec3{0, 1.65f, 0};
+                Vec3 tCol = (side > 0) ? Vec3{1.0f, 0.58f, 0.16f} : Vec3{0.20f, 0.85f, 1.0f};
+                addOBB(glowG, sLed, a.right, {0,1,0}, a.tan, 0.05f, 0.08f, segL * 0.96f, tCol);
+            }
+            if (i % 3 == 0) {
+                Vec3 archC = a.pos + Vec3{0, 6.18f, 0};
+                addOBB(chromeG, archC, a.right, {0,1,0}, a.tan, kRoadHalfW + 0.5f, 0.18f, 0.26f, {0.92f, 0.94f, 0.98f});
+                addOBB(glowG, archC - Vec3{0, 0.20f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW - 1.2f, 0.05f, 0.12f, {1.0f, 0.82f, 0.45f});
+            }
+        }
+
+        // GLASS OVERLOOK (frac 0.808..0.878 on the Alpine Lake Viaduct): panoramic mirror glass panels + chrome arches!
+        if (a.frac >= 0.808f && a.frac <= 0.878f) {
+            Vec3 panL = a.pos + a.right * -(kRoadHalfW + 0.95f) + Vec3{0, 1.45f, 0};
+            Vec3 panR = a.pos + a.right *  (kRoadHalfW + 0.95f) + Vec3{0, 1.45f, 0};
+            addOBB(glassG, panL, a.right, {0,1,0}, a.tan, 0.08f, 0.95f, segL * 0.90f, {0.14f, 0.20f, 0.28f});
+            addOBB(glassG, panR, a.right, {0,1,0}, a.tan, 0.08f, 0.95f, segL * 0.90f, {0.14f, 0.20f, 0.28f});
+            if (i % 6 == 0) {
+                for (float side : {-1.0f, 1.0f}) {
+                    Vec3 cPil = a.pos + a.right * (side * (kRoadHalfW + 1.05f)) + Vec3{0, 3.85f, 0};
+                    addOBB(chromeG, cPil, a.right, {0,1,0}, a.tan, 0.28f, 3.85f, 0.34f, {0.95f, 0.96f, 1.0f});
+                }
+                Vec3 beam = a.pos + Vec3{0, 7.65f, 0};
+                addOBB(chromeG, beam, a.right, {0,1,0}, a.tan, kRoadHalfW + 1.4f, 0.26f, 0.36f, {0.95f, 0.96f, 1.0f});
+                addOBB(glowG, beam - Vec3{0, 0.30f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW, 0.06f, 0.14f, {1.0f, 0.72f, 0.24f});
+            }
+        }
+    }
+
     // 6) Checkpoint glowing arch quad
     GeomBuilder gateG;
     gateG.addVert({-kRoadHalfW, 0.0f, 0.0f}, {0,0,1}, {0,0}, {1,1,1});
@@ -479,15 +630,19 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
         wm.checkpoints.push_back({sp.pos, std::atan2(sp.tan.x, sp.tan.z)});
     }
 
-    wm.terrainMesh = vk.uploadMesh(terrG.data);
-    wm.roadMesh = vk.uploadMesh(roadG.data);
-    wm.concMesh = vk.uploadMesh(concG.data);
-    wm.railMesh = vk.uploadMesh(railG.data);
-    wm.lampPostMesh = vk.uploadMesh(postG.data);
-    wm.lampBulbMesh = vk.uploadMesh(bulbG.data);
-    wm.lakeMesh = vk.uploadMesh(lakeG.data);
-    wm.riverMesh = vk.uploadMesh(rivG.data);
-    wm.gateMesh = vk.uploadMesh(gateG.data);
+    const bool kc = vk.rtSupported;
+    wm.terrainMesh = vk.uploadMesh(terrG.data, kc);
+    wm.roadMesh = vk.uploadMesh(roadG.data, kc);
+    wm.concMesh = vk.uploadMesh(concG.data, kc);
+    wm.railMesh = vk.uploadMesh(railG.data, kc);
+    wm.lampPostMesh = vk.uploadMesh(postG.data, kc);
+    wm.lampBulbMesh = vk.uploadMesh(bulbG.data, false);
+    wm.showcaseChromeMesh = vk.uploadMesh(chromeG.data, kc);
+    wm.showcaseGlassMesh = vk.uploadMesh(glassG.data, kc);
+    wm.showcaseGlowMesh = vk.uploadMesh(glowG.data, false);
+    wm.lakeMesh = vk.uploadMesh(lakeG.data, false);
+    wm.riverMesh = vk.uploadMesh(rivG.data, false);
+    wm.gateMesh = vk.uploadMesh(gateG.data, false);
     return wm;
 }
 

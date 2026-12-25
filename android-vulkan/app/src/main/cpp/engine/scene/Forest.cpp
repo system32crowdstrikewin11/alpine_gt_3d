@@ -198,18 +198,96 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
         boulders.push_back({x, h - 0.25f, z, 0.9f + seededRand(rng)*2.4f, seededRand(rng)*kTwoPi, seededRand(rng), 0, 0});
     }
 
-    fm.pineTrunk = vk.createInstancedMesh(ptG.data, pines);
-    fm.pineCrown = vk.createInstancedMesh(pcG.data, pines);
-    fm.broadTrunk = vk.createInstancedMesh(btG.data, broads);
-    fm.broadCrown = vk.createInstancedMesh(bcG.data, broads);
-    fm.shrub = vk.createInstancedMesh(shG.data, shrubs);
-    fm.boulder = vk.createInstancedMesh(bdG.data, boulders);
+    // 5) Lean low-poly LOD1 meshes (~12% triangles for trees > 135m away!)
+    GeomBuilder ptLod1, pcLod1, btLod1, bcLod1;
+    ptLod1.addCyl(0, -0.4f, 0, 0.42f, 0.12f, 12.6f, 5, {0.65f,0.50f,0.36f}, {0.50f,0.38f,0.28f}, false, true);
+    addPineTier(pcLod1, 2.2f, 7.6f, 3.35f, 7, 0.0f, {0.028f,0.075f,0.032f}, {0.076f,0.180f,0.062f});
+    addPineTier(pcLod1, 7.8f, 6.8f, 2.15f, 6, 0.4f, {0.038f,0.095f,0.040f}, {0.105f,0.228f,0.076f});
+    btLod1.addCyl(0, -0.3f, 0, 0.42f, 0.20f, 5.4f, 5, {0.66f,0.54f,0.42f}, {0.54f,0.42f,0.34f});
+    {
+        auto addLowLobe = [&](GeomBuilder& g, float cx, float cy, float cz, float rx, float ry, float rz, const Vec3& c0, const Vec3& c1) {
+            const int lat = 4, lon = 6;
+            uint32_t base = (uint32_t)g.data.verts.size();
+            for (int j = 0; j <= lat; ++j) {
+                float v = (float)j / lat, phi = v * kPi, sp = std::sin(phi), cp = std::cos(phi);
+                Vec3 c = Vec3::lerp(c0, c1, 1.0f - v);
+                for (int i = 0; i <= lon; ++i) {
+                    float u = (float)i / lon, th = u * kTwoPi;
+                    Vec3 n{std::cos(th)*sp, cp, std::sin(th)*sp};
+                    g.addVert({cx + n.x*rx, cy + n.y*ry, cz + n.z*rz}, n, {u, v}, c);
+                }
+            }
+            for (int j = 0; j < lat; ++j)
+                for (int i = 0; i < lon; ++i) {
+                    uint32_t i0 = base + j*(lon+1) + i;
+                    g.addQuad(i0, i0+lon+1, i0+lon+2, i0+1);
+                }
+        };
+        addLowLobe(bcLod1, 0.0f, 6.2f, 0.0f, 2.85f, 2.25f, 2.85f, {0.075f,0.18f,0.06f}, {0.27f,0.41f,0.11f});
+    }
+
+    // 6) Spatial 8x8 chunk bucketing so camera frustum culling skips off-screen chunks with ZERO per-frame CPU uploads!
+    auto buildChunks = [](std::vector<InstanceData>& insts, float radPad, float heightMax, std::vector<ForestChunk>& outChunks) {
+        const int G = 8;
+        const float span = 1960.0f, half = span * 0.5f, cell = span / G;
+        std::vector<std::vector<InstanceData>> buckets(G * G);
+        for (const auto& d : insts) {
+            int cx = std::clamp((int)((d.x + half) / cell), 0, G - 1);
+            int cz = std::clamp((int)((d.z + half) / cell), 0, G - 1);
+            buckets[cz * G + cx].push_back(d);
+        }
+        insts.clear();
+        outChunks.clear();
+        for (int b = 0; b < G * G; ++b) {
+            if (buckets[b].empty()) continue;
+            uint32_t first = (uint32_t)insts.size();
+            Vec3 bmin{1e9f, 1e9f, 1e9f}, bmax{-1e9f, -1e9f, -1e9f};
+            for (const auto& d : buckets[b]) {
+                insts.push_back(d);
+                float r = radPad * d.scale;
+                float h = heightMax * d.scale;
+                bmin.x = std::min(bmin.x, d.x - r); bmin.y = std::min(bmin.y, d.y - 1.0f); bmin.z = std::min(bmin.z, d.z - r);
+                bmax.x = std::max(bmax.x, d.x + r); bmax.y = std::max(bmax.y, d.y + h);    bmax.z = std::max(bmax.z, d.z + r);
+            }
+            ForestChunk fc{};
+            fc.first = first;
+            fc.count = (uint32_t)buckets[b].size();
+            fc.aabbMin = bmin;
+            fc.aabbMax = bmax;
+            fc.center = (bmin + bmax) * 0.5f;
+            outChunks.push_back(fc);
+        }
+    };
+
+    buildChunks(pines, 3.8f, 15.2f, fm.pineChunks);
+    buildChunks(broads, 4.2f, 9.6f, fm.broadChunks);
+    buildChunks(shrubs, 2.0f, 1.8f, fm.shrubChunks);
+    buildChunks(boulders, 2.1f, 2.0f, fm.boulderChunks);
+
+    const bool kc = vk.rtSupported;
+    fm.pineTrunk = vk.createInstancedMesh(ptG.data, pines, 0, kc);
+    fm.pineCrown = vk.createInstancedMesh(pcG.data, pines, 0, kc);
+    fm.broadTrunk = vk.createInstancedMesh(btG.data, broads, 0, false);
+    fm.broadCrown = vk.createInstancedMesh(bcG.data, broads, 0, kc);
+    fm.shrub = vk.createInstancedMesh(shG.data, shrubs, 0, false);
+    fm.boulder = vk.createInstancedMesh(bdG.data, boulders, 0, kc);
+    fm.pineTrunkLod1 = vk.uploadMesh(ptLod1.data, false);
+    fm.pineCrownLod1 = vk.uploadMesh(pcLod1.data, false);
+    fm.broadTrunkLod1 = vk.uploadMesh(btLod1.data, false);
+    fm.broadCrownLod1 = vk.uploadMesh(bcLod1.data, false);
     fm.pineInsts = std::move(pines);
     fm.broadInsts = std::move(broads);
     fm.boulderInsts = std::move(boulders);
     fm.grassScratch.reserve(kMaxGrass);
-    fm.grass = vk.createInstancedMesh(grG.data, {}, kMaxGrass);
+    fm.grass = vk.createInstancedMesh(grG.data, {}, kMaxGrass, false);
     return fm;
+}
+
+void ForestMeshes::releaseCpuData() {
+    pineTrunk.base.releaseCpuData();
+    pineCrown.base.releaseCpuData();
+    broadCrown.base.releaseCpuData();
+    boulder.base.releaseCpuData();
 }
 
 void ForestMeshes::updateGrassRing(VkContext& vk, const TrackData& track, float cx, float cz, int quality, double nowMs, bool force) {
@@ -252,6 +330,10 @@ void ForestMeshes::destroy(VkContext& vk) {
     vk.destroyInstancedMesh(shrub);
     vk.destroyInstancedMesh(boulder);
     vk.destroyInstancedMesh(grass);
+    vk.destroyMesh(pineTrunkLod1);
+    vk.destroyMesh(pineCrownLod1);
+    vk.destroyMesh(broadTrunkLod1);
+    vk.destroyMesh(broadCrownLod1);
 }
 
 } // namespace apex

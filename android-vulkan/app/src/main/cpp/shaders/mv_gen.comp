@@ -1,0 +1,94 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std140) uniform GlobalUBO {
+    mat4 uViewProj;
+    mat4 uInvVP;
+    mat4 uView;
+    mat4 uProj;
+    mat4 uInvProj;
+    mat4 uLightVP;
+    mat4 uReflVP;
+    vec4 uCamPosTime;
+    vec4 uSunDirInt;
+    vec4 uSunColorExp;
+    vec4 uZenithCov;
+    vec4 uHorizonStar;
+    vec4 uGroundLamp;
+    vec4 uSkyAmbBoost;
+    vec4 uFogColorDens;
+    vec4 uCloudLitVol;
+    vec4 uCloudShadeSpd;
+    vec4 uCarPosWaterY;
+    vec4 uCarFwdClipY;
+    vec4 uCarRightHalfW;
+    vec4 uHlPos0HalfL;
+    vec4 uHlPos1Boost;
+    vec4 uHlDirSkipCum;
+    vec4 uInvScreenFlags;
+    vec4 uRenderFlags;
+    vec4 uQualityParams;
+    vec4 uScreenBlur;
+    vec4 uSsaoSamples[24];
+    vec4 uWaterWakePosStr;
+    vec4 uRtParams;
+    mat4 uPrevVP;          // un-jittered previous frame view-projection
+    vec4 uJitterParams;    // xy = curr jitter NDC, zw = prev jitter NDC
+    vec4 uFsrParams;       // x = renderW, y = renderH, z = outW, w = outH
+    vec4 uPrevCarPosWet;   // xyz = prev car pos
+    vec4 uWakeNodes[6];
+    vec4 uRtExtra;         // x = rtMode, y = upMode, z = frameIdxF, w = prevValid
+    vec4 uWeatherParams;
+} g;
+
+// Engine G-Buffer motion vector generator feeding official AMD FidelityFX FSR 3.1.4 & Qualcomm SGSR2!
+layout(set = 1, binding = 0) uniform sampler2D uDepth;
+layout(set = 1, binding = 1, rg16f) uniform writeonly image2D uOutFfxMv;
+layout(set = 1, binding = 2, rgba8) uniform writeonly image2D uOutSgsrVel;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOutFfxMv);
+    if (px.x >= sz.x || px.y >= sz.y) return;
+
+    vec2 uv = (vec2(px) + 0.5) / vec2(sz);
+    float d = texture(uDepth, uv).r;
+
+    // Un-jitter current NDC so motion vectors remain clean & jitter-free
+    vec2 ndcCurr = uv * 2.0 - 1.0 - g.uJitterParams.xy;
+    vec4 wpH = g.uInvVP * vec4(uv * 2.0 - 1.0, d, 1.0);
+    vec3 wp = wpH.xyz / max(wpH.w, 1e-5);
+    vec3 wpPrev = wp;
+    bool isDyn = false;
+
+    // Dynamic player car hull velocity (strictly above water/road plane to avoid water wake box!)
+    if (d < 0.9995 && wp.y > g.uCarPosWaterY.y + 0.12) {
+        vec3 rel = wp - g.uCarPosWaterY.xyz;
+        float lx = abs(dot(rel.xz, g.uCarRightHalfW.xz));
+        float lz = abs(dot(rel.xz, g.uCarFwdClipY.xz));
+        if (lx < g.uCarRightHalfW.w + 0.28 && lz < g.uHlPos0HalfL.w + 0.35 && rel.y > -0.05 && rel.y < 1.85) {
+            wpPrev = wp - (g.uCarPosWaterY.xyz - g.uPrevCarPosWet.xyz);
+            isDyn = true;
+        }
+    }
+
+    vec4 prevClip = g.uPrevVP * vec4(wpPrev, 1.0);
+    vec2 ndcPrev = prevClip.xy / max(prevClip.w, 1e-5);
+
+    // 1) Official AMD FidelityFX FSR 3.1.4 convention: fReprojectedUv = fUv + fMotionVector -> prevUV - currUV!
+    vec2 prevUv = ndcPrev * 0.5 + 0.5;
+    vec2 ffxMv = (g.uRtExtra.w > 0.5 && prevClip.w > 0.001) ? (prevUv - uv) : vec2(0.0);
+    ffxMv = clamp(ffxMv, vec2(-0.5), vec2(0.5));
+    imageStore(uOutFfxMv, px, vec4(ffxMv, 0.0, 0.0));
+
+    // 2) Official Qualcomm SGSR2 convention: zero for static world (so clipToPrevClip handles it exactly),
+    //    encoded (currNDC - prevNDC) * 0.2495 + 32767.0/65535.0 ONLY for dynamic objects!
+    vec4 sgsrVel = vec4(0.0, 0.0, 0.0, 1.0);
+    if (isDyn && g.uRtExtra.w > 0.5 && prevClip.w > 0.001) {
+        vec2 clipDelta = clamp(ndcCurr - ndcPrev, vec2(-1.9), vec2(1.9));
+        vec2 enc = clamp(clipDelta * 0.2495 + (32767.0 / 65535.0), vec2(0.002), vec2(0.998));
+        sgsrVel = vec4(enc, 0.0, 1.0);
+    }
+    imageStore(uOutSgsrVel, px, sgsrVel);
+}

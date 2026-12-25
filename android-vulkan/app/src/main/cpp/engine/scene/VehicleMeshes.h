@@ -27,6 +27,9 @@ struct CarMeshes {
     std::vector<WheelOffset> wheelOffsets;
     std::vector<float> exhaustXs;
 
+    void releaseCpuData() {
+        body.releaseCpuData(); glass.releaseCpuData(); trim.releaseCpuData(); tfBody.releaseCpuData();
+    }
     void destroy(VkContext& vk);
 };
 

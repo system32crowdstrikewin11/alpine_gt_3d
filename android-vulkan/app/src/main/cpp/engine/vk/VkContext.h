@@ -44,7 +44,8 @@ struct alignas(16) GlobalUBO {
     Vec4 uFsrParams;       // x = renderW, y = renderH, z = outW, w = outH
     Vec4 uPrevCarPosWet;   // xyz = prev car pos, w = car.wetness (0..1)
     Vec4 uWakeNodes[6];    // xyz = wake world pos, w = strength (0..1)
-    Vec4 uRtExtra;         // x = rtMode (0=OFF,1=HW,2=CS), y = fsrMode (0..3), z = frameIndexF, w = prevValid
+    Vec4 uRtExtra;         // x = rtMode (0=OFF,1=HW,2=CS), y = fsrMode, z = frameIndexF, w = prevValid
+    Vec4 uWeatherParams;   // x = roadWetness, y = snowCover, z = weatherIdx (0..4), w = lightningFlash
 };
 
 struct alignas(16) DrawPush {
@@ -80,6 +81,11 @@ struct GpuMesh {
     uint32_t indexCount = 0;
     uint32_t vertexCount = 0;
     bool indexed = true;
+    MeshData cpuData; // transiently populated when keepCpu=true for RT geometry SSBO packing
+    void releaseCpuData() {
+        std::vector<Vertex>().swap(cpuData.verts);
+        std::vector<uint32_t>().swap(cpuData.indices);
+    }
 };
 
 struct GpuInstancedMesh {
@@ -150,6 +156,11 @@ public:
     bool hdrMipSupported = false;
     bool storageHdrSupported = false;
     bool storageRg16fSupported = false;
+    bool storageR32uiSupported = false;
+    bool imageGatherExtended = false;
+    bool storageReadNoFmt = false;
+    bool storageWriteNoFmt = false;
+    bool subgroupComputeOk = false;
     bool rtSupported = false;
     uint32_t asScratchAlign = 64;
     uint32_t apiVersionUsed = VK_API_VERSION_1_1;
@@ -187,9 +198,10 @@ public:
     void generateMipmaps(VkCommandBuffer cmd, GpuImage& img);
 
     GpuImage uploadTextureRGBA8(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb = false, bool mipmaps = true);
-    GpuMesh uploadMesh(const MeshData& data);
+    GpuImage uploadTextureRGBA32F(const float* pixels, uint32_t w, uint32_t h, VkFormat fmt = VK_FORMAT_R32G32B32A32_SFLOAT);
+    GpuMesh uploadMesh(const MeshData& data, bool keepCpu = false);
     void destroyMesh(GpuMesh& m);
-    GpuInstancedMesh createInstancedMesh(const MeshData& base, const std::vector<InstanceData>& initial, uint32_t maxCap = 0);
+    GpuInstancedMesh createInstancedMesh(const MeshData& base, const std::vector<InstanceData>& initial, uint32_t maxCap = 0, bool keepCpu = false);
     void updateInstances(GpuInstancedMesh& m, const InstanceData* data, uint32_t count);
     void destroyInstancedMesh(GpuInstancedMesh& m);
 
