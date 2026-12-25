@@ -176,7 +176,23 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
             hdrSupported = false;
         }
     }
-    APEX_LOGI("Selected depthFormat=%d hdrSupported=%d", (int)depthFormat, hdrSupported ? 1 : 0);
+    const VkFormat cubeFmtCheck = hdrSupported ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+    VkFormatProperties cmProps{};
+    vkGetPhysicalDeviceFormatProperties(physicalDevice, cubeFmtCheck, &cmProps);
+    const VkFormatFeatureFlags blitReq = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    hdrMipSupported = (cmProps.optimalTilingFeatures & blitReq) == blitReq;
+
+    VkPhysicalDeviceProperties devProps{};
+    vkGetPhysicalDeviceProperties(physicalDevice, &devProps);
+    VkPhysicalDeviceFeatures availFeats{};
+    vkGetPhysicalDeviceFeatures(physicalDevice, &availFeats);
+    VkPhysicalDeviceFeatures feats{};
+    if (availFeats.samplerAnisotropy) {
+        feats.samplerAnisotropy = VK_TRUE;
+        maxAnisotropy = std::min(8.0f, devProps.limits.maxSamplerAnisotropy);
+    }
+    APEX_LOGI("Selected depthFormat=%d hdrSupported=%d hdrMip=%d aniso=%.1f",
+              (int)depthFormat, hdrSupported ? 1 : 0, hdrMipSupported ? 1 : 0, maxAnisotropy);
 
     float qPrio = 1.0f;
     VkDeviceQueueCreateInfo qci{};
@@ -188,7 +204,6 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
     std::vector<const char*> devExts;
     if (needSurface) devExts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 
-    VkPhysicalDeviceFeatures feats{};
     VkDeviceCreateInfo dci{};
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.queueCreateInfoCount = 1;
@@ -241,7 +256,7 @@ bool VkContext::createCommonObjects() {
     dpci.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(device, &dpci, nullptr, &descPool) != VK_SUCCESS) return false;
 
-    auto mkSamp = [&](VkFilter f, VkSamplerAddressMode addr, bool mips) {
+    auto mkSamp = [&](VkFilter f, VkSamplerAddressMode addr, bool mips, bool useAniso) {
         VkSamplerCreateInfo smi{};
         smi.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
         smi.magFilter = f;
@@ -251,13 +266,17 @@ bool VkContext::createCommonObjects() {
         smi.addressModeV = addr;
         smi.addressModeW = addr;
         smi.maxLod = mips ? 12.0f : 0.0f;
+        if (useAniso && maxAnisotropy > 1.0f) {
+            smi.anisotropyEnable = VK_TRUE;
+            smi.maxAnisotropy = maxAnisotropy;
+        }
         VkSampler s = VK_NULL_HANDLE;
         vkCreateSampler(device, &smi, nullptr, &s);
         return s;
     };
-    sampLinearRepeat = mkSamp(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, true);
-    sampLinearClamp  = mkSamp(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, false);
-    sampNearestClamp = mkSamp(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, false);
+    sampLinearRepeat = mkSamp(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, true, true);
+    sampLinearClamp  = mkSamp(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, true, false);
+    sampNearestClamp = mkSamp(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, false, false);
     return true;
 }
 

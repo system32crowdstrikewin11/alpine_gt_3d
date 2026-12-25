@@ -74,13 +74,13 @@ float computeShadow(vec3 wpos, vec3 N, vec3 sunDir) {
     float ang = ignHash(gl_FragCoord.xy) * 6.2831853;
     mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
     float sum = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            vec2 off = rot * vec2(float(x), float(y)) * texel * 1.3;
-            sum += (z - bias <= texture(uShadowMap, uv + off).r) ? 1.0 : 0.0;
-        }
+    for (int i = 0; i < 12; ++i) {
+        float r = sqrt((float(i) + 0.5) / 12.0) * texel * 2.5;
+        float th = float(i) * 2.3999632;
+        vec2 off = rot * (vec2(cos(th), sin(th)) * r);
+        sum += (z - bias <= texture(uShadowMap, uv + off).r) ? 1.0 : 0.0;
     }
-    return sum / 9.0;
+    return sum / 12.0;
 }
 
 vec3 perturbNormal(vec3 N, vec3 p, vec2 uv, vec3 mapN, float strength) {
@@ -115,12 +115,12 @@ void main() {
     vec3 albedo = vCol;
     if (matKind == 1) {
         albedo = texture(uBarkTex, vUv).rgb * vCol;
-        N = perturbNormal(N, vWPos, vUv, texture(uBarkNrmTex, vUv).rgb, 0.9);
+        N = perturbNormal(N, vWPos, vUv, texture(uBarkNrmTex, vUv).rgb, 1.05);
     } else if (matKind == 2) {
-        N = perturbNormal(N, vWPos, vWPos.xz * 0.25, texture(uRockNrmTex, vWPos.xz * 0.25).rgb, 0.7);
-        albedo *= 0.85 + 0.3 * texture(uNoiseTex, vWPos.xz * 0.14).r;
+        N = perturbNormal(N, vWPos, vWPos.xz * 0.25, texture(uRockNrmTex, vWPos.xz * 0.25).rgb, 0.82);
+        albedo *= 0.82 + 0.34 * texture(uNoiseTex, vWPos.xz * 0.14).r;
     } else {
-        vec3 warm = vec3(1.0 + (vHue - 0.5) * 0.28, 1.0 + (vHue - 0.5) * 0.12, 1.0 - (vHue - 0.5) * 0.25);
+        vec3 warm = vec3(1.0 + (vHue - 0.5) * 0.24, 1.0 + (vHue - 0.5) * 0.12, 1.0 - (vHue - 0.5) * 0.22);
         albedo *= warm;
     }
 
@@ -128,7 +128,7 @@ void main() {
     if (g.uInvScreenFlags.w > 0.5 && g.uRenderFlags.x < 0.5) {
         ssao = texture(uSSAOMap, gl_FragCoord.xy * g.uInvScreenFlags.xy).r;
     }
-    float totalAO = clamp(ssao * mix(0.65, 1.0, vGrassH), 0.22, 1.0);
+    float totalAO = clamp(ssao * mix(0.58, 1.0, vGrassH), 0.20, 1.0);
     float shadow = (g.uRenderFlags.x > 0.5 || dist > 105.0) ? 1.0 : computeShadow(vWPos, N, sunDir);
     float NdotL = max(dot(N, sunDir), 0.0);
     float NdotV = max(dot(N, V), 0.001);
@@ -139,16 +139,16 @@ void main() {
     // Thickness-modulated backlit foliage subsurface scattering
     vec3 sss = vec3(0.0);
     if (matKind == 0) {
-        float back = pow(clamp(dot(V, -sunDir), 1e-6, 1.0), 2.8);
-        float thick = mix(0.38, 1.0, vGrassH);
-        sss = vec3(0.55, 0.85, 0.22) * sunColor * back * thick * (0.45 + 0.55 * shadow) * 0.72;
+        float back = pow(clamp(dot(V, -sunDir), 1e-6, 1.0), 2.5);
+        float thick = mix(0.32, 1.0, vGrassH);
+        sss = vec3(0.55, 0.88, 0.22) * sunColor * back * thick * (0.45 + 0.55 * shadow) * 0.52;
     }
 
     // Grazing-angle atmospheric Fresnel rim on canopies & boulders
     vec3 rim = vec3(0.0);
     if (matKind == 0 || matKind == 2) {
-        float rAmt = pow(max(1.0 - NdotV, 1e-6), 3.6) * clamp(N.y * 0.5 + 0.5, 0.0, 1.0) * totalAO;
-        rim = mix(horizon, sunColor, 0.55) * rAmt * (matKind == 0 ? 0.24 : 0.16);
+        float rAmt = pow(max(1.0 - NdotV, 1e-6), 3.4) * clamp(N.y * 0.5 + 0.5, 0.0, 1.0) * totalAO;
+        rim = mix(horizon, sunColor, 0.58) * rAmt * (matKind == 0 ? 0.28 : 0.18);
     }
 
     vec3 col = amb + diff + sss + rim;

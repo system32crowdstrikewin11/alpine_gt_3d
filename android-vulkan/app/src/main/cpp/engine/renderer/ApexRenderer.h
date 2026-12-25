@@ -87,7 +87,8 @@ private:
 
     uint32_t W_ = 1280, H_ = 720, aoW_ = 640, aoH_ = 360, reflW_ = 640, reflH_ = 360;
     uint32_t cloudW_ = 320, cloudH_ = 180, bW_ = 320, bH_ = 180, smapSz_ = 1536;
-    static constexpr uint32_t kCubeSz = 192;
+    static constexpr uint32_t kCubeSz = 256;
+    uint32_t cubeMips_ = 1;
     VkFormat hdrFmt_ = VK_FORMAT_R16G16B16A16_SFLOAT;
     VkFormat gbufNormFmt_ = VK_FORMAT_R8G8B8A8_UNORM;
 

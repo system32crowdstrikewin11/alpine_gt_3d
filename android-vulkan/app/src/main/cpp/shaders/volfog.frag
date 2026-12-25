@@ -50,19 +50,20 @@ void main() {
     vec3 ro = g.uCamPosTime.xyz;
     vec3 hitPos = wHit.xyz / wHit.w;
     vec3 dir = hitPos - ro;
-    float maxDist = min(length(dir), 115.0);
+    float maxDist = min(length(dir), 185.0);
     vec3 rd = dir / max(length(dir), 1e-4);
 
     vec3 sunDir = normalize(g.uSunDirInt.xyz);
     float mu = dot(rd, sunDir);
     float phase = (1.0 - 0.5625) / (12.566 * pow(max(1.5625 - 1.5 * mu, 0.08), 1.5));
-    int steps = max(int(g.uQualityParams.z), 8);
+    float forwardBoost = 0.55 + 1.45 * pow(clamp(mu, 1e-6, 1.0), 4.0);
+    int steps = max(int(g.uQualityParams.z), 12);
     float dt = maxDist / float(steps);
     float jitter = ignHash(gl_FragCoord.xy);
     float time = g.uCamPosTime.w;
 
     vec3 accum = vec3(0.0);
-    for (int i = 0; i < 24; ++i) {
+    for (int i = 0; i < 32; ++i) {
         if (i >= steps) break;
         float t = (float(i) + jitter) * dt;
         vec3 p = ro + rd * t;
@@ -71,14 +72,15 @@ void main() {
         vec2 suv = pr.xy * 0.5 + 0.5;
         float lit = 1.0;
         if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0 && pr.z >= 0.0 && pr.z <= 1.0) {
-            lit = (pr.z - 0.002 <= texture(uShadowMap, suv).r) ? 1.0 : 0.08;
+            lit = (pr.z - 0.002 <= texture(uShadowMap, suv).r) ? 1.0 : 0.05;
         }
-        float mist = texture(uNoiseTex, p.xz * 0.012 + vec2(time * 0.018, -time * 0.011)).r;
-        float hDens = exp(-max(p.y - g.uCarPosWaterY.w, 0.0) * 0.036);
-        accum += g.uSunColorExp.rgb * lit * hDens * (0.55 + 0.45 * mist) * dt;
+        float mist = texture(uNoiseTex, p.xz * 0.011 + vec2(time * 0.016, -time * 0.010)).r;
+        float hDens = exp(-max(p.y - g.uCarPosWaterY.w, 0.0) * 0.028);
+        accum += mix(g.uFogColorDens.rgb, g.uSunColorExp.rgb, 0.72) * lit * hDens * (0.45 + 0.55 * mist) * dt;
     }
 
-    float str = g.uCloudLitVol.w * 0.008;
-    vec3 res = accum * phase * str + g.uFogColorDens.rgb * smoothstep(32.0, 115.0, maxDist) * 0.012;
-    fragColor = vec4(clamp(res, 0.0, 0.85), 1.0);
+    float str = g.uCloudLitVol.w * 0.011;
+    vec3 shafts = accum * (0.30 + phase * 0.78) * forwardBoost * str;
+    vec3 valleyMist = g.uFogColorDens.rgb * smoothstep(30.0, 180.0, maxDist) * 0.028 * g.uCloudLitVol.w;
+    fragColor = vec4(clamp(shafts + valleyMist, 0.0, 0.52), 1.0);
 }

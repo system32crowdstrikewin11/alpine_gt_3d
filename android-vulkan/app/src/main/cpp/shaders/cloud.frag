@@ -96,7 +96,7 @@ void main() {
     vec3 lightAccum = vec3(0.0);
     float avgDist = 0.0, wDist = 0.0;
 
-    for (int i = 0; i < 32; ++i) {
+    for (int i = 0; i < 40; ++i) {
         if (i >= steps || trans < 0.02) break;
         float t = tMin + (float(i) + jitter) * dt;
         vec3 p = ro + rd * t;

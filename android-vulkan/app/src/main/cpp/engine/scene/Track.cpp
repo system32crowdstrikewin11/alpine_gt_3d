@@ -265,23 +265,38 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
             if (side > 0) concG.addQuad(bi, bi+1, bi+2, bi+3);
             else concG.addQuad(bi, bi+3, bi+2, bi+1);
 
-            // Galvanized steel W-beam guardrail strictly outside curb (at ROAD_HALF_W + 0.36)
-            float ro = side * (kRoadHalfW + 0.36f);
-            Vec3 ga0 = a.pos + a.right * ro + Vec3{0, 0.56f, 0};
-            Vec3 ga1 = a.pos + a.right * ro + Vec3{0, 0.92f, 0};
-            Vec3 gb0 = b.pos + b.right * ro + Vec3{0, 0.56f, 0};
-            Vec3 gb1 = b.pos + b.right * ro + Vec3{0, 0.92f, 0};
+            // Galvanized steel 3D W-beam guardrail strictly outside curb (front + top + back faces!)
+            float roIn = side * (kRoadHalfW + 0.34f);
+            float roOut = side * (kRoadHalfW + 0.44f);
+            Vec3 ga0 = a.pos + a.right * roIn + Vec3{0, 0.56f, 0};
+            Vec3 ga1 = a.pos + a.right * roIn + Vec3{0, 0.90f, 0};
+            Vec3 gb0 = b.pos + b.right * roIn + Vec3{0, 0.56f, 0};
+            Vec3 gb1 = b.pos + b.right * roIn + Vec3{0, 0.90f, 0};
+            Vec3 go0 = a.pos + a.right * roOut + Vec3{0, 0.56f, 0};
+            Vec3 go1 = a.pos + a.right * roOut + Vec3{0, 0.90f, 0};
+            Vec3 ho0 = b.pos + b.right * roOut + Vec3{0, 0.56f, 0};
+            Vec3 ho1 = b.pos + b.right * roOut + Vec3{0, 0.90f, 0};
             Vec3 rn = a.right * -side;
             uint32_t ri = (uint32_t)railG.data.verts.size();
-            railG.addVert(ga0, rn, {v0,0}, {1,1,1});
-            railG.addVert(ga1, rn, {v0,1}, {1,1,1});
-            railG.addVert(gb1, rn, {v1,1}, {1,1,1});
-            railG.addVert(gb0, rn, {v1,0}, {1,1,1});
-            if (side > 0) railG.addQuad(ri, ri+3, ri+2, ri+1);
-            else railG.addQuad(ri, ri+1, ri+2, ri+3);
+            railG.addVert(ga0, rn, {v0,0}, {1,1,1}); railG.addVert(ga1, rn, {v0,1}, {1,1,1});
+            railG.addVert(gb1, rn, {v1,1}, {1,1,1}); railG.addVert(gb0, rn, {v1,0}, {1,1,1});
+            if (side > 0) railG.addQuad(ri, ri+3, ri+2, ri+1); else railG.addQuad(ri, ri+1, ri+2, ri+3);
+            uint32_t rTop = (uint32_t)railG.data.verts.size();
+            railG.addVert(ga1, {0,1,0}, {v0,0}, {1,1,1}); railG.addVert(go1, {0,1,0}, {v0,0.3f}, {1,1,1});
+            railG.addVert(ho1, {0,1,0}, {v1,0.3f}, {1,1,1}); railG.addVert(gb1, {0,1,0}, {v1,0}, {1,1,1});
+            if (side > 0) railG.addQuad(rTop, rTop+3, rTop+2, rTop+1); else railG.addQuad(rTop, rTop+1, rTop+2, rTop+3);
+            uint32_t rBack = (uint32_t)railG.data.verts.size();
+            railG.addVert(go0, a.right*side, {v0,0}, {0.82f,0.84f,0.86f}); railG.addVert(go1, a.right*side, {v0,1}, {0.82f,0.84f,0.86f});
+            railG.addVert(ho1, b.right*side, {v1,1}, {0.82f,0.84f,0.86f}); railG.addVert(ho0, b.right*side, {v1,0}, {0.82f,0.84f,0.86f});
+            if (side > 0) railG.addQuad(rBack, rBack+1, rBack+2, rBack+3); else railG.addQuad(rBack, rBack+3, rBack+2, rBack+1);
             if (i % 2 == 0) {
-                Vec3 pBase = a.pos + a.right * ro;
-                railG.addBox(pBase.x, pBase.y + 0.45f, pBase.z, 0.14f, 0.92f, 0.14f, {0.72f,0.74f,0.77f});
+                Vec3 pBase = a.pos + a.right * (side * (kRoadHalfW + 0.46f));
+                railG.addBox(pBase.x, pBase.y + 0.44f, pBase.z, 0.13f, 0.90f, 0.13f, {0.42f,0.44f,0.47f});
+            }
+            if (i % 8 == 0 && !a.isTunnel) {
+                // Subtle warm amber/white roadside reflector tab mounted on guardrail post
+                Vec3 refP = a.pos + a.right * (side * (kRoadHalfW + 0.30f)) + Vec3{0, 0.88f, 0};
+                bulbG.addBox(refP.x, refP.y, refP.z, 0.08f, 0.09f, 0.08f, side > 0 ? Vec3{1.0f,0.62f,0.16f} : Vec3{0.92f,0.95f,1.0f});
             }
         }
 
@@ -293,8 +308,7 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
             Vec3 bL = b.pos + b.right * -bw - Vec3{0, 0.22f, 0};
             Vec3 bR = b.pos + b.right *  bw - Vec3{0, 0.22f, 0};
             Vec3 dOff{0, -1.65f, 0};
-            Vec3 cG{0.76f, 0.75f, 0.73f};
-            // Left skirt, right skirt, underside soffit
+            Vec3 cG{0.74f, 0.73f, 0.71f};
             uint32_t sL = (uint32_t)concG.data.verts.size();
             concG.addVert(aL, a.right * -1.0f, {0, v0}, cG); concG.addVert(bL, b.right * -1.0f, {0, v1}, cG);
             concG.addVert(bL + dOff, b.right * -1.0f, {1, v1}, cG*0.7f); concG.addVert(aL + dOff, a.right * -1.0f, {1, v0}, cG*0.7f);
@@ -315,32 +329,53 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
             }
         }
 
-        // Pine Gorge Rock Gallery roof & outer pillars
+        // Helper for track-oriented rectangular prisms (streetlamp arms, gallery slabs, fixture hoods)
+        auto addOBB = [](GeomBuilder& g, const Vec3& center, const Vec3& ax, const Vec3& ay, const Vec3& az,
+                         float hx, float hy, float hz, const Vec3& c) {
+            auto emitFace = [&](const Vec3& n, const Vec3& p0, const Vec3& p1, const Vec3& p2, const Vec3& p3) {
+                uint32_t q = (uint32_t)g.data.verts.size();
+                g.addVert(p0, n, {0,0}, c); g.addVert(p1, n, {1,0}, c);
+                g.addVert(p2, n, {1,1}, c); g.addVert(p3, n, {0,1}, c);
+                g.addQuad(q, q+1, q+2, q+3);
+            };
+            Vec3 X = ax * hx, Y = ay * hy, Z = az * hz;
+            emitFace(ax,         center+X-Y+Z, center+X-Y-Z, center+X+Y-Z, center+X+Y+Z);
+            emitFace(ax * -1.0f, center-X-Y-Z, center-X-Y+Z, center-X+Y+Z, center-X+Y-Z);
+            emitFace(ay,         center-X+Y+Z, center+X+Y+Z, center+X+Y-Z, center-X+Y-Z);
+            emitFace(ay * -1.0f, center-X-Y-Z, center+X-Y-Z, center+X-Y+Z, center-X-Y+Z);
+            emitFace(az,         center-X-Y+Z, center+X-Y+Z, center+X+Y+Z, center-X+Y+Z);
+            emitFace(az * -1.0f, center+X-Y-Z, center-X-Y-Z, center-X+Y-Z, center+X+Y-Z);
+        };
+
+        // Pine Gorge Rock Gallery roof & outer pillars (properly oriented along track!)
         if (a.isTunnel && i % 2 == 0) {
             Vec3 roofC = a.pos + Vec3{0, 6.8f, 0};
-            concG.addBox(roofC.x, roofC.y, roofC.z, kRoadHalfW * 2.25f, 1.1f, (b.pos - a.pos).len() * 2.15f, {0.75f,0.74f,0.72f});
+            float segL = (b.pos - a.pos).len() * 1.12f;
+            addOBB(concG, roofC, a.right, {0,1,0}, a.tan, kRoadHalfW + 1.4f, 0.55f, segL, {0.72f,0.71f,0.69f});
             Vec3 pilL = a.pos + a.right * -(kRoadHalfW + 0.85f) + Vec3{0, 3.4f, 0};
             Vec3 pilR = a.pos + a.right *  (kRoadHalfW + 0.85f) + Vec3{0, 3.4f, 0};
-            concG.addBox(pilL.x, pilL.y, pilL.z, 1.0f, 6.9f, 1.2f, {0.68f,0.67f,0.65f});
-            concG.addBox(pilR.x, pilR.y, pilR.z, 1.0f, 6.9f, 1.2f, {0.68f,0.67f,0.65f});
-            bulbG.addBox(roofC.x, roofC.y - 0.65f, roofC.z, 2.4f, 0.16f, 1.8f, {1.0f,0.92f,0.70f});
+            addOBB(concG, pilL, a.right, {0,1,0}, a.tan, 0.52f, 3.45f, 0.65f, {0.66f,0.65f,0.63f});
+            addOBB(concG, pilR, a.right, {0,1,0}, a.tan, 0.52f, 3.45f, 0.65f, {0.66f,0.65f,0.63f});
+            addOBB(bulbG, roofC - Vec3{0, 0.60f, 0}, a.right, {0,1,0}, a.tan, 1.10f, 0.05f, 0.55f, {1.0f,0.92f,0.72f});
         }
 
-        // Highway streetlamps
+        // Slim track-oriented highway streetlamps with dark hood & sleek warm LED bar
         if (i % 14 == 0 && !a.isTunnel) {
             for (float side : {-1.0f, 1.0f}) {
-                Vec3 bp = a.pos + a.right * (side * (kRoadHalfW + 0.95f));
-                postG.addBox(bp.x, bp.y + 4.1f, bp.z, 0.18f, 8.2f, 0.18f, {0.82f,0.84f,0.88f});
-                Vec3 arm = bp + a.right * (-side * 1.4f) + Vec3{0, 8.1f, 0};
-                postG.addBox(arm.x, arm.y, arm.z, 2.6f, 0.14f, 0.22f, {0.82f,0.84f,0.88f});
-                Vec3 bpBulb = bp + a.right * (-side * 2.5f) + Vec3{0, 7.98f, 0};
-                bulbG.addBox(bpBulb.x, bpBulb.y, bpBulb.z, 0.95f, 0.14f, 0.42f, {1.0f,0.90f,0.65f});
+                Vec3 bp = a.pos + a.right * (side * (kRoadHalfW + 1.00f));
+                postG.addCyl(bp.x, bp.y, bp.z, 0.105f, 0.068f, 8.25f, 7, {0.42f,0.44f,0.48f}, {0.52f,0.55f,0.60f}, false, false);
+                Vec3 armC = bp + a.right * (-side * 1.18f) + Vec3{0, 8.22f, 0};
+                addOBB(postG, armC, a.right, {0,1,0}, a.tan, 1.25f, 0.055f, 0.075f, {0.48f,0.50f,0.55f});
+                Vec3 headC = bp + a.right * (-side * 2.25f) + Vec3{0, 8.15f, 0};
+                addOBB(postG, headC, a.right, {0,1,0}, a.tan, 0.42f, 0.055f, 0.16f, {0.20f,0.22f,0.26f});
+                Vec3 bpBulb = bp + a.right * (-side * 2.25f) + Vec3{0, 8.08f, 0};
+                addOBB(bulbG, bpBulb, a.right, {0,1,0}, a.tan, 0.34f, 0.025f, 0.10f, {1.0f,0.88f,0.58f});
             }
         }
     }
 
-    // 3) High-resolution 192x192 Terrain Mesh (~2400m x 2400m alpine basin)
-    const int TN = 192;
+    // 3) High-resolution 256x256 Terrain Mesh (~2360m x 2360m alpine basin, ~9.2m cell spacing!)
+    const int TN = 256;
     const float TSPAN = 2360.0f;
     GeomBuilder terrG;
     terrG.data.verts.reserve((TN + 1) * (TN + 1));
@@ -350,8 +385,8 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
             float vx = ((float)gx / TN - 0.5f) * TSPAN;
             TrackQuery q = track.queryNearest(vx, vz);
             float h = track.getTerrainHeight(vx, vz, &q);
-            float ao = q.sample.isAnyBridge ? 1.0f : lerpf(0.76f, 1.0f, smoothstep(kRoadHalfW + 1.0f, kRoadHalfW + 9.0f, q.dist));
-            terrG.addVert({vx, h, vz}, {0,1,0}, {(float)gx / 8.0f, (float)gz / 8.0f}, {ao, ao, ao});
+            float ao = q.sample.isAnyBridge ? 1.0f : lerpf(0.74f, 1.0f, smoothstep(kRoadHalfW + 1.0f, kRoadHalfW + 10.0f, q.dist));
+            terrG.addVert({vx, h, vz}, {0,1,0}, {(float)gx / 10.0f, (float)gz / 10.0f}, {ao, ao, ao});
         }
     }
     for (int gz = 0; gz < TN; ++gz) {

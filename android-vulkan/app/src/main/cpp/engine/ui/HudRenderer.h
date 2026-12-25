@@ -83,6 +83,7 @@ public:
     uint32_t activeVerts = 0;
 
 private:
+    float uiScale_ = 1.0f;
     std::vector<UIVertex> verts_;
     std::vector<UIHitRect> hits_;
     std::vector<UIHitRect> touchHits_;

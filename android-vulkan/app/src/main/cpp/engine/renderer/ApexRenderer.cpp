@@ -7,29 +7,30 @@ namespace apex {
 
 const TodPreset kTodPresets[4] = {
     {"GOLDEN",
-     Vec3{0.58f, 0.27f, -0.77f}.normalized(), {1.00f, 0.72f, 0.42f}, 2.8f,
-     {0.10f, 0.26f, 0.60f}, {0.95f, 0.58f, 0.32f}, {0.16f, 0.13f, 0.10f}, {0.28f, 0.38f, 0.58f},
-     {0.72f, 0.54f, 0.42f}, 0.00105f,
-     {1.00f, 0.84f, 0.66f}, {0.30f, 0.26f, 0.32f}, 0.48f, 0.0f, 0.88f, 0.68f, 0.25f, 0.42f},
+     Vec3{0.60f, 0.24f, -0.76f}.normalized(), {1.00f, 0.72f, 0.40f}, 3.1f,
+     {0.08f, 0.24f, 0.58f}, {0.98f, 0.60f, 0.30f}, {0.15f, 0.12f, 0.09f}, {0.30f, 0.40f, 0.58f},
+     {0.78f, 0.56f, 0.40f}, 0.00125f,
+     {1.00f, 0.84f, 0.64f}, {0.30f, 0.25f, 0.32f}, 0.50f, 0.0f, 0.96f, 0.78f, 0.28f, 0.85f},
     {"ALPINE DAY",
-     Vec3{0.42f, 0.72f, -0.55f}.normalized(), {1.00f, 0.96f, 0.88f}, 3.1f,
-     {0.08f, 0.28f, 0.72f}, {0.58f, 0.76f, 0.95f}, {0.16f, 0.20f, 0.14f}, {0.34f, 0.50f, 0.76f},
-     {0.56f, 0.72f, 0.88f}, 0.00085f,
-     {0.98f, 0.99f, 1.00f}, {0.38f, 0.48f, 0.60f}, 0.46f, 0.0f, 0.82f, 0.76f, 0.05f, 0.25f},
+     Vec3{0.42f, 0.68f, -0.60f}.normalized(), {1.00f, 0.96f, 0.88f}, 3.3f,
+     {0.07f, 0.28f, 0.76f}, {0.58f, 0.77f, 0.96f}, {0.15f, 0.19f, 0.13f}, {0.34f, 0.52f, 0.78f},
+     {0.58f, 0.74f, 0.90f}, 0.00090f,
+     {0.99f, 0.99f, 1.00f}, {0.38f, 0.48f, 0.62f}, 0.48f, 0.0f, 0.92f, 0.80f, 0.05f, 0.42f},
     {"SUNSET",
-     Vec3{0.76f, 0.14f, -0.63f}.normalized(), {1.00f, 0.42f, 0.20f}, 2.6f,
-     {0.10f, 0.12f, 0.34f}, {0.98f, 0.34f, 0.20f}, {0.10f, 0.06f, 0.07f}, {0.22f, 0.20f, 0.38f},
-     {0.50f, 0.26f, 0.26f}, 0.00125f,
-     {1.00f, 0.56f, 0.34f}, {0.18f, 0.13f, 0.22f}, 0.52f, 0.22f, 1.00f, 0.58f, 0.85f, 0.58f},
+     Vec3{0.74f, 0.17f, -0.65f}.normalized(), {1.00f, 0.48f, 0.22f}, 3.0f,
+     {0.10f, 0.16f, 0.42f}, {1.00f, 0.44f, 0.24f}, {0.11f, 0.08f, 0.07f}, {0.26f, 0.26f, 0.44f},
+     {0.66f, 0.38f, 0.28f}, 0.00148f,
+     {1.00f, 0.64f, 0.38f}, {0.22f, 0.16f, 0.26f}, 0.54f, 0.10f, 1.06f, 0.72f, 0.92f, 1.00f},
     {"BLUE HOUR",
-     Vec3{0.55f, 0.08f, -0.83f}.normalized(), {0.48f, 0.62f, 0.95f}, 1.25f,
-     {0.02f, 0.05f, 0.16f}, {0.10f, 0.18f, 0.36f}, {0.03f, 0.05f, 0.08f}, {0.09f, 0.14f, 0.28f},
-     {0.06f, 0.11f, 0.22f}, 0.00120f,
-     {0.20f, 0.28f, 0.46f}, {0.05f, 0.08f, 0.14f}, 0.38f, 0.92f, 1.32f, 0.62f, 1.25f, 0.36f},
+     Vec3{0.55f, 0.08f, -0.83f}.normalized(), {0.50f, 0.66f, 1.00f}, 1.35f,
+     {0.02f, 0.05f, 0.18f}, {0.11f, 0.20f, 0.42f}, {0.03f, 0.05f, 0.09f}, {0.10f, 0.16f, 0.32f},
+     {0.07f, 0.12f, 0.25f}, 0.00125f,
+     {0.22f, 0.32f, 0.52f}, {0.05f, 0.08f, 0.16f}, 0.40f, 0.95f, 1.38f, 0.70f, 1.35f, 0.55f},
 };
 
 bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& /*track*/) {
     hdrFmt_ = vk.hdrSupported ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+    cubeMips_ = vk.hdrMipSupported ? 6u : 1u;
 
     // Seed 24 dual-radius SSAO hemisphere kernel samples
     uint32_t rng = 987654u;
@@ -52,8 +53,9 @@ bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& /*
     dummyRefl_ = vk.uploadTextureRGBA8(skyPx, 1, 1, false, false);
     dummyCube_ = vk.createImage(1, 1, VK_FORMAT_R8G8B8A8_UNORM,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, 6, true);
-    envCube_ = vk.createImage(kCubeSz, kCubeSz, hdrFmt_,
-        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, 6, true);
+    VkImageUsageFlags cubeUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (cubeMips_ > 1) cubeUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    envCube_ = vk.createImage(kCubeSz, kCubeSz, hdrFmt_, cubeUsage, VK_IMAGE_ASPECT_COLOR_BIT, cubeMips_, 6, true);
     cubeDepth_ = vk.createImage(kCubeSz, kCubeSz, vk.depthFormat,
         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
 
@@ -66,7 +68,7 @@ bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& /*
     vk.transitionImage(cmd, dummyCube_.image, VK_IMAGE_ASPECT_COLOR_BIT,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 1, 0, 6);
     vk.transitionImage(cmd, envCube_.image, VK_IMAGE_ASPECT_COLOR_BIT,
-                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 1, 0, 6);
+                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, cubeMips_, 0, 6);
     vk.endOneShot(cmd);
 
     for (int f = 0; f < 6; ++f) {
@@ -240,10 +242,10 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t w, uint32_t h, int qual
     W_ = std::max(w, 64u); H_ = std::max(h, 64u);
     aoW_ = std::max(W_ / 2, 32u); aoH_ = std::max(H_ / 2, 32u);
     reflW_ = std::max(W_ / 2, 32u); reflH_ = std::max(H_ / 2, 32u);
-    cloudW_ = std::max(W_ / (quality == 2 ? 2u : 4u), 32u);
-    cloudH_ = std::max(H_ / (quality == 2 ? 2u : 4u), 32u);
+    cloudW_ = std::max(W_ / (quality >= 1 ? 2u : 3u), 32u);
+    cloudH_ = std::max(H_ / (quality >= 1 ? 2u : 3u), 32u);
     bW_ = std::max(W_ / 4, 32u); bH_ = std::max(H_ / 4, 32u);
-    smapSz_ = quality == 2 ? 2048u : (quality == 1 ? 1536u : 1024u);
+    smapSz_ = quality >= 1 ? 2048u : 1536u;
 
     shadowImg_ = vk.createImage(smapSz_, smapSz_, vk.depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     gbufNorm_  = vk.createImage(W_, H_, gbufNormFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -403,8 +405,8 @@ void ApexRenderer::fillGlobalUBO(GlobalUBO& u, const RenderState& rs, const Mat4
     u.uInvScreenFlags = {1.0f / W_, 1.0f / H_, 1.0f / smapSz_, (rs.aoOn && !isCube && !clipEnabled) ? 1.0f : 0.0f};
     float smallTaps = rs.quality == 2 ? 12.0f : (rs.quality == 1 ? 10.0f : 8.0f);
     float bigTaps   = rs.quality == 2 ? 12.0f : (rs.quality == 1 ? 8.0f  : 6.0f);
-    float cSteps    = rs.quality == 2 ? 32.0f : (rs.quality == 1 ? 22.0f : 14.0f);
-    float vSteps    = rs.quality == 2 ? 24.0f : (rs.quality == 1 ? 16.0f : 10.0f);
+    float cSteps    = rs.quality == 2 ? 40.0f : (rs.quality == 1 ? 30.0f : 20.0f);
+    float vSteps    = rs.quality == 2 ? 32.0f : (rs.quality == 1 ? 24.0f : 16.0f);
     u.uRenderFlags = {isCube ? 1.0f : 0.0f, usePlanar ? 1.0f : 0.0f, clipEnabled ? 1.0f : 0.0f, smallTaps};
     u.uQualityParams = {bigTaps, cSteps, vSteps, rs.quality == 2 ? 4.0f : 3.0f};
     u.uScreenBlur = {(float)aoW_, (float)aoH_, 0.0f, 0.0f};
@@ -442,8 +444,8 @@ void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, const CarMeshes& cm, const
     VkPipelineLayout pl = gbufOrShadow ? plGbuf_ : plPbr_;
     const auto& paint = kCarPaints[std::clamp(paintIdx, 0, 5)];
     const auto& tod = kTodPresets[std::clamp(rs.todIdx, 0, 3)];
-    float hlBoost = 1.4f + tod.lampPower * 1.4f;
-    float tlBoost = car.braking ? 3.8f : (0.9f + tod.lampPower * 0.9f);
+    float hlBoost = 2.1f + tod.lampPower * 1.9f;
+    float tlBoost = car.braking ? 5.2f : (1.65f + tod.lampPower * 1.35f);
 
     auto push = [&](const Mat4& m, int mode, Vec3 base, float metal, Vec3 flake, float rough, Vec3 em, float cc) {
         DrawPush pc{m, {base, metal}, {flake, rough}, {em, cc}, {mode, 0, 0, 0}};
@@ -616,7 +618,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     float snapZ = std::round(car.z / 0.25f) * 0.25f;
     Vec3 lEye = Vec3{snapX, snapY, snapZ} + tod.sunDir * 72.0f;
     Mat4 lView = Mat4::lookAt(lEye, {snapX, snapY, snapZ}, {0,1,0});
-    Mat4 lProj = Mat4::orthoVK(-58, 58, -58, 58, 4.0f, 165.0f);
+    Mat4 lProj = Mat4::orthoVK(-48, 48, -48, 48, 4.0f, 165.0f);
     Mat4 lightVP = Mat4::mul(lProj, lView);
 
     Vec3 reflEye{rs.camPos.x, 2.0f*kLakeY - rs.camPos.y, rs.camPos.z};
@@ -640,7 +642,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         fillGlobalUBO(*static_cast<GlobalUBO*>(uboReflBuf_.mapped), rs, reflVP, rView, proj, lightVP, reflVP, reflEye, car, fit, customCar, false, false, true);
     }
 
-    // ---- PASS 1: LIVE ENVIRONMENT CUBEMAP ----
+    // ---- PASS 1: LIVE ENVIRONMENT CUBEMAP (256x256 HDR, mipmapped!) ----
     static const struct { Vec3 d, u; } kCubeDirs[6] = {
         {{1,0,0},{0,-1,0}}, {{-1,0,0},{0,-1,0}}, {{0,1,0},{0,0,1}},
         {{0,-1,0},{0,0,-1}}, {{0,0,1},{0,-1,0}}, {{0,0,-1},{0,-1,0}}
@@ -657,6 +659,13 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
             beginRp(rpCube_, cubeFbs_[f], kCubeSz, kCubeSz, {tod.fogColor, 1.0f}, true, true);
             recordDrawWorld(cmd, dsUboCube_[f], world, forest, cm, customCar, fit, car, rs, traffic, matCar, true, false);
             vkCmdEndRenderPass(cmd);
+        }
+        if (cubeMips_ > 1 && (cubeDirty_ || endF == 6)) {
+            // Transition entire cubemap (all 6 faces & mips) into TRANSFER_DST_OPTIMAL, then blit mip chain
+            vk.transitionImage(cmd, envCube_.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               0, cubeMips_, 0, 6);
+            vk.generateMipmaps(cmd, envCube_);
         }
         cubeDirty_ = false;
         cubeCursor_ = (endF) % 6;

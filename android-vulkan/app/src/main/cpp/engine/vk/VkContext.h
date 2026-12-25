@@ -138,6 +138,8 @@ public:
     VkSampler sampNearestClamp = VK_NULL_HANDLE;
     VkFormat depthFormat = VK_FORMAT_D24_UNORM_S8_UINT;
     bool hdrSupported = false;
+    bool hdrMipSupported = false;
+    float maxAnisotropy = 1.0f;
     bool hasValidation = false;
     uint32_t validationErrors = 0;
     std::string gpuName;

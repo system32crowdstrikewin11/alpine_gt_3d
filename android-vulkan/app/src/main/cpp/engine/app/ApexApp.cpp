@@ -386,7 +386,7 @@ void ApexApp::setStateForCapture(int gameState, int todIdx, bool corrMode, bool 
 void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
     float dt = clampf(rawDt, 0.001f, 0.05f);
     if (resizeDirty_ || qualityDirty_) {
-        float scale = hudSnap_.quality == 2 ? 1.0f : (hudSnap_.quality == 1 ? 0.85f : 0.72f);
+        float scale = hudSnap_.quality == 2 ? 1.0f : (hudSnap_.quality == 1 ? 0.95f : 0.80f);
         uint32_t rw = (uint32_t)(vk.swapExtent.width * scale);
         uint32_t rh = (uint32_t)(vk.swapExtent.height * scale);
         renderer_.resizeTargets(vk, rw, rh, hudSnap_.quality);

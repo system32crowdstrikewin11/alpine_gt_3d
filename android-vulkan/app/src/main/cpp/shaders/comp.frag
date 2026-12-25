@@ -43,11 +43,15 @@ void main() {
         scene = texture(uScene, vUv).rgb;
     }
     vec3 bloom = texture(uBloom, vUv).rgb;
-    vec3 hdr = (clamp(scene, 0.0, 32.0) + clamp(bloom, 0.0, 32.0) * 0.52) * g.uSunColorExp.w;
+    vec3 hdr = (clamp(scene, 0.0, 32.0) + clamp(bloom, 0.0, 32.0) * 0.68) * g.uSunColorExp.w;
     vec3 col = acesToneMap(hdr);
+    // Subtle cinematic vibrance + micro-contrast curve
+    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = clamp(mix(vec3(lum), col, 1.12), 0.0, 1.0);
+    col = col * col * (3.0 - 2.0 * col) * 0.22 + col * 0.78;
     // Subtle vignette + speed focus darkening
-    float vig = smoothstep(0.95, 0.36, d * (0.95 + sfx * 0.35));
-    col *= mix(0.84, 1.0, vig);
+    float vig = smoothstep(0.98, 0.34, d * (0.94 + sfx * 0.35));
+    col *= mix(0.82, 1.0, vig);
     // Encode sRGB manually for UNORM swapchain / PNG dump consistency
     col = pow(max(col, vec3(1e-6)), vec3(1.0 / 2.2));
     fragColor = vec4(col, 1.0);
