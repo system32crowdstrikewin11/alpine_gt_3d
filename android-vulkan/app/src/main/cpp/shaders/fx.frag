@@ -16,7 +16,7 @@ layout(push_constant) uniform DrawPush {
     vec4 uBaseMetal; // rgba color
     vec4 uFlakeRough;
     vec4 uEmissiveCC;
-    ivec4 uFlags; // z = fxMode (0 flat, 1 smoke, 2 chevron scan, 3 headlight cone, 4 HDR nitro flame)
+    ivec4 uFlags; // z = fxMode (0 flat, 1 smoke, 2 chevron scan, 3 headlight cone, 4 HDR nitro flame, 5 water spray/bow splash)
 } pc;
 
 layout(location = 0) in vec2 vUv;
@@ -46,6 +46,14 @@ void main() {
         float fade = (1.0 - smoothstep(0.28, 1.0, along)) * smoothstep(0.0, 0.08, along + 0.04);
         float hdrPower = mix(2.5, 5.5, mach * 0.45 + (1.0 - along) * 0.55) * col.a * flicker;
         fragColor = vec4(flameCol * col.rgb * hdrPower * fade, fade * col.a);
+        return;
+    } else if (fxMode == 5) {
+        // Crisp splashing water droplet / rooster-tail spray puff
+        vec2 c = vUv - 0.5;
+        float d = length(c) * 2.0;
+        float spark = 0.78 + 0.22 * sin((vUv.x * 18.0 + vUv.y * 14.0) + time * 11.0);
+        a *= smoothstep(1.0, 0.05, d) * spark;
+        fragColor = vec4(col.rgb * (0.95 + 0.25 * (1.0 - d)), a);
         return;
     }
     fragColor = vec4(col.rgb * a, a);

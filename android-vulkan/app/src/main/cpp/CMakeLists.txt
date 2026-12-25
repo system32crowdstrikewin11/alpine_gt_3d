@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(ENGINE_SOURCES
     engine/platform/Platform.cpp
     engine/vk/VkContext.cpp
+    engine/vk/RtContext.cpp
     engine/assets/ProceduralTextures.cpp
     engine/assets/ModelImporter.cpp
     engine/scene/Track.cpp

@@ -1,4 +1,7 @@
-#version 450
+#version 460
+#ifdef USE_RAY_QUERY
+#extension GL_EXT_ray_query : require
+#endif
 
 layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     mat4 uViewProj;
@@ -29,6 +32,8 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uQualityParams;
     vec4 uScreenBlur;
     vec4 uSsaoSamples[24];
+    vec4 uWaterWakePosStr;
+    vec4 uRtParams;
 } g;
 
 layout(push_constant) uniform DrawPush {
@@ -46,113 +51,183 @@ layout(set = 1, binding = 3) uniform sampler2D uShadowMap;
 layout(set = 1, binding = 4) uniform sampler2D uSSAOMap;
 layout(set = 1, binding = 5) uniform sampler2D uNoiseTex;
 
+#ifdef USE_RAY_QUERY
+layout(set = 2, binding = 0) uniform accelerationStructureEXT uTLAS;
+#endif
+
 layout(location = 0) in vec3 vWPos;
 layout(location = 1) in vec3 vWNorm;
 layout(location = 2) in vec2 vUv;
 layout(location = 3) in vec3 vCol;
-layout(location = 4) in float vHue;
+layout(location = 4) in float vTint;
 layout(location = 5) in float vGrassH;
 
 layout(location = 0) out vec4 fragColor;
 
-float ignHash(vec2 p) {
-    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+float ignHash(vec2 fc) {
+    return fract(52.9829189 * fract(dot(fc, vec2(0.06711056, 0.00583715))));
+}
+float worleyCell(vec2 p) {
+    vec2 n = floor(p), f = fract(p);
+    float md = 1.0;
+    for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) {
+        vec2 gOff = vec2(float(i), float(j));
+        float h = hash21(n + gOff);
+        vec2 r = gOff + (0.5 + 0.42 * sin(vec2(h * 6.2831, h * 17.31))) - f;
+        md = min(md, dot(r, r));
+    }
+    return sqrt(md);
+}
+float evalCaustics(vec2 pos, float t) {
+    mat2 rot = mat2(0.82, -0.57, 0.57, 0.82);
+    float c1 = worleyCell(pos * 0.24 + vec2(t * 0.34, -t * 0.22));
+    float c2 = worleyCell((rot * pos) * 0.31 + vec2(-t * 0.27, t * 0.31));
+    return clamp(pow(clamp(c1 * 0.55 + c2 * 0.55, 0.0, 1.0), 3.4) * 2.8, 0.0, 1.8);
 }
 
-float computeShadow(vec3 wpos, vec3 N, vec3 sunDir) {
-    float rawNdotL = dot(N, sunDir);
-    if (rawNdotL <= 0.0) return 0.0;
-    float slopeBias = mix(0.08, 0.34, 1.0 - clamp(rawNdotL, 0.0, 1.0));
-    vec3 biasedPos = wpos + N * slopeBias;
-    vec4 ls = g.uLightVP * vec4(biasedPos, 1.0);
-    vec3 proj = ls.xyz / max(ls.w, 1e-5);
-    vec2 uv = proj.xy * 0.5 + 0.5;
-    float z = proj.z;
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || z < 0.0 || z > 1.0) return 1.0;
-    float texel = g.uInvScreenFlags.z;
-    float bias = 0.001 + 0.0012 * (1.0 - clamp(rawNdotL, 0.0, 1.0));
+vec3 applyAerialFog(vec3 col, vec3 wPos, vec3 camPos, vec3 sunDir, vec3 sunCol, vec3 fogCol, float fogDens) {
+    vec3 toV = wPos - camPos;
+    float d = length(toV);
+    vec3 rd = toV / max(d, 1e-4);
+    float hFactor = exp(-max(wPos.y + 8.0, 0.0) * 0.0085);
+    float f = clamp(1.0 - exp(-pow(max(d * fogDens * (0.68 + 0.55 * hFactor), 1e-6), 1.32)), 0.0, 0.94);
+    float sunScatter = pow(max(dot(rd, sunDir), 1e-6), 6.0) * 0.42;
+    return mix(col, fogCol + sunCol * sunScatter, f);
+}
+
+float computeShadowPCF(vec3 wPos, vec3 N, vec3 sunDir, float NdotL, float distCam, float isCubePass, float shadowTexel) {
+    if (isCubePass > 0.5 || distCam > 72.0) return 1.0;
+    float clampedNdotL = clamp(NdotL, (sunDir.y < 0.25) ? 0.35 : 0.0, 1.0);
+    vec3 biasedPos = wPos + N * mix(0.08, 0.35, 1.0 - clampedNdotL);
+    vec4 lp = g.uLightVP * vec4(biasedPos, 1.0);
+    vec3 p = lp.xyz / max(lp.w, 1e-4);
+    p.xy = p.xy * 0.5 + 0.5;
+    if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z < 0.0 || p.z > 1.0) return 1.0;
+    float bias = (sunDir.y < 0.25) ? 0.00055 : 0.00030;
     float ang = ignHash(gl_FragCoord.xy) * 6.2831853;
     mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
-    float sum = 0.0;
-    for (int i = 0; i < 12; ++i) {
-        float r = sqrt((float(i) + 0.5) / 12.0) * texel * 2.5;
-        float th = float(i) * 2.3999632;
-        vec2 off = rot * (vec2(cos(th), sin(th)) * r);
-        sum += (z - bias <= texture(uShadowMap, uv + off).r) ? 1.0 : 0.0;
+    vec2 ts = vec2(2.3 * shadowTexel);
+    const vec2 taps[9] = vec2[9](
+        vec2(0.0, 0.0), vec2(0.95, 0.31), vec2(-0.81, 0.58),
+        vec2(-0.31, -0.95), vec2(0.59, -0.81), vec2(1.75, -0.45),
+        vec2(-1.62, -0.78), vec2(0.45, 1.75), vec2(-0.92, 1.54)
+    );
+    float sh = 0.0;
+    for (int i = 0; i < 9; ++i) {
+        sh += (p.z - bias > texture(uShadowMap, p.xy + (rot * taps[i]) * ts).r) ? 0.0 : 1.0;
     }
-    return sum / 12.0;
+    return mix(sh / 9.0, 1.0, smoothstep(38.0, 64.0, distCam));
 }
 
-vec3 perturbNormal(vec3 N, vec3 p, vec2 uv, vec3 mapN, float strength) {
-    vec3 dp1 = dFdx(p);
-    vec3 dp2 = dFdy(p);
-    vec2 duv1 = dFdx(uv);
-    vec2 duv2 = dFdy(uv);
-    vec3 T = cross(dp2, N) * duv1.x + cross(N, dp1) * duv2.x;
-    vec3 B = cross(dp2, N) * duv1.y + cross(N, dp1) * duv2.y;
-    float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
-    mat3 TBN = mat3(T * invmax, B * invmax, N);
-    return normalize(TBN * vec3((mapN.xy * 2.0 - 1.0) * strength, mapN.z * 2.0 - 1.0));
-}
-
+// Exact port of WebGL2 INST_FS (alpine_gt_3d_v2.html:2017-2154)
 void main() {
     if (g.uRenderFlags.z > 0.5 && vWPos.y < g.uCarFwdClipY.w) discard;
 
-    vec3 N = normalize(vWNorm);
-    vec3 V = normalize(g.uCamPosTime.xyz - vWPos);
+    int isGrass = pc.uFlags.z;
+    int useAlphaTex = pc.uFlags.w;
+    vec3 camPos = g.uCamPosTime.xyz;
+    vec3 V = normalize(camPos - vWPos);
+    vec3 N = normalize(gl_FrontFacing ? vWNorm : -vWNorm);
+    float distCam = length(camPos - vWPos);
     vec3 sunDir = normalize(g.uSunDirInt.xyz);
     vec3 sunColor = g.uSunColorExp.rgb;
     float sunInt = g.uSunDirInt.w;
     vec3 horizon = g.uHorizonStar.rgb;
-    vec3 skyAmb = g.uSkyAmbBoost.rgb;
     vec3 ground = g.uGroundLamp.rgb;
+    vec3 skyAmb = g.uSkyAmbBoost.rgb;
     float ambBoost = g.uSkyAmbBoost.w;
     vec3 fogColor = g.uFogColorDens.rgb;
     float fogDens = g.uFogColorDens.w;
-    float dist = length(g.uCamPosTime.xyz - vWPos);
+    float waterY = g.uCarPosWaterY.w;
+    float time = g.uCamPosTime.w;
+    float isCubePass = g.uRenderFlags.x;
 
-    int matKind = pc.uFlags.w; // 0 foliage/grass, 1 bark, 2 boulder
-    vec3 albedo = vCol;
-    if (matKind == 1) {
-        albedo = texture(uBarkTex, vUv).rgb * vCol;
-        N = perturbNormal(N, vWPos, vUv, texture(uBarkNrmTex, vUv).rgb, 1.05);
-    } else if (matKind == 2) {
-        N = perturbNormal(N, vWPos, vWPos.xz * 0.25, texture(uRockNrmTex, vWPos.xz * 0.25).rgb, 0.82);
-        albedo *= 0.82 + 0.34 * texture(uNoiseTex, vWPos.xz * 0.14).r;
+    vec3 baseCol = vCol;
+    float ao = 1.0;
+
+    if (isGrass == 1) {
+        vec3 rootCol = vec3(0.08, 0.14, 0.05);
+        vec3 tipCol  = mix(vec3(0.24, 0.44, 0.11), vec3(0.42, 0.50, 0.15), vTint);
+        baseCol = mix(rootCol, tipCol, vGrassH) * (0.85 + 0.30 * vTint);
+        if (vTint > 0.94 && vGrassH > 0.72) {
+            baseCol = mix(baseCol, vec3(0.95, 0.88, 0.42), 0.75);
+        }
+        ao = mix(0.28, 1.0, vGrassH);
+        N = normalize(mix(vec3(0.0, 1.0, 0.0), N, 0.45));
     } else {
-        vec3 warm = vec3(1.0 + (vHue - 0.5) * 0.24, 1.0 + (vHue - 0.5) * 0.12, 1.0 - (vHue - 0.5) * 0.22);
-        albedo *= warm;
+        if (useAlphaTex == 1) {
+            baseCol *= texture(uBarkTex, vUv).rgb * 1.15;
+            vec3 ns = texture(uBarkNrmTex, vUv).xyz * 2.0 - 1.0;
+            vec3 dPdx = dFdx(vWPos), dPdy = dFdy(vWPos);
+            vec2 dUdx = dFdx(vUv), dUdy = dFdy(vUv);
+            vec3 T = normalize(dPdx * dUdy.y - dPdy * dUdx.y + 1e-6);
+            vec3 B = normalize(cross(N, T) + 1e-6);
+            T = normalize(cross(B, N) + 1e-6);
+            float nFade = mix(0.82, 0.15, smoothstep(20.0, 110.0, distCam));
+            N = normalize(N + (T * ns.x + B * ns.y) * nFade);
+        } else if (useAlphaTex == 2) {
+            vec3 blend = pow(abs(N), vec3(4.0));
+            blend /= max(blend.x + blend.y + blend.z, 1e-4);
+            vec3 nrx = texture(uRockNrmTex, vWPos.zy * 0.25).xyz * 2.0 - 1.0;
+            vec3 nry = texture(uRockNrmTex, vWPos.xz * 0.25).xyz * 2.0 - 1.0;
+            vec3 nrz = texture(uRockNrmTex, vWPos.xy * 0.25).xyz * 2.0 - 1.0;
+            vec3 rBump = vec3(0.0, nrx.y, nrx.x) * blend.x + vec3(nry.x, 0.0, nry.y) * blend.y + vec3(nrz.x, nrz.y, 0.0) * blend.z;
+            float rFade = mix(0.9, 0.18, smoothstep(25.0, 140.0, distCam));
+            N = normalize(N + rBump * rFade * 0.72);
+        } else {
+            baseCol *= mix(vec3(0.86, 0.98, 0.88), vec3(1.12, 1.04, 0.78), vTint);
+        }
+        if (g.uInvScreenFlags.w > 0.5 && isCubePass < 0.5) {
+            ao = mix(1.0, texture(uSSAOMap, gl_FragCoord.xy * g.uInvScreenFlags.xy).r, 0.65);
+        }
     }
 
-    float ssao = 1.0;
-    if (g.uInvScreenFlags.w > 0.5 && g.uRenderFlags.x < 0.5) {
-        ssao = texture(uSSAOMap, gl_FragCoord.xy * g.uInvScreenFlags.xy).r;
-    }
-    float totalAO = clamp(ssao * mix(0.58, 1.0, vGrassH), 0.20, 1.0);
-    float shadow = (g.uRenderFlags.x > 0.5 || dist > 105.0) ? 1.0 : computeShadow(vWPos, N, sunDir);
     float NdotL = max(dot(N, sunDir), 0.0);
     float NdotV = max(dot(N, V), 0.001);
+    float shadow = 1.0;
+#ifdef USE_RAY_QUERY
+    if (g.uRtParams.x > 0.5 && isCubePass < 0.5 && distCam < 140.0) {
+        rayQueryEXT rq;
+        rayQueryInitializeEXT(rq, uTLAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFFu, vWPos + N * 0.22, 0.08, sunDir, 220.0);
+        while (rayQueryProceedEXT(rq)) {}
+        shadow = (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) ? 1.0 : 0.0;
+    } else {
+        shadow = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, g.uInvScreenFlags.z);
+    }
+#else
+    shadow = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, g.uInvScreenFlags.z);
+#endif
+    vec3 sunRad = sunColor * sunInt * smoothstep(-0.04, 0.06, sunDir.y);
 
-    vec3 amb = albedo * mix(ground, skyAmb, N.y * 0.5 + 0.5) * ambBoost * totalAO;
-    vec3 diff = albedo * sunColor * sunInt * NdotL * shadow;
+    float wrapNdotL = clamp((dot(N, sunDir) + 0.38) / 1.38, 0.0, 1.0);
+    float crownLum = clamp(dot(vCol, vec3(0.35, 0.55, 0.10)) * 2.2, 0.18, 1.0);
+    float thinness = (isGrass == 1) ? mix(0.18, 1.0, vGrassH * vGrassH) : ((useAlphaTex == 0) ? mix(0.22, 1.0, crownLum) : 0.0);
+    float backGlow = pow(max(dot(V, -sunDir), 1e-6), 3.0);
+    float sssAmt = backGlow * thinness * (isGrass == 1 ? 0.92 : 0.52) * mix(0.35, 1.0, shadow) * ao;
+    vec3 sssTint = vec3(0.55, 0.85, 0.22) * sunColor;
 
-    // Thickness-modulated backlit foliage subsurface scattering
-    vec3 sss = vec3(0.0);
-    if (matKind == 0) {
-        float back = pow(clamp(dot(V, -sunDir), 1e-6, 1.0), 2.5);
-        float thick = mix(0.32, 1.0, vGrassH);
-        sss = vec3(0.55, 0.88, 0.22) * sunColor * back * thick * (0.45 + 0.55 * shadow) * 0.52;
+    vec3 amb = mix(ground, skyAmb, N.y * 0.5 + 0.5) * ambBoost * ao * (isGrass == 0 && useAlphaTex == 0 ? 0.68 : 1.0);
+    vec3 direct = sunRad * (wrapNdotL * 0.85 * mix(0.42, 1.0, shadow));
+    if (useAlphaTex == 2 && vWPos.y < waterY + 0.18) {
+        float depth = clamp(waterY - vWPos.y, 0.0, 8.0);
+        float cMask = smoothstep(-0.18, 0.25, depth) * exp(-depth * 0.16);
+        direct += sunColor * vec3(0.65, 0.95, 0.90) * evalCaustics(vWPos.xz, time) * cMask * max(N.y, 0.25) * 0.65;
+    }
+    vec3 col = baseCol * (direct + amb) + sssTint * sunInt * smoothstep(-0.04, 0.06, sunDir.y) * sssAmt * 0.48;
+
+    if (isGrass == 0 && useAlphaTex != 1) {
+        float fresRim = pow(max(1.0 - NdotV, 1e-6), 3.6);
+        float rimMask = smoothstep(-0.1, 0.58, N.y) * 0.6 + smoothstep(-0.1, 0.72, dot(N, sunDir)) * 0.4;
+        col += mix(horizon, sunColor, 0.55) * fresRim * rimMask * ao * (useAlphaTex == 2 ? 0.28 : 0.22) * (0.4 + 0.6 * sunInt * 0.28);
     }
 
-    // Grazing-angle atmospheric Fresnel rim on canopies & boulders
-    vec3 rim = vec3(0.0);
-    if (matKind == 0 || matKind == 2) {
-        float rAmt = pow(max(1.0 - NdotV, 1e-6), 3.4) * clamp(N.y * 0.5 + 0.5, 0.0, 1.0) * totalAO;
-        rim = mix(horizon, sunColor, 0.58) * rAmt * (matKind == 0 ? 0.28 : 0.18);
+    if (isCubePass < 0.5) {
+        col = applyAerialFog(col, vWPos, camPos, sunDir, sunColor, fogColor, fogDens);
     }
-
-    vec3 col = amb + diff + sss + rim;
-    float fogT = 1.0 - exp(-pow(max(dist * fogDens, 1e-6), 1.32));
-    col = mix(col, fogColor, clamp(fogT, 0.0, 0.96));
     fragColor = vec4(max(col, 0.0), 1.0);
 }

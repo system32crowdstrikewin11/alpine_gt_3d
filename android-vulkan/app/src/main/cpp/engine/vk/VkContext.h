@@ -37,6 +37,8 @@ struct alignas(16) GlobalUBO {
     Vec4 uQualityParams;
     Vec4 uScreenBlur;
     Vec4 uSsaoSamples[24];
+    Vec4 uWaterWakePosStr; // xyz = wake world pos, w = wake intensity 0..1
+    Vec4 uRtParams;        // x = rtActive, y = ssrActive, z = rtQuality, w = carWaterDepth
 };
 
 struct alignas(16) DrawPush {
@@ -52,6 +54,7 @@ struct GpuBuffer {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize size = 0;
+    VkDeviceAddress deviceAddress = 0;
     void* mapped = nullptr;
 };
 
@@ -139,6 +142,10 @@ public:
     VkFormat depthFormat = VK_FORMAT_D24_UNORM_S8_UINT;
     bool hdrSupported = false;
     bool hdrMipSupported = false;
+    bool rtSupported = false;
+    uint32_t asScratchAlign = 64;
+    uint32_t apiVersionUsed = VK_API_VERSION_1_1;
+    PFN_vkGetBufferDeviceAddressKHR fnGetBufDevAddr = nullptr;
     float maxAnisotropy = 1.0f;
     bool hasValidation = false;
     uint32_t validationErrors = 0;

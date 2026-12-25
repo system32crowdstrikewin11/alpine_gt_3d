@@ -29,6 +29,7 @@ struct TrafficCar {
 
 struct SmokePuff {
     float x, y, z, age, life, size;
+    int kind = 0; // 0 = tire smoke, 1 = water splash / rooster-tail spray
 };
 
 struct VehicleInput {
@@ -49,6 +50,10 @@ struct CarState {
     float slip = 0, suspPitch = 0, suspRoll = 0, backfire = 0;
     bool prevBoost = false;
     float impactCd = 0;
+    bool inWater = false;
+    float waterDepth = 0.0f;
+    float wakeStrength = 0.0f;
+    Vec3 wakePos{505.0f, 0.0f, 335.0f};
     float s = 0;
     int lap = 1, maxLap = 3, nextCp = 1;
     float raceTime = 0, lapStart = 0, bestLap = 0, peakSpeed = 0;

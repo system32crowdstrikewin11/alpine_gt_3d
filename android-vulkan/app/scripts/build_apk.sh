@@ -56,19 +56,23 @@ cp "${WORK}/base.apk" "${WORK}/unaligned.apk"
 "${BUILD_TOOLS}/zipalign" -P 16 -f 4 "${WORK}/unaligned.apk" "${WORK}/aligned.apk"
 
 echo "[6/6] Signing & verifying APK..."
-KEYSTORE="${ROOT_DIR}/build/debug.keystore"
+KEYSTORE="${APEX_KEYSTORE_PATH:-${ROOT_DIR}/build/debug.keystore}"
+KS_PASS="${APEX_KS_PASS:-android}"
+KEY_PASS="${APEX_KEY_PASS:-android}"
+KEY_ALIAS="${APEX_KEY_ALIAS:-androiddebugkey}"
 if [[ ! -f "${KEYSTORE}" ]]; then
-  keytool -genkeypair -v -keystore "${KEYSTORE}" -storepass android -keypass android \
-    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+  echo "Generating fallback keystore at ${KEYSTORE}..."
+  keytool -genkeypair -v -keystore "${KEYSTORE}" -storepass "${KS_PASS}" -keypass "${KEY_PASS}" \
+    -alias "${KEY_ALIAS}" -keyalg RSA -keysize 2048 -validity 10000 \
     -dname "CN=APEX PASS Dev,O=ApexEngine,C=US" >/dev/null 2>&1
 fi
 FINAL_APK="${OUT_DIR}/apex-pass-vulkan-arm64.apk"
 "${BUILD_TOOLS}/apksigner" sign \
-  --ks "${KEYSTORE}" --ks-pass pass:android --key-pass pass:android \
-  --ks-key-alias androiddebugkey \
+  --ks "${KEYSTORE}" --ks-pass "pass:${KS_PASS}" --key-pass "pass:${KEY_PASS}" \
+  --ks-key-alias "${KEY_ALIAS}" \
   --out "${FINAL_APK}" "${WORK}/aligned.apk"
 "${BUILD_TOOLS}/zipalign" -c -P 16 4 "${FINAL_APK}"
-"${BUILD_TOOLS}/apksigner" verify --verbose "${FINAL_APK}" | head -n 12
+"${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "${FINAL_APK}" | head -n 16
 "${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D "${WORK}/stage/lib/arm64-v8a/libapexpass.so" | grep -E "ANativeActivity_onCreate|nativeOnModelPicked"
 "${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -l "${WORK}/stage/lib/arm64-v8a/libapexpass.so" | grep -E "LOAD|0x4000" | head -n 6
 ls -lh "${FINAL_APK}"

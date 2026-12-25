@@ -46,13 +46,19 @@ bool VkContext::createInstanceCommon(const std::vector<const char*>& baseExts, b
         }
     }
 
+    uint32_t instVer = VK_API_VERSION_1_1;
+    auto fnEnumVer = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+        vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
+    if (fnEnumVer) fnEnumVer(&instVer);
+    apiVersionUsed = (instVer >= VK_API_VERSION_1_2) ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1;
+
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     appInfo.pApplicationName = "APEX PASS";
-    appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
+    appInfo.applicationVersion = VK_MAKE_VERSION(1, 2, 0);
     appInfo.pEngineName = "ApexEngine";
-    appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
-    appInfo.apiVersion = VK_API_VERSION_1_1;
+    appInfo.engineVersion = VK_MAKE_VERSION(1, 2, 0);
+    appInfo.apiVersion = apiVersionUsed;
 
     VkInstanceCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -189,10 +195,46 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
     VkPhysicalDeviceFeatures feats{};
     if (availFeats.samplerAnisotropy) {
         feats.samplerAnisotropy = VK_TRUE;
-        maxAnisotropy = std::min(8.0f, devProps.limits.maxSamplerAnisotropy);
+        maxAnisotropy = std::min(16.0f, devProps.limits.maxSamplerAnisotropy);
     }
-    APEX_LOGI("Selected depthFormat=%d hdrSupported=%d hdrMip=%d aniso=%.1f",
-              (int)depthFormat, hdrSupported ? 1 : 0, hdrMipSupported ? 1 : 0, maxAnisotropy);
+
+    // Runtime probe for hardware Ray Query RT (Xiaomi 2311DRK48I & Lavapipe expose all 4!)
+    uint32_t extCount = 0;
+    vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &extCount, nullptr);
+    std::vector<VkExtensionProperties> availExts(extCount);
+    vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &extCount, availExts.data());
+    auto hasExt = [&](const char* name) {
+        for (const auto& e : availExts) if (std::strcmp(e.extensionName, name) == 0) return true;
+        return false;
+    };
+    const bool hasRtExts = hasExt(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+                           hasExt(VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+                           hasExt(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) &&
+                           hasExt(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
+                           (apiVersionUsed >= VK_API_VERSION_1_2 || hasExt(VK_KHR_SPIRV_1_4_EXTENSION_NAME));
+
+    VkPhysicalDeviceBufferDeviceAddressFeatures availBda{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR availAs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceRayQueryFeaturesKHR availRq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    VkPhysicalDeviceFeatures2 qFeats2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    if (hasRtExts) {
+        qFeats2.pNext = &availBda;
+        availBda.pNext = &availAs;
+        availAs.pNext = &availRq;
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &qFeats2);
+        if (availBda.bufferDeviceAddress && availAs.accelerationStructure && availRq.rayQuery) {
+            rtSupported = true;
+            VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+            VkPhysicalDeviceProperties2 qProps2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            qProps2.pNext = &asProps;
+            vkGetPhysicalDeviceProperties2(physicalDevice, &qProps2);
+            asScratchAlign = std::max(16u, asProps.minAccelerationStructureScratchOffsetAlignment);
+        }
+    }
+
+    APEX_LOGI("Selected depthFormat=%d hdrSupported=%d hdrMip=%d aniso=%.1f rtSupported=%d asScratch=%u",
+              (int)depthFormat, hdrSupported ? 1 : 0, hdrMipSupported ? 1 : 0, maxAnisotropy,
+              rtSupported ? 1 : 0, asScratchAlign);
 
     float qPrio = 1.0f;
     VkDeviceQueueCreateInfo qci{};
@@ -204,18 +246,54 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
     std::vector<const char*> devExts;
     if (needSurface) devExts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 
+    VkPhysicalDeviceBufferDeviceAddressFeatures enBda{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR enAs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceRayQueryFeaturesKHR enRq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    VkPhysicalDeviceFeatures2 enFeats2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+
     VkDeviceCreateInfo dci{};
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
+
+    if (rtSupported) {
+        devExts.push_back(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+        devExts.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        devExts.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+        devExts.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        if (hasExt(VK_KHR_SPIRV_1_4_EXTENSION_NAME)) devExts.push_back(VK_KHR_SPIRV_1_4_EXTENSION_NAME);
+        if (hasExt(VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME)) devExts.push_back(VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME);
+        enBda.bufferDeviceAddress = VK_TRUE;
+        enAs.accelerationStructure = VK_TRUE;
+        enRq.rayQuery = VK_TRUE;
+        enFeats2.features = feats;
+        enFeats2.pNext = &enBda;
+        enBda.pNext = &enAs;
+        enAs.pNext = &enRq;
+        dci.pNext = &enFeats2;
+        dci.pEnabledFeatures = nullptr;
+    } else {
+        dci.pEnabledFeatures = &feats;
+    }
     dci.enabledExtensionCount = (uint32_t)devExts.size();
     dci.ppEnabledExtensionNames = devExts.data();
-    dci.pEnabledFeatures = &feats;
 
     VkResult r = vkCreateDevice(physicalDevice, &dci, nullptr, &device);
     if (r != VK_SUCCESS) {
         APEX_LOGE("vkCreateDevice failed: %d", (int)r);
         return false;
+    }
+    if (rtSupported) {
+        fnGetBufDevAddr = reinterpret_cast<PFN_vkGetBufferDeviceAddressKHR>(
+            vkGetDeviceProcAddr(device, "vkGetBufferDeviceAddressKHR"));
+        if (!fnGetBufDevAddr) {
+            fnGetBufDevAddr = reinterpret_cast<PFN_vkGetBufferDeviceAddressKHR>(
+                vkGetDeviceProcAddr(device, "vkGetBufferDeviceAddress"));
+        }
+        if (!fnGetBufDevAddr) {
+            APEX_LOGW("vkGetBufferDeviceAddress missing; disabling RT");
+            rtSupported = false;
+        }
     }
     vkGetDeviceQueue(device, queueFamily, 0, &graphicsQueue);
     return true;
@@ -244,16 +322,20 @@ bool VkContext::createCommonObjects() {
         if (vkCreateFence(device, &fci, nullptr, &inFlightFences[i]) != VK_SUCCESS) return false;
     }
 
-    VkDescriptorPoolSize sizes[] = {
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 32},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 128}
+    std::vector<VkDescriptorPoolSize> sizes = {
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 48},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 192},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16},
     };
+    if (rtSupported) {
+        sizes.push_back({VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 8});
+    }
     VkDescriptorPoolCreateInfo dpci{};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    dpci.maxSets = 64;
-    dpci.poolSizeCount = 2;
-    dpci.pPoolSizes = sizes;
+    dpci.maxSets = 96;
+    dpci.poolSizeCount = (uint32_t)sizes.size();
+    dpci.pPoolSizes = sizes.data();
     if (vkCreateDescriptorPool(device, &dpci, nullptr, &descPool) != VK_SUCCESS) return false;
 
     auto mkSamp = [&](VkFilter f, VkSamplerAddressMode addr, bool mips, bool useAniso) {
@@ -559,13 +641,23 @@ GpuBuffer VkContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, V
     if (r != VK_SUCCESS) { APEX_LOGE("vkCreateBuffer failed: %d (sz=%llu)", (int)r, (unsigned long long)bci.size); return {}; }
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(device, out.buffer, &req);
+    VkMemoryAllocateFlagsInfo afi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = req.size;
     mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, props);
+    if (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) {
+        afi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+        mai.pNext = &afi;
+    }
     r = vkAllocateMemory(device, &mai, nullptr, &out.memory);
     if (r != VK_SUCCESS) { APEX_LOGE("vkAllocateMemory(buf) failed: %d (sz=%llu)", (int)r, (unsigned long long)req.size); vkDestroyBuffer(device, out.buffer, nullptr); return {}; }
     r = vkBindBufferMemory(device, out.buffer, out.memory, 0);
     if (r != VK_SUCCESS) { APEX_LOGE("vkBindBufferMemory failed: %d", (int)r); destroyBuffer(out); return {}; }
+    if ((usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) && fnGetBufDevAddr) {
+        VkBufferDeviceAddressInfo dai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+        dai.buffer = out.buffer;
+        out.deviceAddress = fnGetBufDevAddr(device, &dai);
+    }
     if (hostMap) {
         r = vkMapMemory(device, out.memory, 0, bci.size, 0, &out.mapped);
         if (r != VK_SUCCESS) { APEX_LOGE("vkMapMemory failed: %d", (int)r); }
@@ -578,6 +670,7 @@ void VkContext::destroyBuffer(GpuBuffer& buf) {
     if (buf.buffer) { vkDestroyBuffer(device, buf.buffer, nullptr); buf.buffer = VK_NULL_HANDLE; }
     if (buf.memory) { vkFreeMemory(device, buf.memory, nullptr); buf.memory = VK_NULL_HANDLE; }
     buf.size = 0;
+    buf.deviceAddress = 0;
 }
 
 VkImageView VkContext::createImageView(VkImage img, VkFormat fmt, VkImageAspectFlags aspect,
@@ -774,7 +867,10 @@ GpuMesh VkContext::uploadMesh(const MeshData& data) {
     GpuBuffer vStage = createBuffer(vbSz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
     std::memcpy(vStage.mapped, data.verts.data(), vbSz);
-    m.vb = createBuffer(vbSz, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+    VkBufferUsageFlags rtFlags = rtSupported
+        ? (VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
+        : 0;
+    m.vb = createBuffer(vbSz, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
 
     GpuBuffer iStage{};
@@ -783,7 +879,7 @@ GpuMesh VkContext::uploadMesh(const MeshData& data) {
         iStage = createBuffer(ibSz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
         std::memcpy(iStage.mapped, data.indices.data(), ibSz);
-        m.ib = createBuffer(ibSz, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+        m.ib = createBuffer(ibSz, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtFlags,
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
     }
 

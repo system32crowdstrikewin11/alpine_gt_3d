@@ -150,8 +150,9 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
         // ---- TITLE SCREEN ----
         pushText(24, 20, 4.4f, "APEX PASS", {0.0f,0.0f,0.0f,0.52f});
         pushText(22, 18, 4.4f, "APEX PASS", {1,1,1,0.99f});
-        pushText(25.5f, 63.5f, 1.55f, "ALPINE HIGHWAY GT * VULKAN ULTRA", {0.0f,0.0f,0.0f,0.50f});
-        pushText(24, 62, 1.55f, "ALPINE HIGHWAY GT * VULKAN ULTRA", {0.95f,0.97f,1.0f,0.94f});
+        const char* sub = hs.rtSupported ? "ALPINE HIGHWAY GT * VULKAN RAY QUERY RT" : "ALPINE HIGHWAY GT * VULKAN ULTRA";
+        pushText(25.5f, 63.5f, 1.55f, sub, {0.0f,0.0f,0.0f,0.50f});
+        pushText(24, 62, 1.55f, sub, {0.95f,0.97f,1.0f,0.94f});
 
         if (!hs.garageOpen) {
             std::snprintf(buf, sizeof(buf), "%d FPS", (int)std::round(hs.fps));
@@ -161,7 +162,7 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
         }
 
         // Bottom glass config bar
-        float cw = std::min(760.0f, W - 238.0f), ch = 122.0f, cx = 18.0f, cy = H - ch - 18.0f;
+        float cw = std::min(780.0f, W - 238.0f), ch = 122.0f, cx = 18.0f, cy = H - ch - 18.0f;
         pushRect(cx, cy, cw, ch, {0.03f,0.05f,0.09f,0.72f}, 14.0f, 1.1f, 0.26f);
         pushText(cx + 14, cy + 10, 1.15f, "MODE", {0.72f,0.78f,0.88f,0.88f});
         pushButton(cx + 14, cy + 25, 92, 32, "TIME TRIAL", hs.timeTrial, UIAction::StartRace);
@@ -186,9 +187,12 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
                      hs.paintIdx == pi ? 2.5f : 1.0f, hs.paintIdx == pi ? 0.96f : 0.40f);
             hits_.push_back({sx * s, sy * s, 26.0f * s, 26.0f * s, UIAction::SelectPaint, pi});
         }
-        pushButton(cx + 228, cy + 74, 126, 34, hs.cloudsOn ? "CLOUDS: ON" : "CLOUDS: OFF", hs.cloudsOn, UIAction::ToggleClouds);
-        pushButton(cx + 362, cy + 74, 114, 34, hs.bgmMuted ? "MUSIC: OFF" : "MUSIC: ON", !hs.bgmMuted, UIAction::ToggleBgm);
-        pushButton(cx + 484, cy + 74, 152, 34, "GARAGE & TUNE", hs.garageOpen, UIAction::ToggleGarage);
+        const char* rtLbl = !hs.rtSupported ? "RT: N/A" : (hs.rtOn ? "RT: ON" : "RT: OFF");
+        pushButton(cx + 226, cy + 74, 86, 34, rtLbl, hs.rtSupported && hs.rtOn, UIAction::ToggleRT, 0, emerald);
+        pushButton(cx + 318, cy + 74, 82, 34, hs.ssrOn ? "SSR: ON" : "SSR: OFF", hs.ssrOn, UIAction::ToggleSSR, 0, emerald);
+        pushButton(cx + 406, cy + 74, 96, 34, hs.cloudsOn ? "CLOUDS" : "NO CLD", hs.cloudsOn, UIAction::ToggleClouds);
+        pushButton(cx + 508, cy + 74, 96, 34, hs.bgmMuted ? "BGM OFF" : "BGM ON", !hs.bgmMuted, UIAction::ToggleBgm);
+        pushButton(cx + 610, cy + 74, 152, 34, "GARAGE & TUNE", hs.garageOpen, UIAction::ToggleGarage);
 
         // Start Driving CTA
         pushButton(W - 208, H - 86, 190, 68, "START DRIVING", true, hs.timeTrial ? UIAction::StartRace : UIAction::StartCruise, 0, amber);
@@ -219,21 +223,23 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
             pushText(202, 36, 1.72f, buf, {1,1,1,1});
         }
 
-        // Top-right HUD quick action pills (ergonomic touch height 34 virtual = ~71px real on phone!)
+        // Top-right HUD quick action pills
         float ax = W - 12.0f;
-        auto topBtn = [&](const char* lbl, float bw, bool act, UIAction a) {
-            ax -= bw + 5.0f;
-            pushButton(ax, 12, bw, 34, lbl, act, a);
+        auto topBtn = [&](const char* lbl, float bw, bool act, UIAction a, Vec4 tint = {0.96f,0.62f,0.04f,0.88f}) {
+            ax -= bw + 4.0f;
+            pushButton(ax, 12, bw, 34, lbl, act, a, 0, tint);
         };
-        topBtn("MENU", 58, false, UIAction::Menu);
-        topBtn(hs.bgmMuted ? "BGM X" : "BGM", 56, !hs.bgmMuted, UIAction::ToggleBgm);
-        topBtn(hs.sfxMuted ? "SFX X" : "SFX", 56, !hs.sfxMuted, UIAction::ToggleSfx);
-        topBtn(hs.paused ? "PLAY" : "PAUSE", 64, hs.paused, UIAction::TogglePause);
-        topBtn("TUNE", 58, hs.garageOpen, UIAction::ToggleGarage);
-        topBtn(todNames[hs.todIdx], 72, false, UIAction::CycleTod);
-        topBtn(camNames[hs.camMode], 64, false, UIAction::CycleCam);
-        topBtn(hs.aoOn ? "AO ON" : "AO", 56, hs.aoOn, UIAction::ToggleAO);
-        topBtn("RST", 46, false, UIAction::Respawn);
+        topBtn("MENU", 54, false, UIAction::Menu);
+        topBtn(hs.bgmMuted ? "BGM X" : "BGM", 50, !hs.bgmMuted, UIAction::ToggleBgm);
+        topBtn(hs.sfxMuted ? "SFX X" : "SFX", 50, !hs.sfxMuted, UIAction::ToggleSfx);
+        topBtn(hs.paused ? "PLAY" : "PAUSE", 56, hs.paused, UIAction::TogglePause);
+        topBtn("TUNE", 52, hs.garageOpen, UIAction::ToggleGarage);
+        topBtn(todNames[hs.todIdx], 66, false, UIAction::CycleTod);
+        topBtn(camNames[hs.camMode], 58, false, UIAction::CycleCam);
+        topBtn(hs.aoOn ? "AO" : "AO X", 40, hs.aoOn, UIAction::ToggleAO);
+        topBtn(hs.ssrOn ? "SSR" : "SSR X", 48, hs.ssrOn, UIAction::ToggleSSR, emerald);
+        topBtn(!hs.rtSupported ? "RT-" : (hs.rtOn ? "RT" : "RT X"), 46, hs.rtSupported && hs.rtOn, UIAction::ToggleRT, emerald);
+        topBtn("RST", 42, false, UIAction::Respawn);
 
         // Bottom-left Minimap (cleanly lifted above large touch controls!)
         float liftY = hs.touchVisible ? 98.0f : 16.0f;

@@ -5,7 +5,6 @@
 
 namespace apex {
 
-// Smooth closed Catmull-Rom spline matching our alpine highway loop with lake viaduct, river crossing & pine gorge gallery
 static Vec3 evalTrackControl(const std::vector<Vec3>& pts, float t) {
     int n = (int)pts.size();
     float ft = t * n;
@@ -24,9 +23,9 @@ static Vec3 evalTrackControl(const std::vector<Vec3>& pts, float t) {
 
 TrackData buildTrackData() {
     TrackData td;
-    // Closed highway circuit loop (~3.5 km) sweeping past East Foothills river bridge, Pine Climb, Summit, Gallery, Switchback & Skyline Viaduct!
+    // Closed highway loop (~3.5 km) sweeping down into a scenic shallow Alpine River Ford crossing directly across the road!
     const std::vector<Vec3> ctrl = {
-        {   0, 14,  495}, { 220, 13,  490}, { 445, 11,  420}, { 530,  9,  245},
+        {   0, 14,  495}, { 220, 11,  490}, { 445,  4.2f, 420}, { 530,  3.6f, 245},
         { 515, 22,   30}, { 430, 42, -205}, { 235, 58, -395}, {   0, 62, -455},
         {-240, 56, -390}, {-435, 38, -210}, {-515, 22,   20}, {-470, 19,  245},
         {-340, 17,  405}, {-145, 16,  450},
@@ -40,6 +39,25 @@ TrackData buildTrackData() {
         td.samples[i].s = s;
     }
     td.totalLen = s + (td.samples[0].pos - td.samples[kTrackN-1].pos).len();
+
+    // First pass fractions so we can gracefully dip the roadbed right under kLakeY = 0.0m across the River Ford!
+    for (int i = 0; i < kTrackN; ++i) {
+        auto& sp = td.samples[i];
+        sp.frac = sp.s / td.totalLen;
+        // Center of river crossing is frac ~0.176 (x ~ 505, z ~ 335). Smooth broad dip so suspension feels silky!
+        float dFord = std::fabs(sp.frac - 0.176f);
+        float fordBlend = 1.0f - smoothstep(0.015f, 0.062f, dFord);
+        sp.pos.y = lerpf(sp.pos.y, kLakeY - 0.16f, fordBlend);
+    }
+
+    // Recompute exact arc lengths, tangents, frames, curvature, and section flags
+    s = 0.0f;
+    for (int i = 0; i < kTrackN; ++i) {
+        if (i > 0) s += (td.samples[i].pos - td.samples[i-1].pos).len();
+        td.samples[i].s = s;
+    }
+    td.totalLen = s + (td.samples[0].pos - td.samples[kTrackN-1].pos).len();
+
     for (int i = 0; i < kTrackN; ++i) {
         int ip = (i - 1 + kTrackN) % kTrackN;
         int in = (i + 1) % kTrackN;
@@ -53,8 +71,9 @@ TrackData buildTrackData() {
         Vec3 t1 = (td.samples[in].pos - sp.pos).normalized();
         sp.curv = (t1 - t0).len();
         sp.isBridge = (sp.frac >= 0.775f && sp.frac <= 0.915f);
-        sp.isRiverBridge = (sp.frac >= 0.163f && sp.frac <= 0.207f);
-        sp.isAnyBridge = sp.isBridge || sp.isRiverBridge;
+        sp.isRiverFord = (sp.frac >= 0.156f && sp.frac <= 0.196f);
+        sp.isRiverBridge = false; // replaced with shallow flowing River Ford directly across highway!
+        sp.isAnyBridge = sp.isBridge;
         sp.isTunnel = (sp.frac >= 0.455f && sp.frac <= 0.520f);
     }
     return td;
@@ -101,8 +120,9 @@ TrackQuery TrackData::queryTrackInterpolated(float x, float z) const {
     sp.up = Vec3::lerp(a.up, b.up, t).normalized();
     sp.curv = lerpf(a.curv, b.curv, t);
     sp.isBridge = a.isBridge || b.isBridge;
-    sp.isRiverBridge = a.isRiverBridge || b.isRiverBridge;
-    sp.isAnyBridge = a.isAnyBridge || b.isAnyBridge;
+    sp.isRiverFord = a.isRiverFord || b.isRiverFord;
+    sp.isRiverBridge = false;
+    sp.isAnyBridge = sp.isBridge;
     sp.isTunnel = a.isTunnel || b.isTunnel;
     sp.s = sInterp; sp.frac = sInterp / totalLen;
     return {i, std::sqrt(best.d2), sp};
@@ -123,8 +143,9 @@ TrackSample TrackData::sampleAtS(float s) const {
     sp.up = Vec3::lerp(a.up, b.up, t).normalized();
     sp.curv = lerpf(a.curv, b.curv, t);
     sp.isBridge = a.isBridge || b.isBridge;
-    sp.isRiverBridge = a.isRiverBridge || b.isRiverBridge;
-    sp.isAnyBridge = a.isAnyBridge || b.isAnyBridge;
+    sp.isRiverFord = a.isRiverFord || b.isRiverFord;
+    sp.isRiverBridge = false;
+    sp.isAnyBridge = sp.isBridge;
     sp.isTunnel = a.isTunnel || b.isTunnel;
     sp.s = w; sp.frac = w / totalLen;
     return sp;
@@ -151,15 +172,15 @@ float TrackData::getTerrainHeight(float x, float z, const TrackQuery* nearestPre
     float lakeCarve = 1.0f - smoothstep(0.62f, 1.18f, std::hypot(ldx, ldz) + lWarp);
     if (lakeCarve > 0.0f) h = lerpf(h, -11.5f, lakeCarve);
 
-    // Carve winding Alpine River channel flowing into the lake
+    // Carve broad winding Alpine River channel flowing across the road ford into the lake!
     if (x >= kRiverXMin - 30.0f && x <= kRiverXMax + 30.0f) {
         float rz = riverCenterZ(x);
-        float rd = std::fabs(z - rz) + (fbm2D(x*0.02f, z*0.02f, 2) - 0.5f) * 5.0f;
+        float rd = std::fabs(z - rz) + (fbm2D(x*0.02f, z*0.02f, 2) - 0.5f) * 4.0f;
         float xFade = smoothstep(kRiverXMin - 30.0f, kRiverXMin + 20.0f, x)
                     * smoothstep(kRiverXMax + 30.0f, kRiverXMax - 40.0f, x);
-        float rivCarve = (1.0f - smoothstep(kRiverHalfW * 0.55f, kRiverHalfW + 28.0f, rd)) * xFade;
+        float rivCarve = (1.0f - smoothstep(kRiverHalfW * 0.72f, kRiverHalfW + 30.0f, rd)) * xFade;
         if (rivCarve > 0.0f) {
-            float bedY = kLakeY - 3.9f + fbm2D(x*0.05f, z*0.05f, 2) * 1.1f;
+            float bedY = kLakeY - 3.6f + fbm2D(x*0.05f, z*0.05f, 2) * 0.9f;
             h = lerpf(h, bedY, rivCarve);
         }
     }
@@ -181,15 +202,24 @@ float TrackData::getTerrainHeight(float x, float z, const TrackQuery* nearestPre
         }
     }
 
-    if (!sp.isAnyBridge) {
+    if (sp.isRiverFord) {
+        // Strictly hold terrain beneath the paved submerged ford deck & carve banks wide outside curbs!
+        float roadBase = sp.pos.y - 0.58f;
+        if (d < kRoadHalfW + 18.0f) {
+            h = std::min(h, roadBase);
+        } else if (d < kRoadHalfW + 32.0f) {
+            float t = smoothstep(kRoadHalfW + 18.0f, kRoadHalfW + 32.0f, d);
+            h = lerpf(std::min(h, kLakeY - 1.8f), h, t);
+        }
+    } else if (!sp.isAnyBridge) {
         if (d < 56.0f) {
             float roadBase = sp.pos.y - 0.58f;
             float tFlat = 1.0f - smoothstep(kRoadHalfW + 11.0f, 48.0f, d);
             h = lerpf(h, roadBase, tFlat);
-            if (d < kRoadHalfW + 11.5f) h = std::min(h, roadBase);
+            if (d < kRoadHalfW + 12.0f) h = std::min(h, roadBase);
         }
     } else {
-        // Strict unconditional cap beneath viaduct & river bridge so terrain can NEVER spike through road deck!
+        // Strict unconditional cap beneath viaduct so terrain can NEVER spike through road deck!
         if (d < kRoadHalfW + 24.0f) {
             h = std::min(h, kLakeY - 2.5f);
         }
@@ -199,7 +229,7 @@ float TrackData::getTerrainHeight(float x, float z, const TrackQuery* nearestPre
 
 const char* TrackData::getLandmarkName(float frac) const {
     if (frac < 0.06f || frac > 0.95f) return "START STRAIGHT";
-    if (frac >= 0.163f && frac <= 0.207f) return "RIVER BRIDGE";
+    if (frac >= 0.156f && frac <= 0.196f) return "RIVER FORD";
     if (frac < 0.24f) return "EAST FOOTHILLS";
     if (frac < 0.36f) return "PINE CLIMB";
     if (frac < 0.455f) return "ALPINE SUMMIT";
@@ -238,13 +268,30 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
         roadG.addVert(pR, sp.up, {1.0f, v}, {1,1,1});
     }
     for (int i = 0; i < kTrackN; ++i) {
-        uint32_t i0 = i*2;
+        uint32_t i0 = i * 2;
         roadG.addQuad(i0, i0+1, i0+3, i0+2);
     }
 
-    // 2) Concrete curbs, bridge boxes/piers, rock gallery arches & guardrails
+    // 2) Concrete curbs, ford stone aprons/guide bollards, viaduct box/piers, gallery arches, W-beam guardrails
     GeomBuilder concG, railG, postG, bulbG;
     const float curbW = 1.05f;
+    auto addOBB = [](GeomBuilder& g, const Vec3& center, const Vec3& ax, const Vec3& ay, const Vec3& az,
+                     float hx, float hy, float hz, const Vec3& c) {
+        auto emitFace = [&](const Vec3& n, const Vec3& p0, const Vec3& p1, const Vec3& p2, const Vec3& p3) {
+            uint32_t q = (uint32_t)g.data.verts.size();
+            g.addVert(p0, n, {0,0}, c); g.addVert(p1, n, {1,0}, c);
+            g.addVert(p2, n, {1,1}, c); g.addVert(p3, n, {0,1}, c);
+            g.addQuad(q, q+1, q+2, q+3);
+        };
+        Vec3 X = ax * hx, Y = ay * hy, Z = az * hz;
+        emitFace(ax,         center+X-Y+Z, center+X-Y-Z, center+X+Y-Z, center+X+Y+Z);
+        emitFace(ax * -1.0f, center-X-Y-Z, center-X-Y+Z, center-X+Y+Z, center-X+Y-Z);
+        emitFace(ay,         center-X+Y+Z, center+X+Y+Z, center+X+Y-Z, center-X+Y-Z);
+        emitFace(ay * -1.0f, center-X-Y-Z, center+X-Y-Z, center+X-Y+Z, center-X-Y+Z);
+        emitFace(az,         center-X-Y+Z, center+X-Y+Z, center+X+Y+Z, center+X+Y+Z);
+        emitFace(az * -1.0f, center+X-Y-Z, center-X-Y-Z, center-X+Y-Z, center+X+Y-Z);
+    };
+
     for (int i = 0; i < kTrackN; ++i) {
         const auto& a = S[i];
         const auto& b = S[(i + 1) % kTrackN];
@@ -253,10 +300,11 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
         for (float side : {-1.0f, 1.0f}) {
             float offIn = side * kRoadHalfW;
             float offOut = side * (kRoadHalfW + curbW);
-            Vec3 aIn = a.pos + a.right * offIn + Vec3{0, 0.20f, 0};
-            Vec3 aOut = a.pos + a.right * offOut + Vec3{0, 0.22f, 0};
-            Vec3 bIn = b.pos + b.right * offIn + Vec3{0, 0.20f, 0};
-            Vec3 bOut = b.pos + b.right * offOut + Vec3{0, 0.22f, 0};
+            float curbH = a.isRiverFord ? 0.08f : 0.20f;
+            Vec3 aIn = a.pos + a.right * offIn + Vec3{0, curbH, 0};
+            Vec3 aOut = a.pos + a.right * offOut + Vec3{0, curbH + 0.02f, 0};
+            Vec3 bIn = b.pos + b.right * offIn + Vec3{0, curbH, 0};
+            Vec3 bOut = b.pos + b.right * offOut + Vec3{0, curbH + 0.02f, 0};
             uint32_t bi = (uint32_t)concG.data.verts.size();
             concG.addVert(aIn, {0,1,0}, {0,v0}, {0.92f,0.92f,0.92f});
             concG.addVert(aOut, {0,1,0}, {1,v0}, {0.82f,0.82f,0.82f});
@@ -265,42 +313,50 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
             if (side > 0) concG.addQuad(bi, bi+1, bi+2, bi+3);
             else concG.addQuad(bi, bi+3, bi+2, bi+1);
 
-            // Galvanized steel 3D W-beam guardrail strictly outside curb (front + top + back faces!)
-            float roIn = side * (kRoadHalfW + 0.34f);
-            float roOut = side * (kRoadHalfW + 0.44f);
-            Vec3 ga0 = a.pos + a.right * roIn + Vec3{0, 0.56f, 0};
-            Vec3 ga1 = a.pos + a.right * roIn + Vec3{0, 0.90f, 0};
-            Vec3 gb0 = b.pos + b.right * roIn + Vec3{0, 0.56f, 0};
-            Vec3 gb1 = b.pos + b.right * roIn + Vec3{0, 0.90f, 0};
-            Vec3 go0 = a.pos + a.right * roOut + Vec3{0, 0.56f, 0};
-            Vec3 go1 = a.pos + a.right * roOut + Vec3{0, 0.90f, 0};
-            Vec3 ho0 = b.pos + b.right * roOut + Vec3{0, 0.56f, 0};
-            Vec3 ho1 = b.pos + b.right * roOut + Vec3{0, 0.90f, 0};
-            Vec3 rn = a.right * -side;
-            uint32_t ri = (uint32_t)railG.data.verts.size();
-            railG.addVert(ga0, rn, {v0,0}, {1,1,1}); railG.addVert(ga1, rn, {v0,1}, {1,1,1});
-            railG.addVert(gb1, rn, {v1,1}, {1,1,1}); railG.addVert(gb0, rn, {v1,0}, {1,1,1});
-            if (side > 0) railG.addQuad(ri, ri+3, ri+2, ri+1); else railG.addQuad(ri, ri+1, ri+2, ri+3);
-            uint32_t rTop = (uint32_t)railG.data.verts.size();
-            railG.addVert(ga1, {0,1,0}, {v0,0}, {1,1,1}); railG.addVert(go1, {0,1,0}, {v0,0.3f}, {1,1,1});
-            railG.addVert(ho1, {0,1,0}, {v1,0.3f}, {1,1,1}); railG.addVert(gb1, {0,1,0}, {v1,0}, {1,1,1});
-            if (side > 0) railG.addQuad(rTop, rTop+3, rTop+2, rTop+1); else railG.addQuad(rTop, rTop+1, rTop+2, rTop+3);
-            uint32_t rBack = (uint32_t)railG.data.verts.size();
-            railG.addVert(go0, a.right*side, {v0,0}, {0.82f,0.84f,0.86f}); railG.addVert(go1, a.right*side, {v0,1}, {0.82f,0.84f,0.86f});
-            railG.addVert(ho1, b.right*side, {v1,1}, {0.82f,0.84f,0.86f}); railG.addVert(ho0, b.right*side, {v1,0}, {0.82f,0.84f,0.86f});
-            if (side > 0) railG.addQuad(rBack, rBack+1, rBack+2, rBack+3); else railG.addQuad(rBack, rBack+3, rBack+2, rBack+1);
-            if (i % 2 == 0) {
-                Vec3 pBase = a.pos + a.right * (side * (kRoadHalfW + 0.46f));
-                railG.addBox(pBase.x, pBase.y + 0.44f, pBase.z, 0.13f, 0.90f, 0.13f, {0.42f,0.44f,0.47f});
-            }
-            if (i % 8 == 0 && !a.isTunnel) {
-                // Subtle warm amber/white roadside reflector tab mounted on guardrail post
-                Vec3 refP = a.pos + a.right * (side * (kRoadHalfW + 0.30f)) + Vec3{0, 0.88f, 0};
-                bulbG.addBox(refP.x, refP.y, refP.z, 0.08f, 0.09f, 0.08f, side > 0 ? Vec3{1.0f,0.62f,0.16f} : Vec3{0.92f,0.95f,1.0f});
+            if (a.isRiverFord) {
+                // Low scenic stone ford guide bollards with glowing cyan/amber flood-depth reflectors so water flows freely over the road!
+                if (i % 2 == 0) {
+                    Vec3 bp = a.pos + a.right * (side * (kRoadHalfW + 0.56f));
+                    addOBB(concG, bp + Vec3{0, 0.56f, 0}, a.right, {0,1,0}, a.tan, 0.20f, 0.58f, 0.20f, {0.66f, 0.65f, 0.63f});
+                    addOBB(bulbG, bp + Vec3{0, 0.92f, 0} + a.right * (-side * 0.20f), a.right, {0,1,0}, a.tan, 0.04f, 0.14f, 0.10f, {0.22f, 0.88f, 1.0f});
+                }
+            } else {
+                // Galvanized steel 3D W-beam guardrail outside curb
+                float roIn = side * (kRoadHalfW + 0.34f);
+                float roOut = side * (kRoadHalfW + 0.44f);
+                Vec3 ga0 = a.pos + a.right * roIn + Vec3{0, 0.56f, 0};
+                Vec3 ga1 = a.pos + a.right * roIn + Vec3{0, 0.90f, 0};
+                Vec3 gb0 = b.pos + b.right * roIn + Vec3{0, 0.56f, 0};
+                Vec3 gb1 = b.pos + b.right * roIn + Vec3{0, 0.90f, 0};
+                Vec3 go0 = a.pos + a.right * roOut + Vec3{0, 0.56f, 0};
+                Vec3 go1 = a.pos + a.right * roOut + Vec3{0, 0.90f, 0};
+                Vec3 ho0 = b.pos + b.right * roOut + Vec3{0, 0.56f, 0};
+                Vec3 ho1 = b.pos + b.right * roOut + Vec3{0, 0.90f, 0};
+                Vec3 rn = a.right * -side;
+                uint32_t ri = (uint32_t)railG.data.verts.size();
+                railG.addVert(ga0, rn, {v0,0}, {1,1,1}); railG.addVert(ga1, rn, {v0,1}, {1,1,1});
+                railG.addVert(gb1, rn, {v1,1}, {1,1,1}); railG.addVert(gb0, rn, {v1,0}, {1,1,1});
+                if (side > 0) railG.addQuad(ri, ri+3, ri+2, ri+1); else railG.addQuad(ri, ri+1, ri+2, ri+3);
+                uint32_t rTop = (uint32_t)railG.data.verts.size();
+                railG.addVert(ga1, {0,1,0}, {v0,0}, {1,1,1}); railG.addVert(go1, {0,1,0}, {v0,0.3f}, {1,1,1});
+                railG.addVert(ho1, {0,1,0}, {v1,0.3f}, {1,1,1}); railG.addVert(gb1, {0,1,0}, {v1,0}, {1,1,1});
+                if (side > 0) railG.addQuad(rTop, rTop+3, rTop+2, rTop+1); else railG.addQuad(rTop, rTop+1, rTop+2, rTop+3);
+                uint32_t rBack = (uint32_t)railG.data.verts.size();
+                railG.addVert(go0, a.right*side, {v0,0}, {0.82f,0.84f,0.86f}); railG.addVert(go1, a.right*side, {v0,1}, {0.82f,0.84f,0.86f});
+                railG.addVert(ho1, b.right*side, {v1,1}, {0.82f,0.84f,0.86f}); railG.addVert(ho0, b.right*side, {v1,0}, {0.82f,0.84f,0.86f});
+                if (side > 0) railG.addQuad(rBack, rBack+1, rBack+2, rBack+3); else railG.addQuad(rBack, rBack+3, rBack+2, rBack+1);
+                if (i % 2 == 0) {
+                    Vec3 pBase = a.pos + a.right * (side * (kRoadHalfW + 0.46f));
+                    railG.addBox(pBase.x, pBase.y + 0.44f, pBase.z, 0.13f, 0.90f, 0.13f, {0.42f,0.44f,0.47f});
+                }
+                if (i % 8 == 0 && !a.isTunnel) {
+                    Vec3 refP = a.pos + a.right * (side * (kRoadHalfW + 0.30f)) + Vec3{0, 0.88f, 0};
+                    bulbG.addBox(refP.x, refP.y, refP.z, 0.08f, 0.09f, 0.08f, side > 0 ? Vec3{1.0f,0.62f,0.16f} : Vec3{0.92f,0.95f,1.0f});
+                }
             }
         }
 
-        // Oriented concrete bridge box girder & piers strictly BELOW road deck (zero axis-aligned poking!)
+        // Oriented concrete viaduct box girder & piers strictly over the main Alpine Lake
         if (a.isAnyBridge) {
             float bw = kRoadHalfW + curbW;
             Vec3 aL = a.pos + a.right * -bw - Vec3{0, 0.22f, 0};
@@ -329,25 +385,7 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
             }
         }
 
-        // Helper for track-oriented rectangular prisms (streetlamp arms, gallery slabs, fixture hoods)
-        auto addOBB = [](GeomBuilder& g, const Vec3& center, const Vec3& ax, const Vec3& ay, const Vec3& az,
-                         float hx, float hy, float hz, const Vec3& c) {
-            auto emitFace = [&](const Vec3& n, const Vec3& p0, const Vec3& p1, const Vec3& p2, const Vec3& p3) {
-                uint32_t q = (uint32_t)g.data.verts.size();
-                g.addVert(p0, n, {0,0}, c); g.addVert(p1, n, {1,0}, c);
-                g.addVert(p2, n, {1,1}, c); g.addVert(p3, n, {0,1}, c);
-                g.addQuad(q, q+1, q+2, q+3);
-            };
-            Vec3 X = ax * hx, Y = ay * hy, Z = az * hz;
-            emitFace(ax,         center+X-Y+Z, center+X-Y-Z, center+X+Y-Z, center+X+Y+Z);
-            emitFace(ax * -1.0f, center-X-Y-Z, center-X-Y+Z, center-X+Y+Z, center-X+Y-Z);
-            emitFace(ay,         center-X+Y+Z, center+X+Y+Z, center+X+Y-Z, center-X+Y-Z);
-            emitFace(ay * -1.0f, center-X-Y-Z, center+X-Y-Z, center+X-Y+Z, center-X-Y+Z);
-            emitFace(az,         center-X-Y+Z, center+X-Y+Z, center+X+Y+Z, center-X+Y+Z);
-            emitFace(az * -1.0f, center+X-Y-Z, center-X-Y-Z, center-X+Y-Z, center+X+Y-Z);
-        };
-
-        // Pine Gorge Rock Gallery roof & outer pillars (properly oriented along track!)
+        // Pine Gorge Rock Gallery roof & outer pillars
         if (a.isTunnel && i % 2 == 0) {
             Vec3 roofC = a.pos + Vec3{0, 6.8f, 0};
             float segL = (b.pos - a.pos).len() * 1.12f;
@@ -359,8 +397,8 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
             addOBB(bulbG, roofC - Vec3{0, 0.60f, 0}, a.right, {0,1,0}, a.tan, 1.10f, 0.05f, 0.55f, {1.0f,0.92f,0.72f});
         }
 
-        // Slim track-oriented highway streetlamps with dark hood & sleek warm LED bar
-        if (i % 14 == 0 && !a.isTunnel) {
+        // Slim track-oriented highway streetlamps
+        if (i % 14 == 0 && !a.isTunnel && !a.isRiverFord) {
             for (float side : {-1.0f, 1.0f}) {
                 Vec3 bp = a.pos + a.right * (side * (kRoadHalfW + 1.00f));
                 postG.addCyl(bp.x, bp.y, bp.z, 0.105f, 0.068f, 8.25f, 7, {0.42f,0.44f,0.48f}, {0.52f,0.55f,0.60f}, false, false);
@@ -374,7 +412,7 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
         }
     }
 
-    // 3) High-resolution 256x256 Terrain Mesh (~2360m x 2360m alpine basin, ~9.2m cell spacing!)
+    // 3) High-resolution 256x256 Terrain Mesh
     const int TN = 256;
     const float TSPAN = 2360.0f;
     GeomBuilder terrG;
@@ -410,16 +448,17 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
         lakeG.addQuad(b, b+3, b+2, b+1);
     }
 
-    // 5) Winding River water strip flowing cleanly beneath the River Bridge into the Lake
+    // 5) Winding River water strip flowing cleanly DIRECTLY ACROSS the highway River Ford into the Lake!
     GeomBuilder rivG;
     {
-        const int RN = 64;
+        const int RN = 80;
+        const float halfSpan = kRiverHalfW + 24.0f;
         for (int i = 0; i <= RN; ++i) {
             float u = (float)i / RN;
             float rx = lerpf(kRiverXMin - 20.0f, kRiverXMax + 20.0f, u);
             float rz = riverCenterZ(rx);
-            rivG.addVert({rx, kLakeY, rz - kRiverHalfW - 14.0f}, {0,1,0}, {u * 8.0f, 0.0f}, {1,1,1});
-            rivG.addVert({rx, kLakeY, rz + kRiverHalfW + 14.0f}, {0,1,0}, {u * 8.0f, 1.0f}, {1,1,1});
+            rivG.addVert({rx, kLakeY, rz - halfSpan}, {0,1,0}, {u * 10.0f, 0.0f}, {1,1,1});
+            rivG.addVert({rx, kLakeY, rz + halfSpan}, {0,1,0}, {u * 10.0f, 1.0f}, {1,1,1});
         }
         for (int i = 0; i < RN; ++i) {
             uint32_t i0 = i * 2;

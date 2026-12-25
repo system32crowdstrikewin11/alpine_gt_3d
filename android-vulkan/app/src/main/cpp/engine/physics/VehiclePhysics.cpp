@@ -215,19 +215,63 @@ static TrackSample substep(CarState& car, std::vector<TrafficCar>& traffic, std:
     }
 
     car.y = expLerp(car.y, sp.pos.y, 22.0f, dt);
+
+    // Real Shallow-Water Physics inside the Alpine River Ford!
+    bool nearRiver = (car.x >= kRiverXMin && car.x <= kRiverXMax &&
+                      std::fabs(car.z - riverCenterZ(car.x)) < (kRiverHalfW + 26.0f));
+    float targetDepth = (nearRiver && car.y < kLakeY + 0.02f) ? clampf(kLakeY - car.y, 0.0f, 0.55f) : 0.0f;
+    bool wasInWater = car.inWater;
+    car.inWater = targetDepth > 0.015f;
+    car.waterDepth = expLerp(car.waterDepth, targetDepth, 16.0f, dt);
+    if (car.inWater) {
+        // Hydrodynamic bow-wave drag proportional to depth * speed^2 (tactile splash slowdown!)
+        float wDrag = car.waterDepth * (2.6f + 0.24f * speedAbs) * dt;
+        float damp = std::exp(-clampf(wDrag, 0.0f, 0.45f));
+        car.vx *= damp; car.vz *= damp;
+        // Subtle wet-tire lateral hydroplane instability
+        float hydro = 1.0f - clampf(car.waterDepth * 1.4f, 0.0f, 0.28f);
+        if (std::fabs(car.steer) > 0.1f && speedAbs > 14.0f) {
+            car.vx *= lerpf(1.0f, hydro, dt * 1.8f);
+        }
+        car.wakePos = {car.x, kLakeY, car.z};
+        car.wakeStrength = clampf(car.wakeStrength + dt * (1.8f + speedAbs * 0.08f), 0.0f, 1.0f);
+        if (!wasInWater && speedAbs > 8.0f) car.suspPitch -= 0.018f * tune.suspScale;
+    } else {
+        car.wakeStrength = std::max(0.0f, car.wakeStrength - dt * 0.65f);
+    }
+
     float targetPitch = std::asin(clampf((sp.tan.x*nfX + sp.tan.z*nfZ)*sp.tan.y, -0.35f, 0.35f));
     car.pitch = expLerp(car.pitch, targetPitch, 14.0f, dt);
-    float accelG = in.gas - in.brk * 1.4f + (wantBoost ? 0.55f : 0.0f);
+    float accelG = in.gas - in.brk * 1.4f + (wantBoost ? 0.55f : 0.0f) - (car.inWater ? 0.35f : 0.0f);
     car.suspPitch = expLerp(car.suspPitch, -accelG * 0.022f * tune.suspScale, 10.0f, dt);
     car.suspRoll = expLerp(car.suspRoll, -car.steer * clampf(speedAbs / 55.0f, 0.0f, 1.0f) * 0.055f * tune.suspScale, 10.0f, dt);
 
-    if ((car.drifting || (wantBoost && speedAbs < 32.0f)) && smoke.size() < 48) {
+    // Emit bright cyan-white bow wave & rooster-tail water spray while splashing across the River Ford!
+    if (car.inWater && speedAbs > 2.5f && smoke.size() < 96) {
+        float sprayScale = clampf(0.45f + speedAbs / 32.0f, 0.45f, 1.85f);
+        for (float s : {-1.12f, 1.12f}) {
+            smoke.push_back({car.x + nfX*1.35f + nrX*s, kLakeY + 0.14f, car.z + nfZ*1.35f + nrZ*s,
+                             0.0f, 0.55f, 0.62f * sprayScale, 1});
+            smoke.push_back({car.x - nfX*1.55f + nrX*s*0.92f, kLakeY + 0.22f, car.z - nfZ*1.55f + nrZ*s*0.92f,
+                             0.0f, 0.72f, 0.85f * sprayScale, 1});
+        }
+    }
+    if ((car.drifting || (wantBoost && speedAbs < 32.0f)) && !car.inWater && smoke.size() < 96) {
         for (float s : {-0.88f, 0.88f}) {
-            smoke.push_back({car.x - nfX*1.45f + nrX*s, car.y + 0.25f, car.z - nfZ*1.45f + nrZ*s, 0.0f, 0.85f, 0.65f});
+            smoke.push_back({car.x - nfX*1.45f + nrX*s, car.y + 0.25f, car.z - nfZ*1.45f + nrZ*s, 0.0f, 0.85f, 0.65f, 0});
         }
     }
     for (int i = (int)smoke.size() - 1; i >= 0; --i) {
-        smoke[i].age += dt; smoke[i].y += dt * 1.25f; smoke[i].size += dt * 2.1f;
+        smoke[i].age += dt;
+        if (smoke[i].kind == 1) {
+            // Water spray arcs upward then drops smoothly back to river surface
+            float t = smoke[i].age / std::max(smoke[i].life, 0.1f);
+            smoke[i].y += dt * (2.8f - 4.4f * t);
+            smoke[i].size += dt * 1.95f;
+        } else {
+            smoke[i].y += dt * 1.25f;
+            smoke[i].size += dt * 2.1f;
+        }
         if (smoke[i].age >= smoke[i].life) smoke.erase(smoke.begin() + i);
     }
 

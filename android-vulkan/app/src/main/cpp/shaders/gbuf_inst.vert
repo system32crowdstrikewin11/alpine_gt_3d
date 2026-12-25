@@ -15,6 +15,7 @@ layout(location = 1) in vec3 aNorm;
 layout(location = 4) in vec4 aInstPosScale;
 layout(location = 5) in vec4 aInstParams;
 layout(location = 0) out vec3 vViewNorm;
+layout(location = 1) out float vReflMask;
 
 void main() {
     float s = aInstPosScale.w;
@@ -26,5 +27,6 @@ void main() {
     vec3 wp = rp + aInstPosScale.xyz;
     vec3 rn = normalize(vec3(cy * aNorm.x + sy * aNorm.z, aNorm.y, -sy * aNorm.x + cy * aNorm.z));
     vViewNorm = normalize(mat3(g.uView) * rn);
+    vReflMask = 0.0;
     gl_Position = g.uViewProj * vec4(wp, 1.0);
 }

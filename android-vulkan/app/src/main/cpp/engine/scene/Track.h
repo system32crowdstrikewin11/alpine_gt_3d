@@ -25,6 +25,7 @@ struct TrackSample {
     float s = 0, frac = 0, curv = 0;
     bool isBridge = false;
     bool isRiverBridge = false;
+    bool isRiverFord = false;
     bool isAnyBridge = false;
     bool isTunnel = false;
 };

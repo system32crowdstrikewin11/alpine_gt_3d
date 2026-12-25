@@ -8,7 +8,7 @@ class AudioEngine {
 public:
     bool init();
     void shutdown();
-    void update(float rpm, float speedKmh, float throttle, float slip, bool racing, float pitchScale);
+    void update(float rpm, float speedKmh, float throttle, float slip, bool racing, float pitchScale, float waterSplash = 0.0f);
     void chime(float freqHz, float durationSec = 0.18f);
     void setPaused(bool paused);
     bool toggleSfxMute();
@@ -24,6 +24,7 @@ private:
     std::atomic<float> throttle_{0.0f};
     std::atomic<float> slip_{0.0f};
     std::atomic<float> pitchScale_{1.0f};
+    std::atomic<float> waterSplash_{0.0f};
     std::atomic<bool> racing_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> sfxMuted_{false};

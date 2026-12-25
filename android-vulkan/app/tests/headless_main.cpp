@@ -86,10 +86,13 @@ int main() {
     app.setStateForCapture(0, 0, false, false, 12.0f, 2.38f, 0.14f, 6.8f);
     capture(vk, app, outDir + "/vk_title_golden.png");
 
-    // 3) Render Frame 2: Driving HUD & Boost at Alpine River Bridge (Sunset!)
+    // 3) Render Frame 2: Splashing directly through the shallow Alpine River Ford (Sunset + RT + SSR + Caustics + Wake!)
     app.applyAction(vk, UIAction::StartRace);
-    app.setStateForCapture(1, 2, false, false, 640.0f, 0.0f, 0.15f, 6.5f);
-    for (int i = 0; i < 60; ++i) app.stepSimOnly(1.0f / 60.0f, {1.0f, 0, 0, 0, false, true});
+    app.setStateForCapture(1, 2, false, false, 548.0f, 0.0f, 0.15f, 6.5f);
+    for (int i = 0; i < 38; ++i) app.stepSimOnly(1.0f / 60.0f, {1.0f, 0, 0, 0, false, false});
+    APEX_LOGI("River ford water physics check: inWater=%d depth=%.3fm wake=%.2f pos=(%.1f,%.2f,%.1f) landmark=%s",
+              app.car().inWater ? 1 : 0, app.car().waterDepth, app.car().wakeStrength,
+              app.car().x, app.car().y, app.car().z, app.car().landmark);
     capture(vk, app, outDir + "/vk_river_sunset.png");
 
     // 4) Render Frame 3: Import backwards-facing .OBJ fresh, toggle Correction Mode, Flip 180°, capture!

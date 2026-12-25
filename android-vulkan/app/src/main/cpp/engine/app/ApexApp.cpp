@@ -19,10 +19,13 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     camYaw_ = car_.yaw;
     forest_.updateGrassRing(vk, track_, car_.x, car_.z, hudSnap_.quality, 0.0, true);
     hud_.init(vk);
-    if (!renderer_.init(vk, io_, track_)) return false;
+    if (!renderer_.init(vk, io_, track_, world_, forest_, carMeshes_)) return false;
+    hudSnap_.rtSupported = renderer_.rtReady();
+    hudSnap_.rtOn = renderer_.rtReady();
     if (enableAudio) audio_.init();
     updateCamera(1.0f);
-    APEX_LOGI("ApexEngine initialized (%.0fm track, Vulkan %s)", track_.totalLen, vk.gpuName.c_str());
+    APEX_LOGI("ApexEngine initialized (%.0fm track, Vulkan %s, RT=%d)",
+              track_.totalLen, vk.gpuName.c_str(), hudSnap_.rtSupported ? 1 : 0);
     return true;
 }
 
@@ -171,6 +174,13 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
             break;
         case UIAction::ToggleClouds:
             hudSnap_.cloudsOn = !hudSnap_.cloudsOn; showToast(hudSnap_.cloudsOn ? "3D CLOUDS ON" : "3D CLOUDS OFF");
+            break;
+        case UIAction::ToggleRT:
+            if (!hudSnap_.rtSupported) { showToast("RAY QUERY RT NOT SUPPORTED ON GPU"); }
+            else { hudSnap_.rtOn = !hudSnap_.rtOn; showToast(hudSnap_.rtOn ? "RAY QUERY RT ON" : "RAY QUERY RT OFF"); }
+            break;
+        case UIAction::ToggleSSR:
+            hudSnap_.ssrOn = !hudSnap_.ssrOn; showToast(hudSnap_.ssrOn ? "SSR ON" : "SSR OFF");
             break;
         case UIAction::ToggleSfx: {
             bool m = audio_.toggleSfxMute(); hudSnap_.sfxMuted = m; showToast(m ? "SFX MUTED" : "SFX ON"); break;
@@ -426,8 +436,9 @@ void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
         in.handbrake = keySpace_;
         in.boost = (keyShift_ || hudSnap_.nosPressed);
         stepSimOnly(dt, in);
+        float splashSfx = car_.inWater ? clampf(car_.waterDepth * 3.5f * (0.25f + car_.speed / 120.0f), 0.0f, 1.0f) : 0.0f;
         audio_.update(car_.rpm, car_.speed, in.gas > 0 ? in.gas : (in.brk > 0 && car_.vForward < -0.4f ? 0.5f : 0.0f),
-                      car_.slip, hudSnap_.gameState == 1, tune_.enginePitch);
+                      car_.slip, hudSnap_.gameState == 1, tune_.enginePitch, splashSfx);
     }
 
     fpsAcc_ += dt; fpsN_++;
@@ -447,6 +458,8 @@ void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
     rs.quality = hudSnap_.quality;
     rs.aoOn = hudSnap_.aoOn;
     rs.cloudsOn = hudSnap_.cloudsOn;
+    rs.rtOn = hudSnap_.rtOn;
+    rs.ssrOn = hudSnap_.ssrOn;
     rs.corrMode = hudSnap_.corrMode;
     rs.timeTrial = hudSnap_.timeTrial;
     rs.racing = (hudSnap_.gameState == 1);

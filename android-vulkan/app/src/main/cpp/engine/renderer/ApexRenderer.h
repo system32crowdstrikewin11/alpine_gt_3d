@@ -1,5 +1,6 @@
 #pragma once
 #include "../vk/VkContext.h"
+#include "../vk/RtContext.h"
 #include "../assets/ProceduralTextures.h"
 #include "../assets/ModelImporter.h"
 #include "../scene/Track.h"
@@ -29,6 +30,8 @@ struct RenderState {
     int quality = 1; // 0 Bal, 1 High, 2 Ultra
     bool aoOn = true;
     bool cloudsOn = true;
+    bool rtOn = true;
+    bool ssrOn = true;
     bool corrMode = false;
     bool timeTrial = true;
     bool racing = false;
@@ -40,7 +43,8 @@ struct RenderState {
 
 class ApexRenderer {
 public:
-    bool init(VkContext& vk, const PlatformIO& io, const TrackData& track);
+    bool init(VkContext& vk, const PlatformIO& io, const TrackData& track,
+              const WorldMeshes& world, const ForestMeshes& forest, const CarMeshes& carMeshes);
     void resizeTargets(VkContext& vk, uint32_t w, uint32_t h, int quality);
     void destroy(VkContext& vk);
 
@@ -58,6 +62,7 @@ public:
                      const HudRenderer& hud);
 
     void markCubeDirty() { cubeDirty_ = true; }
+    bool rtReady() const { return rt_.ready(); }
     uint32_t lastSwapW() const { return W_; }
     uint32_t lastSwapH() const { return H_; }
 
@@ -67,23 +72,23 @@ private:
     bool createPipelines(VkContext& vk, const PlatformIO& io);
     void createTargets(VkContext& vk, uint32_t w, uint32_t h, int quality);
     void destroyTargets(VkContext& vk);
-    void bindTexSet(VkContext& vk, const TextureSet& tex);
     void writeDescriptorSets(VkContext& vk, const TextureSet& tex);
 
     void fillGlobalUBO(GlobalUBO& u, const RenderState& rs, const Mat4& vp, const Mat4& view,
                        const Mat4& proj, const Mat4& lightVP, const Mat4& reflVP,
                        const Vec3& eye, const CarState& car, const FitOptions& fit,
-                       const AdaptedCar* customCar, bool isCube, bool usePlanar, bool clipEnabled);
+                       const AdaptedCar* customCar, bool isCube, bool usePlanar, bool clipEnabled,
+                       bool rtActive);
 
-    void recordDrawCar(VkCommandBuffer cmd, const CarMeshes& cm, const AdaptedCar* customCar,
+    void recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const CarMeshes& cm, const AdaptedCar* customCar,
                        const FitOptions& fit, const CarState& car, const RenderState& rs,
-                       int paintIdx, const Mat4& matCar, bool gbufOrShadow, bool isPbr);
-    void recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet,
+                       int paintIdx, const Mat4& matCar, bool gbufOrShadow);
+    void recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, uint32_t frameIdx,
                          const WorldMeshes& world, const ForestMeshes& forest,
                          const CarMeshes& cm, const AdaptedCar* customCar,
                          const FitOptions& fit, const CarState& car, const RenderState& rs,
                          const std::vector<TrafficCar>& traffic, const Mat4& matCar,
-                         bool isCube, bool isRefl);
+                         bool isCube, bool isRefl, bool useRt);
 
     uint32_t W_ = 1280, H_ = 720, aoW_ = 640, aoH_ = 360, reflW_ = 640, reflH_ = 360;
     uint32_t cloudW_ = 320, cloudH_ = 180, bW_ = 320, bH_ = 180, smapSz_ = 1536;
@@ -92,10 +97,12 @@ private:
     VkFormat hdrFmt_ = VK_FORMAT_R16G16B16A16_SFLOAT;
     VkFormat gbufNormFmt_ = VK_FORMAT_R8G8B8A8_UNORM;
 
+    RtContext rt_;
+
     // Render targets
     GpuImage shadowImg_, gbufNorm_, gbufDepth_;
     GpuImage ssaoRaw_, blurH_, blurV_;
-    GpuImage reflCol_, reflDepth_;
+    GpuImage reflCol_, reflDepth_, ssrCol_;
     GpuImage hdrCol_, hdrDepth_;
     GpuImage cloudCol_, volCol_;
     GpuImage brightCol_, bloomH_, bloomV_;
@@ -108,7 +115,6 @@ private:
     VkRenderPass rpShadow_ = VK_NULL_HANDLE;
     VkRenderPass rpGbuf_ = VK_NULL_HANDLE;
     VkRenderPass rpPost_ = VK_NULL_HANDLE;
-    VkRenderPass rpPostBlend_ = VK_NULL_HANDLE;
     VkRenderPass rpHdrClear_ = VK_NULL_HANDLE;
     VkRenderPass rpHdrLoad_ = VK_NULL_HANDLE;
     VkRenderPass rpRefl_ = VK_NULL_HANDLE;
@@ -116,7 +122,7 @@ private:
 
     VkFramebuffer fbShadow_ = VK_NULL_HANDLE, fbGbuf_ = VK_NULL_HANDLE;
     VkFramebuffer fbSsao_ = VK_NULL_HANDLE, fbBlurH_ = VK_NULL_HANDLE, fbBlurV_ = VK_NULL_HANDLE;
-    VkFramebuffer fbRefl_ = VK_NULL_HANDLE, fbHdr_ = VK_NULL_HANDLE;
+    VkFramebuffer fbRefl_ = VK_NULL_HANDLE, fbSsr_ = VK_NULL_HANDLE, fbHdr_ = VK_NULL_HANDLE;
     VkFramebuffer fbCloud_ = VK_NULL_HANDLE, fbVol_ = VK_NULL_HANDLE;
     VkFramebuffer fbBright_ = VK_NULL_HANDLE, fbBloomH_ = VK_NULL_HANDLE, fbBloomV_ = VK_NULL_HANDLE;
 
@@ -129,10 +135,10 @@ private:
     VkDescriptorSetLayout dslPost3_ = VK_NULL_HANDLE;
 
     VkPipelineLayout plPbr_ = VK_NULL_HANDLE, plInst_ = VK_NULL_HANDLE;
+    VkPipelineLayout plPbrRt_ = VK_NULL_HANDLE, plInstRt_ = VK_NULL_HANDLE;
     VkPipelineLayout plPost1_ = VK_NULL_HANDLE, plPost2_ = VK_NULL_HANDLE, plPost3_ = VK_NULL_HANDLE;
     VkPipelineLayout plShadow_ = VK_NULL_HANDLE, plGbuf_ = VK_NULL_HANDLE, plFx_ = VK_NULL_HANDLE, plUI_ = VK_NULL_HANDLE;
 
-    // Separate UBOs so zero in-flight overwrites happen within a single frame!
     GpuBuffer uboMainBuf_, uboReflBuf_, uboCubeBuf_[6];
     VkDescriptorSet dsUboMain_ = VK_NULL_HANDLE, dsUboRefl_ = VK_NULL_HANDLE, dsUboCube_[6]{};
 
@@ -141,6 +147,7 @@ private:
     VkDescriptorSet dsInst_ = VK_NULL_HANDLE;
     VkDescriptorSet dsSky_ = VK_NULL_HANDLE, dsSsao_ = VK_NULL_HANDLE;
     VkDescriptorSet dsBlurH_ = VK_NULL_HANDLE, dsBlurV_ = VK_NULL_HANDLE;
+    VkDescriptorSet dsSsr_ = VK_NULL_HANDLE, dsSsrComp_ = VK_NULL_HANDLE;
     VkDescriptorSet dsCloud_ = VK_NULL_HANDLE, dsCloudComp_ = VK_NULL_HANDLE;
     VkDescriptorSet dsVol_ = VK_NULL_HANDLE, dsVolComp_ = VK_NULL_HANDLE;
     VkDescriptorSet dsBright_ = VK_NULL_HANDLE, dsBloomH_ = VK_NULL_HANDLE, dsBloomV_ = VK_NULL_HANDLE;
@@ -150,9 +157,13 @@ private:
     VkPipeline pipeShadow_ = VK_NULL_HANDLE, pipeShadowInst_ = VK_NULL_HANDLE;
     VkPipeline pipeGbuf_ = VK_NULL_HANDLE, pipeGbufInst_ = VK_NULL_HANDLE;
     VkPipeline pipeSsao_ = VK_NULL_HANDLE, pipeBlur_ = VK_NULL_HANDLE;
+    VkPipeline pipeSsr_ = VK_NULL_HANDLE, pipeSsrComp_ = VK_NULL_HANDLE;
     VkPipeline pipePbrMain_ = VK_NULL_HANDLE, pipePbrRefl_ = VK_NULL_HANDLE, pipePbrCube_ = VK_NULL_HANDLE;
+    VkPipeline pipeWaterMain_ = VK_NULL_HANDLE;
+    VkPipeline pipePbrMainRt_ = VK_NULL_HANDLE, pipeWaterMainRt_ = VK_NULL_HANDLE;
     VkPipeline pipeInstMain_ = VK_NULL_HANDLE, pipeInstRefl_ = VK_NULL_HANDLE, pipeInstCube_ = VK_NULL_HANDLE;
     VkPipeline pipeInstGrass_ = VK_NULL_HANDLE;
+    VkPipeline pipeInstMainRt_ = VK_NULL_HANDLE, pipeInstGrassRt_ = VK_NULL_HANDLE;
     VkPipeline pipeSkyMain_ = VK_NULL_HANDLE, pipeSkyRefl_ = VK_NULL_HANDLE, pipeSkyCube_ = VK_NULL_HANDLE;
     VkPipeline pipeCloud_ = VK_NULL_HANDLE, pipeCloudComp_ = VK_NULL_HANDLE;
     VkPipeline pipeVolFog_ = VK_NULL_HANDLE, pipeVolComp_ = VK_NULL_HANDLE;

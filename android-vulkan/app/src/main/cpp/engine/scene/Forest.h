@@ -14,6 +14,9 @@ struct ForestMeshes {
     GpuInstancedMesh boulder;
     GpuInstancedMesh grass;
 
+    std::vector<InstanceData> pineInsts;
+    std::vector<InstanceData> broadInsts;
+    std::vector<InstanceData> boulderInsts;
     std::vector<InstanceData> grassScratch;
     int lastGX = 1000000000, lastGZ = 1000000000;
     double lastGrassMs = -1e9;

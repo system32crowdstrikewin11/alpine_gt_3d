@@ -53,9 +53,10 @@ void AudioEngine::shutdown() {
 #endif
 }
 
-void AudioEngine::update(float rpm, float speedKmh, float throttle, float slip, bool racing, float pitchScale) {
+void AudioEngine::update(float rpm, float speedKmh, float throttle, float slip, bool racing, float pitchScale, float waterSplash) {
     rpm_.store(rpm); speed_.store(speedKmh); throttle_.store(throttle);
     slip_.store(slip); racing_.store(racing); pitchScale_.store(pitchScale);
+    waterSplash_.store(waterSplash);
 }
 
 void AudioEngine::chime(float freqHz, float durationSec) {
@@ -77,6 +78,7 @@ void AudioEngine::renderPCM(float* out, int32_t numFrames) {
     float th = throttle_.load();
     float sl = slip_.load();
     float ps = pitchScale_.load();
+    float wsp = waterSplash_.load();
     float cFreq = chimeFreq_.load();
     float cRem = chimeRemain_.load();
 
@@ -89,6 +91,7 @@ void AudioEngine::renderPCM(float* out, int32_t numFrames) {
         {196.0f, 246.94f, 293.66f, 392.0f},
     };
 
+    float splashLpL = 0.0f, splashLpR = 0.0f;
     for (int32_t i = 0; i < numFrames; ++i) {
         if (paused) { out[i*2] = out[i*2+1] = 0.0f; continue; }
         float sL = 0.0f, sR = 0.0f;
@@ -109,6 +112,16 @@ void AudioEngine::renderPCM(float* out, int32_t numFrames) {
                     float wn = ((float)(noiseRng_ & 0xFFFFu) / 32768.0f) - 1.0f;
                     float screech = wn * (sl - 0.2f) * 0.08f;
                     sL += screech; sR += screech;
+                }
+                if (wsp > 0.02f) {
+                    noiseRng_ = noiseRng_ * 1664525u + 1013904223u;
+                    float wnL = ((float)(noiseRng_ & 0xFFFFu) / 32768.0f) - 1.0f;
+                    noiseRng_ = noiseRng_ * 1664525u + 1013904223u;
+                    float wnR = ((float)(noiseRng_ & 0xFFFFu) / 32768.0f) - 1.0f;
+                    splashLpL = splashLpL * 0.82f + wnL * 0.18f;
+                    splashLpR = splashLpR * 0.82f + wnR * 0.18f;
+                    sL += splashLpL * wsp * 0.24f;
+                    sR += splashLpR * wsp * 0.24f;
                 }
             }
             if (cRem > 0.0f) {
