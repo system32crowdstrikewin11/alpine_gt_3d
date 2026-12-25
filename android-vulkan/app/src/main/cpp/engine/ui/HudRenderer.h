@@ -23,7 +23,7 @@ enum class UIAction {
     PitchP90, RollP90, AutoGround, ResetAlign, RestoreStock,
     PresetStock, PresetDrift, PresetHyper, PresetRally, PresetCruiser,
     TabModel, TabTune, ToggleInvSpin, ToggleSwapSteer, CycleWheelMode, ToggleSwatchPaint,
-    RetryRace, FreeCruise, ToggleRT, ToggleSSR
+    RetryRace, FreeCruise, ToggleRT, ToggleSSR, ToggleFSR, ToggleFG
 };
 
 struct UIHitRect {
@@ -49,8 +49,12 @@ struct HudSnapshot {
     bool aoOn = true;
     bool cloudsOn = true;
     bool rtSupported = false;
+    bool computeSupported = false;
     bool rtOn = true;
+    int rtMode = 1;     // 0=OFF, 1=HW, 2=CS fallback
     bool ssrOn = true;
+    int fsrMode = 0;    // 0=OFF, 1=QUA, 2=BAL, 3=PRF
+    bool frameGenOn = false;
     bool paused = false;
     bool sfxMuted = false;
     bool bgmMuted = false;

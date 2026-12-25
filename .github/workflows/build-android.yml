@@ -70,7 +70,7 @@ jobs:
       - name: Upload APK & source archive as GitHub Actions artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: apex-pass-vulkan-v1.2.0
+          name: apex-pass-vulkan-v1.3.0
           path: |
             android-vulkan/build/apk/apex-pass-vulkan-arm64.apk
             android-vulkan/build/apk/SHA256SUMS.txt
@@ -94,13 +94,13 @@ jobs:
               android-vulkan/build/apk/apex-pass-vulkan-arm64.apk \
               android-vulkan/build/apk/SHA256SUMS.txt \
               apex-pass-vulkan-source.zip \
-              --title "APEX PASS ${TAG} — Native Vulkan Ray Query RT + SSR + River Ford" \
-              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly over v1.0.0–v1.1.0 without uninstalling).
+              --title "APEX PASS ${TAG} — Full RT Reflections + Compute Fallback + FSR3 & FrameGen + Hydrodynamics" \
+              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.2.0, \`versionCode 5\`).
 
           **What's New in ${TAG}:**
-          - **Hardware \`VK_KHR_ray_query\` Ray Tracing** (runtime-detected; active on Xiaomi 2311DRK48I / Vulkan 1.2+ RT GPUs with graceful PCF+SSR+CubeMap fallback elsewhere): 13 BLASes + per-frame dynamic TLAS (terrain, road, structures, player car, traffic, nearby pines/boulders), ray-traced soft sun shadows, RT reflections on car clearcoat/glass/wet road/water, and short-range RT ambient occlusion.
-          - **Screen-Space Reflections (SSR)** + **16× Anisotropic Filtering** + **SSAO** with live \`RT\` & \`SSR\` toggle pills.
-          - **Exact WebGL2 Visual Parity**: sculpted wide-body GT coupe with teardrop glass canopy, curved roof crown, dark wheel-well liners, sculpted wheel-arch cutouts, radial split-5 20\" forged alloys with golden brake calipers, deep clearcoat Solaris Red (fixed blown-out hood), 1024×1024 dusty-shoulder highway asphalt with milled rumble strips & wheel tracks, lush grove-clustered forest, and exact TOD/volumetric god-rays.
-          - **Shallow Flowing Alpine River Ford & Water Physics**: highway dips gracefully through flowing caustic river water at East Foothills with stone guide bollards, concentric foam bow-wakes, hydrodynamic drag, wet-tire hydroplane feel, rooster-tail spray particles, and stereo splash SFX.
-          - **Persistent Signing Key** via GitHub Actions encrypted secrets for seamless in-place APK upgrades (\`versionCode 4\`)."
+          - **Upgraded 4-Wheel Hydrodynamic Water Physics**: per-wheel water depth & pitch-aware entry, asymmetrical edge-drag steering torque, downstream river current drift force, dynamic hydroplaning grip loss, chassis wave bobbing, residual tire wetness drying trail + road mist, 6-node Kelvin V-wake + concentric foam ripples (including oncoming traffic!), directional bow-wave V-sheets, and continuous stereo band-pass splash rush SFX.
+          - **Full-Coverage Ray-Traced Reflections Everywhere + Bilateral Denoiser**: moved opaque reflections into a dedicated half-res compute pass (\`rt_refl_hw.comp\` + \`rt_denoise.comp\`) covering player car, glass, chrome, rims, AI traffic, guardrails, lamp posts, wet road tracks, and wet shoreline boulders; tuned water RT blend for razor-sharp sunlit tree reflections.
+          - **Automatic Compute Shader RT Fallback (\`RT: CS\`)**: pure Vulkan 1.1+ compute shader (\`rt_refl_cs.comp\`) combining adaptive screen-space raymarching (\`uPrevVP\` reprojection) with analytical world-space OBB/cone/sphere proxy ray tracing (80 dynamic objects: player car, AI traffic, nearest pines, broadleafs, boulders) + mipmapped HDR cubemap. Live 3-way toggle: \`RT: HW\` / \`RT: CS\` / \`RT: OFF\`.
+          - **RT Performance Optimizations**: distance-sorted cached TLAS foliage updates (re-sorts only on >4.5m motion or every 4th frame), quality-scaled TLAS caps & shadow/AO ray counts, smooth RT-to-PCF shadow fade, and single-tap denoised reflection lookup in \`pbr.frag\`.
+          - **Built-In FSR3-Style Temporal Upscaling & Frame Generation**: pure zero-dependency Vulkan compute pipeline with Halton(2,3) subpixel jitter, dense motion vectors + car object compensation (\`fsr3_motion.comp\`), Catmull-Rom + YCoCg variance-clipped temporal upscaler (\`fsr3_upscale.comp\`), AMD FidelityFX RCAS sharpening (\`fsr3_rcas.comp\`), and monotonic optical-flow midpoint frame generator (\`fsr3_framegen.comp\`) presenting \`N-1 -> N-0.5 -> N\` with live crisp SDF UI drawn on top (zero HUD smearing!). Live toggles: \`FSR: 0/Q/B/P\` and \`FG: ON/OFF\`."
           fi

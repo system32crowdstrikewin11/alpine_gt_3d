@@ -1,0 +1,179 @@
+#version 460
+#extension GL_EXT_ray_query : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std140) uniform GlobalUBO {
+    mat4 uViewProj;
+    mat4 uInvVP;
+    mat4 uView;
+    mat4 uProj;
+    mat4 uInvProj;
+    mat4 uLightVP;
+    mat4 uReflVP;
+    vec4 uCamPosTime;
+    vec4 uSunDirInt;
+    vec4 uSunColorExp;
+    vec4 uZenithCov;
+    vec4 uHorizonStar;
+    vec4 uGroundLamp;
+    vec4 uSkyAmbBoost;
+    vec4 uFogColorDens;
+    vec4 uCloudLitVol;
+    vec4 uCloudShadeSpd;
+    vec4 uCarPosWaterY;
+    vec4 uCarFwdClipY;
+    vec4 uCarRightHalfW;
+    vec4 uHlPos0HalfL;
+    vec4 uHlPos1Boost;
+    vec4 uHlDirSkipCum;
+    vec4 uInvScreenFlags;
+    vec4 uRenderFlags;
+    vec4 uQualityParams;
+    vec4 uScreenBlur;
+    vec4 uSsaoSamples[24];
+    vec4 uWaterWakePosStr;
+    vec4 uRtParams;      // x=rtActive, y=ssrActive, z=quality, w=carWaterDepth
+    mat4 uPrevVP;
+    vec4 uJitterParams;
+    vec4 uFsrParams;     // x=renderW, y=renderH, z=outW, w=outH
+    vec4 uPrevCarPosWet; // w=wetness
+    vec4 uWakeNodes[6];
+    vec4 uRtExtra;       // x=rtMode, y=fsrMode, z=frameIdxF, w=prevValid
+} g;
+
+layout(set = 1, binding = 0) uniform sampler2D uDepth;
+layout(set = 1, binding = 1) uniform sampler2D uNormal;
+layout(set = 1, binding = 2) uniform sampler2D uSceneHdr;
+layout(set = 1, binding = 3) uniform samplerCube uEnvCube;
+layout(set = 1, binding = 4, rgba16f) uniform writeonly image2D uOutImg;
+
+struct RtMat {
+    vec4 baseKind;   // rgb=albedo, w=kind
+    vec4 roughMetal; // x=rough, y=metal, z=emissive, w=0
+};
+layout(set = 2, binding = 0) uniform accelerationStructureEXT uTLAS;
+layout(set = 2, binding = 1, std430) readonly buffer RtMatBuf {
+    RtMat mats[];
+} uRtMats;
+
+float ignHash(vec2 fc) {
+    return fract(52.9829189 * fract(dot(fc, vec2(0.06711056, 0.00583715))));
+}
+
+vec3 worldPosFromDepth(vec2 uv, float d) {
+    vec4 clip = vec4(uv * 2.0 - 1.0, d, 1.0);
+    vec4 wp = g.uInvVP * clip;
+    return wp.xyz / max(wp.w, 1e-5);
+}
+
+vec3 applyAerialFog(vec3 col, vec3 wPos, vec3 origin, vec3 sunDir, vec3 sunCol, vec3 fogCol, float fogDens) {
+    vec3 toV = wPos - origin;
+    float d = length(toV);
+    vec3 rd = toV / max(d, 1e-4);
+    float hFactor = exp(-max(wPos.y + 8.0, 0.0) * 0.0085);
+    float f = clamp(1.0 - exp(-pow(max(d * fogDens * (0.68 + 0.55 * hFactor), 1e-6), 1.32)), 0.0, 0.94);
+    float sunScatter = pow(max(dot(rd, sunDir), 1e-6), 6.0) * 0.42;
+    return mix(col, fogCol + sunCol * sunScatter, f);
+}
+
+float rtTraceShadow(vec3 origin, vec3 dir, float tMax, uint mask) {
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, uTLAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, mask, origin, 0.08, dir, tMax);
+    while (rayQueryProceedEXT(rq)) {}
+    return (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) ? 1.0 : 0.0;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOutImg);
+    if (px.x >= sz.x || px.y >= sz.y) return;
+
+    vec2 uv = (vec2(px) + 0.5) / vec2(sz);
+    vec4 nSample = texture(uNormal, uv);
+    float reflMask = nSample.a;
+    if (reflMask < 0.04) {
+        imageStore(uOutImg, px, vec4(0.0));
+        return;
+    }
+
+    float depth = texture(uDepth, uv).r;
+    if (depth >= 0.9998) {
+        imageStore(uOutImg, px, vec4(0.0));
+        return;
+    }
+
+    vec3 wPos = worldPosFromDepth(uv, depth);
+    vec3 viewN = normalize(nSample.xyz * 2.0 - 1.0);
+    // uView upper 3x3 is orthonormal -> transpose equals inverse
+    vec3 N = normalize(transpose(mat3(g.uView)) * viewN);
+    vec3 camPos = g.uCamPosTime.xyz;
+    vec3 V = normalize(camPos - wPos);
+    vec3 R = normalize(reflect(-V, N));
+
+    // Roughness jitter for softer road/steel reflections vs mirror car/glass
+    float roughApprox = clamp(1.0 - reflMask, 0.02, 0.62);
+    float jitStr = roughApprox * 0.07;
+    if (jitStr > 0.008) {
+        float h1 = ignHash(vec2(px) + vec2(g.uRtExtra.z * 7.13, 13.7));
+        float h2 = ignHash(vec2(px) * 1.37 + vec2(29.1, g.uRtExtra.z * 3.91));
+        vec3 up = abs(R.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 T = normalize(cross(up, R));
+        vec3 B = cross(R, T);
+        float a = h1 * 6.2831853;
+        float rad = sqrt(h2) * jitStr;
+        R = normalize(R + (T * cos(a) + B * sin(a)) * rad);
+    }
+
+    // Skip self-hitting player car if ray originates on player car body/glass
+    float distCar = length(wPos - g.uCarPosWaterY.xyz);
+    bool isPlayerCarPx = (distCar < 3.2 && reflMask > 0.65);
+    uint mask = isPlayerCarPx ? 0xFDu : 0xFFu;
+    float maxDist = (reflMask > 0.60) ? 320.0 : 135.0;
+
+    vec3 sunDir = normalize(g.uSunDirInt.xyz);
+    vec3 sunCol = g.uSunColorExp.rgb;
+    float sunInt = g.uSunDirInt.w;
+    vec3 ground = g.uGroundLamp.rgb;
+    vec3 skyAmb = g.uSkyAmbBoost.rgb;
+    vec3 fogCol = g.uFogColorDens.rgb;
+    float fogDens = g.uFogColorDens.w;
+
+    vec3 origin = wPos + N * 0.07;
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, uTLAS, gl_RayFlagsOpaqueEXT, mask, origin, 0.10, R, maxDist);
+    while (rayQueryProceedEXT(rq)) {}
+
+    vec3 reflCol;
+    float hitConf = 1.0;
+    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+        // Sky/cloud miss -> sample live mipmapped HDR cubemap + analytical sun disc highlight
+        reflCol = clamp(textureLod(uEnvCube, R, roughApprox * 4.5).rgb, 0.0, 4.0);
+        float sunLobe = pow(max(dot(R, sunDir), 0.0), mix(96.0, 12.0, roughApprox));
+        reflCol += sunCol * sunInt * sunLobe * (1.0 - roughApprox * 0.7) * 0.55;
+        hitConf = clamp(reflMask * 0.92, 0.15, 0.92);
+    } else {
+        float hitT = rayQueryGetIntersectionTEXT(rq, true);
+        int id = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+        RtMat m = uRtMats.mats[clamp(id, 0, 383)];
+        vec3 hitPos = origin + R * hitT;
+        float kind = m.baseKind.w;
+        // Shadow ray ONLY on close glossy hits (huge mobile RT speedup!)
+        float lit = 1.0;
+        if (hitT < 90.0 && reflMask > 0.45) {
+            lit = rtTraceShadow(hitPos + vec3(0.0, 0.24, 0.0), sunDir, 150.0, mask);
+        } else {
+            lit = 0.65;
+        }
+        vec3 amb = mix(ground, skyAmb, 0.72) * (kind == 4.0 ? 0.95 : 1.0);
+        vec3 sun = sunCol * sunInt * ((kind == 6.0 || kind == 7.0) ? 0.72 : 0.46) * lit;
+        reflCol = m.baseKind.rgb * (amb + sun);
+        if (kind == 6.0 || kind == 7.0) {
+            reflCol += clamp(textureLod(uEnvCube, normalize(vec3(R.x, abs(R.y) + 0.25, R.z)), 0.7).rgb, 0.0, 2.5) * 0.44;
+        }
+        reflCol = applyAerialFog(reflCol, hitPos, origin, sunDir, sunCol, fogCol, fogDens);
+        hitConf = clamp(reflMask, 0.18, 1.0);
+    }
+
+    imageStore(uOutImg, px, vec4(clamp(reflCol, 0.0, 6.0), hitConf));
+}

@@ -22,6 +22,9 @@ public:
     void shutdown(VkContext& vk);
     void onResize(VkContext& vk, uint32_t w, uint32_t h);
     void tickAndRender(VkContext& vk, float dt, uint32_t swapImgIdx);
+    bool wantsGeneratedPresent() const { return pendingHeldFrame_ && hudSnap_.frameGenOn && renderer_.fgReady() && !hudSnap_.paused; }
+    void renderHeldFrame(VkContext& vk, float dt, uint32_t swapImgIdx);
+    bool dumpFgMidForTest(VkContext& vk, uint32_t swapImgIdx) { return renderer_.copyFgMidToSwapchain(vk, swapImgIdx, hud_); }
 
     void onPointerDown(int32_t pointerId, float x, float y);
     void onPointerMove(int32_t pointerId, float x, float y);
@@ -90,6 +93,8 @@ private:
     float timeSec_ = 0.0f, toastTimer_ = 0.0f, fpsAcc_ = 0.0f;
     int fpsN_ = 0;
     bool qualityDirty_ = false;
+    bool fsrDirty_ = false;
+    bool pendingHeldFrame_ = false;
     bool resizeDirty_ = false;
     uint32_t pendingW_ = 1280, pendingH_ = 720;
 };

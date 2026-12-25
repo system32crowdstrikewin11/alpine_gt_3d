@@ -35,6 +35,8 @@ private:
     double engPhase1_ = 0.0, engPhase2_ = 0.0;
     double bgmTime_ = 0.0;
     double chimePhase_ = 0.0;
+    float splashLpL_ = 0.0f, splashLpR_ = 0.0f;
+    float splashHpL_ = 0.0f, splashHpR_ = 0.0f;
     uint32_t noiseRng_ = 223344u;
     float sampleRate_ = 48000.0f;
     void* stream_ = nullptr; // AAudioStream* on Android

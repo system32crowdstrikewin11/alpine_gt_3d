@@ -39,6 +39,12 @@ struct alignas(16) GlobalUBO {
     Vec4 uSsaoSamples[24];
     Vec4 uWaterWakePosStr; // xyz = wake world pos, w = wake intensity 0..1
     Vec4 uRtParams;        // x = rtActive, y = ssrActive, z = rtQuality, w = carWaterDepth
+    Mat4 uPrevVP;          // un-jittered previous frame view-projection
+    Vec4 uJitterParams;    // xy = curr jitter NDC, zw = prev jitter NDC
+    Vec4 uFsrParams;       // x = renderW, y = renderH, z = outW, w = outH
+    Vec4 uPrevCarPosWet;   // xyz = prev car pos, w = car.wetness (0..1)
+    Vec4 uWakeNodes[6];    // xyz = wake world pos, w = strength (0..1)
+    Vec4 uRtExtra;         // x = rtMode (0=OFF,1=HW,2=CS), y = fsrMode (0..3), z = frameIndexF, w = prevValid
 };
 
 struct alignas(16) DrawPush {
@@ -142,6 +148,8 @@ public:
     VkFormat depthFormat = VK_FORMAT_D24_UNORM_S8_UINT;
     bool hdrSupported = false;
     bool hdrMipSupported = false;
+    bool storageHdrSupported = false;
+    bool storageRg16fSupported = false;
     bool rtSupported = false;
     uint32_t asScratchAlign = 64;
     uint32_t apiVersionUsed = VK_API_VERSION_1_1;
@@ -187,6 +195,7 @@ public:
 
     VkShaderModule loadShaderModule(const PlatformIO& io, const char* filename);
     VkPipeline createPipeline(const PlatformIO& io, const PipelineDesc& desc);
+    VkPipeline createComputePipeline(const PlatformIO& io, const char* compSpv, VkPipelineLayout layout);
     VkRenderPass createRenderPass(VkFormat colorFmt, bool hasColor, VkImageLayout colorFinal,
                                   VkFormat depthFmt, bool hasDepth, VkImageLayout depthFinal,
                                   bool clearColor = true, bool clearDepth = true,

@@ -20,6 +20,18 @@ inline float riverCenterZ(float x) {
     return 338.0f + std::sin((x - 160.0f) * 0.0085f) * 42.0f + std::cos(x * 0.017f) * 18.0f;
 }
 
+inline Vec2 riverCurrentDir(float x) {
+    // River flows toward the Alpine Lake (-X direction) along the meandering channel
+    float dzdx = std::cos((x - 160.0f) * 0.0085f) * 0.357f - std::sin(x * 0.017f) * 0.306f;
+    float invL = 1.0f / std::max(std::hypot(-1.0f, -dzdx), 1e-4f);
+    return {-invL, -dzdx * invL};
+}
+
+inline float riverWaveHeight(float x, float z, float t) {
+    return kLakeY + 0.018f * std::sin(x * 0.24f + t * 3.8f) * std::cos(z * 0.18f - t * 2.1f)
+                  + 0.010f * std::sin((x - z * 0.6f) * 0.55f + t * 6.4f);
+}
+
 struct TrackSample {
     Vec3 pos, tan, right, up;
     float s = 0, frac = 0, curv = 0;

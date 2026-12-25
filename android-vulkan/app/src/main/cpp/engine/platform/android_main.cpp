@@ -187,7 +187,11 @@ extern "C" void android_main(android_app* app) {
             gResetDt = false;
             uint32_t imgIdx = 0;
             if (gVk.beginFrame(imgIdx)) {
-                gApp->tickAndRender(gVk, dt, imgIdx);
+                if (gApp->wantsGeneratedPresent()) {
+                    gApp->renderHeldFrame(gVk, dt, imgIdx);
+                } else {
+                    gApp->tickAndRender(gVk, dt, imgIdx);
+                }
                 if (!gVk.endFrame(imgIdx) && gHasWindow && app->window) {
                     int32_t iw = ANativeWindow_getWidth(app->window);
                     int32_t ih = ANativeWindow_getHeight(app->window);

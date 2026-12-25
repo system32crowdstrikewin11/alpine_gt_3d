@@ -34,6 +34,12 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uSsaoSamples[24];
     vec4 uWaterWakePosStr;
     vec4 uRtParams;
+    mat4 uPrevVP;
+    vec4 uJitterParams;
+    vec4 uFsrParams;
+    vec4 uPrevCarPosWet;
+    vec4 uWakeNodes[6];
+    vec4 uRtExtra;
 } g;
 
 layout(push_constant) uniform DrawPush {
@@ -191,9 +197,9 @@ void main() {
     float NdotV = max(dot(N, V), 0.001);
     float shadow = 1.0;
 #ifdef USE_RAY_QUERY
-    if (g.uRtParams.x > 0.5 && isCubePass < 0.5 && distCam < 140.0) {
+    if (g.uRtParams.x > 0.5 && g.uRtParams.z > 0.5 && isCubePass < 0.5 && distCam < 95.0) {
         rayQueryEXT rq;
-        rayQueryInitializeEXT(rq, uTLAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFFu, vWPos + N * 0.22, 0.08, sunDir, 220.0);
+        rayQueryInitializeEXT(rq, uTLAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFFu, vWPos + N * 0.22, 0.08, sunDir, 150.0);
         while (rayQueryProceedEXT(rq)) {}
         shadow = (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) ? 1.0 : 0.0;
     } else {
@@ -219,6 +225,14 @@ void main() {
         direct += sunColor * vec3(0.65, 0.95, 0.90) * evalCaustics(vWPos.xz, time) * cMask * max(N.y, 0.25) * 0.65;
     }
     vec3 col = baseCol * (direct + amb) + sssTint * sunInt * smoothstep(-0.04, 0.06, sunDir.y) * sssAmt * 0.48;
+
+    // Wet shoreline & riverbed boulder Fresnel water sheen
+    if (useAlphaTex == 2 && vWPos.y < waterY + 1.15) {
+        float wetB = smoothstep(1.15, 0.0, vWPos.y - waterY);
+        col *= mix(1.0, 0.62, wetB);
+        float fresW = pow(max(1.0 - NdotV, 1e-6), 4.0) * wetB;
+        col += mix(horizon, sunColor, 0.35) * fresW * 0.45;
+    }
 
     if (isGrass == 0 && useAlphaTex != 1) {
         float fresRim = pow(max(1.0 - NdotV, 1e-6), 3.6);

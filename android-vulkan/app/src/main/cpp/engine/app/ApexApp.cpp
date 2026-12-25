@@ -21,11 +21,13 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     hud_.init(vk);
     if (!renderer_.init(vk, io_, track_, world_, forest_, carMeshes_)) return false;
     hudSnap_.rtSupported = renderer_.rtReady();
-    hudSnap_.rtOn = renderer_.rtReady();
+    hudSnap_.computeSupported = renderer_.computeReady();
+    hudSnap_.rtMode = renderer_.rtReady() ? 1 : (renderer_.computeReady() ? 2 : 0);
+    hudSnap_.rtOn = hudSnap_.rtMode > 0;
     if (enableAudio) audio_.init();
     updateCamera(1.0f);
-    APEX_LOGI("ApexEngine initialized (%.0fm track, Vulkan %s, RT=%d)",
-              track_.totalLen, vk.gpuName.c_str(), hudSnap_.rtSupported ? 1 : 0);
+    APEX_LOGI("ApexEngine initialized (%.0fm track, Vulkan %s, HW-RT=%d, CS-RT/FSR3/FG=%d)",
+              track_.totalLen, vk.gpuName.c_str(), hudSnap_.rtSupported ? 1 : 0, hudSnap_.computeSupported ? 1 : 0);
     return true;
 }
 
@@ -176,8 +178,29 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
             hudSnap_.cloudsOn = !hudSnap_.cloudsOn; showToast(hudSnap_.cloudsOn ? "3D CLOUDS ON" : "3D CLOUDS OFF");
             break;
         case UIAction::ToggleRT:
-            if (!hudSnap_.rtSupported) { showToast("RAY QUERY RT NOT SUPPORTED ON GPU"); }
-            else { hudSnap_.rtOn = !hudSnap_.rtOn; showToast(hudSnap_.rtOn ? "RAY QUERY RT ON" : "RAY QUERY RT OFF"); }
+            if (hudSnap_.rtSupported) {
+                hudSnap_.rtMode = (hudSnap_.rtMode + 1) % 3; // HW -> CS -> OFF -> HW
+            } else if (hudSnap_.computeSupported) {
+                hudSnap_.rtMode = (hudSnap_.rtMode == 2) ? 0 : 2; // CS -> OFF -> CS
+            } else {
+                hudSnap_.rtMode = 0;
+            }
+            hudSnap_.rtOn = hudSnap_.rtMode > 0;
+            showToast(hudSnap_.rtMode == 1 ? "RT: HARDWARE RAY QUERY" : (hudSnap_.rtMode == 2 ? "RT: COMPUTE SHADER FALLBACK" : "RT: OFF"));
+            break;
+        case UIAction::ToggleFSR: {
+            if (!hudSnap_.computeSupported) { showToast("FSR3 REQUIRES COMPUTE SHADERS"); break; }
+            hudSnap_.fsrMode = (hudSnap_.fsrMode + 1) % 4;
+            fsrDirty_ = true;
+            const char* msgs[] = {"FSR3: OFF (NATIVE)", "FSR3: QUALITY (1.5X)", "FSR3: BALANCED (1.7X)", "FSR3: PERFORMANCE (2.0X)"};
+            showToast(msgs[hudSnap_.fsrMode]);
+            break;
+        }
+        case UIAction::ToggleFG:
+            if (!hudSnap_.computeSupported) { showToast("FRAME GEN REQUIRES COMPUTE"); break; }
+            hudSnap_.frameGenOn = !hudSnap_.frameGenOn;
+            pendingHeldFrame_ = false;
+            showToast(hudSnap_.frameGenOn ? "FSR3 FRAME GEN ON (2X)" : "FSR3 FRAME GEN OFF");
             break;
         case UIAction::ToggleSSR:
             hudSnap_.ssrOn = !hudSnap_.ssrOn; showToast(hudSnap_.ssrOn ? "SSR ON" : "SSR OFF");
@@ -393,14 +416,23 @@ void ApexApp::setStateForCapture(int gameState, int todIdx, bool corrMode, bool 
     updateCamera(1.0f);
 }
 
+void ApexApp::renderHeldFrame(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
+    float dt = clampf(rawDt, 0.001f, 0.05f);
+    fpsAcc_ += dt; fpsN_++;
+    if (fpsAcc_ >= 0.45f) { hudSnap_.fps = (float)fpsN_ / fpsAcc_; fpsAcc_ = 0.0f; fpsN_ = 0; }
+    // Rebuild crisp native HUD over the held real frame N (zero 3D rendering cost!)
+    hud_.build((float)vk.swapExtent.width, (float)vk.swapExtent.height, hudSnap_, car_, track_, traffic_, fit_, tune_);
+    hud_.upload(vk);
+    renderer_.renderGeneratedPresent(vk, swapImgIdx, hud_);
+    pendingHeldFrame_ = false;
+}
+
 void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
     float dt = clampf(rawDt, 0.001f, 0.05f);
-    if (resizeDirty_ || qualityDirty_) {
-        float scale = hudSnap_.quality == 2 ? 1.0f : (hudSnap_.quality == 1 ? 0.95f : 0.80f);
-        uint32_t rw = (uint32_t)(vk.swapExtent.width * scale);
-        uint32_t rh = (uint32_t)(vk.swapExtent.height * scale);
-        renderer_.resizeTargets(vk, rw, rh, hudSnap_.quality);
-        resizeDirty_ = qualityDirty_ = false;
+    if (resizeDirty_ || qualityDirty_ || fsrDirty_) {
+        renderer_.resizeTargets(vk, vk.swapExtent.width, vk.swapExtent.height, hudSnap_.quality, hudSnap_.fsrMode);
+        resizeDirty_ = qualityDirty_ = fsrDirty_ = false;
+        pendingHeldFrame_ = false;
     }
 
     // Consume any SAF model import handed off from Android Java UI thread
@@ -436,7 +468,9 @@ void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
         in.handbrake = keySpace_;
         in.boost = (keyShift_ || hudSnap_.nosPressed);
         stepSimOnly(dt, in);
-        float splashSfx = car_.inWater ? clampf(car_.waterDepth * 3.5f * (0.25f + car_.speed / 120.0f), 0.0f, 1.0f) : 0.0f;
+        float baseSplash = car_.inWater ? clampf(car_.waterDepth * 3.8f * (0.28f + car_.speed / 110.0f), 0.0f, 1.0f) : 0.0f;
+        float wetHiss = (!car_.inWater && car_.wetness > 0.12f) ? car_.wetness * clampf(car_.speed / 180.0f, 0.0f, 0.28f) : 0.0f;
+        float splashSfx = clampf(baseSplash + car_.entrySplash * 0.55f + wetHiss, 0.0f, 1.0f);
         audio_.update(car_.rpm, car_.speed, in.gas > 0 ? in.gas : (in.brk > 0 && car_.vForward < -0.4f ? 0.5f : 0.0f),
                       car_.slip, hudSnap_.gameState == 1, tune_.enginePitch, splashSfx);
     }
@@ -458,8 +492,11 @@ void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
     rs.quality = hudSnap_.quality;
     rs.aoOn = hudSnap_.aoOn;
     rs.cloudsOn = hudSnap_.cloudsOn;
-    rs.rtOn = hudSnap_.rtOn;
+    rs.rtOn = hudSnap_.rtMode > 0;
+    rs.rtMode = hudSnap_.rtMode;
     rs.ssrOn = hudSnap_.ssrOn;
+    rs.fsrMode = hudSnap_.fsrMode;
+    rs.frameGenOn = hudSnap_.frameGenOn;
     rs.corrMode = hudSnap_.corrMode;
     rs.timeTrial = hudSnap_.timeTrial;
     rs.racing = (hudSnap_.gameState == 1);
@@ -470,6 +507,7 @@ void ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
 
     renderer_.renderFrame(vk, swapImgIdx, rs, car_, fit_, customCar_ ? &(*customCar_) : nullptr,
                           traffic_, smoke_, world_, forest_, carMeshes_, tex_, hud_);
+    pendingHeldFrame_ = hudSnap_.frameGenOn && renderer_.fgReady() && !hudSnap_.paused;
 }
 
 } // namespace apex

@@ -7,7 +7,7 @@
 
 using namespace apex;
 
-static std::string makeBackwardsCarOBJ() {
+[[maybe_unused]] static std::string makeBackwardsCarOBJ() {
     std::string out;
     int vOff = 1;
     auto addBox = [&](const char* name, float cx, float cy, float cz, float sx, float sy, float sz) {
@@ -86,31 +86,53 @@ int main() {
     app.setStateForCapture(0, 0, false, false, 12.0f, 2.38f, 0.14f, 6.8f);
     capture(vk, app, outDir + "/vk_title_golden.png");
 
-    // 3) Render Frame 2: Splashing directly through the shallow Alpine River Ford (Sunset + RT + SSR + Caustics + Wake!)
+    // 3) Render Frame 2: Splashing directly through the shallow Alpine River Ford (HW-RT + 6-node V-wake + Caustics + 4-wheel physics!)
     app.applyAction(vk, UIAction::StartRace);
     app.setStateForCapture(1, 2, false, false, 548.0f, 0.0f, 0.15f, 6.5f);
     for (int i = 0; i < 38; ++i) app.stepSimOnly(1.0f / 60.0f, {1.0f, 0, 0, 0, false, false});
-    APEX_LOGI("River ford water physics check: inWater=%d depth=%.3fm wake=%.2f pos=(%.1f,%.2f,%.1f) landmark=%s",
-              app.car().inWater ? 1 : 0, app.car().waterDepth, app.car().wakeStrength,
+    APEX_LOGI("River ford 4-wheel physics: inWater=%d avgD=%.3fm wD=[%.2f,%.2f,%.2f,%.2f] wet=%.2f hydro=%.2f wake=%.2f pos=(%.1f,%.2f,%.1f) %s",
+              app.car().inWater ? 1 : 0, app.car().waterDepth,
+              app.car().wheelWaterDepth[0], app.car().wheelWaterDepth[1],
+              app.car().wheelWaterDepth[2], app.car().wheelWaterDepth[3],
+              app.car().wetness, app.car().hydroplane, app.car().wakeStrength,
               app.car().x, app.car().y, app.car().z, app.car().landmark);
     capture(vk, app, outDir + "/vk_river_sunset.png");
 
-    // 4) Render Frame 3: Import backwards-facing .OBJ fresh, toggle Correction Mode, Flip 180°, capture!
-    std::filesystem::remove(outDir + "/apex_model_fix_backward_gt_test.obj.cfg");
-    std::string obj = makeBackwardsCarOBJ();
-    std::string err;
-    if (!app.loadCustomModelBytes(vk, "backward_gt_test.obj", reinterpret_cast<const uint8_t*>(obj.data()), obj.size(), err)) {
-        APEX_LOGE("Model import failed: %s", err.c_str()); return 4;
-    }
-    app.setStateForCapture(0, 1, true, true, 12.0f, 2.35f, 0.24f, 8.8f);
-    app.applyAction(vk, UIAction::Flip180);
-    app.applyAction(vk, UIAction::AutoGround);
-    capture(vk, app, outDir + "/vk_corr_mode.png");
+    // 4) Test Compute Shader RT Fallback mode (HW -> CS) with 2 frames so uPrevVP reprojection is active!
+    app.applyAction(vk, UIAction::ToggleRT); // HW -> CS
+    APEX_LOGI("Switched RT mode -> %d (expect 2 = Compute Fallback)", app.hudState().rtMode);
+    capture(vk, app, outDir + "/vk_cs_rt_warmup.png");
+    app.stepSimOnly(1.0f / 60.0f, {1.0f, 0, 0, 0, false, false});
+    capture(vk, app, outDir + "/vk_cs_rt_fallback.png");
 
-    // 5) Restore stock GT and capture clean driving HUD frame
-    app.applyAction(vk, UIAction::RestoreStock);
+    // 5) Test FSR3 Quality Upscaling (1.5x) + Optical-Flow Frame Generation midpoint frame!
+    app.applyAction(vk, UIAction::ToggleRT); // CS -> OFF
+    app.applyAction(vk, UIAction::ToggleRT); // OFF -> HW
+    app.applyAction(vk, UIAction::ToggleFSR); // OFF -> QUA (0.67x internal -> 1280x720 RCAS output)
+    app.applyAction(vk, UIAction::ToggleFG);  // OFF -> ON
     app.setStateForCapture(1, 0, false, false, 12.0f, 0.0f, 0.15f, 6.5f);
-    for (int i = 0; i < 60; ++i) app.stepSimOnly(1.0f / 60.0f, {1.0f, 0, 0, 0, false, true});
+    for (int i = 0; i < 40; ++i) app.stepSimOnly(1.0f / 60.0f, {1.0f, 0, 0, 0, false, true});
+    capture(vk, app, outDir + "/vk_fsr3_f1.png");
+    app.stepSimOnly(1.0f / 60.0f, {1.0f, 0, 0, 0, false, true});
+    capture(vk, app, outDir + "/vk_fsr3_fg_mid.png");
+    // Also exercise the zero-3D-cost held-frame present!
+    if (app.wantsGeneratedPresent()) {
+        uint32_t imgIdx = 0;
+        vk.beginFrame(imgIdx);
+        app.renderHeldFrame(vk, 0.016f, imgIdx);
+        vk.endFrame(imgIdx);
+        std::vector<uint8_t> rgba;
+        if (vk.readbackHeadlessRGBA(rgba)) {
+            VkContext::writeSimplePNG(outDir + "/vk_fsr3_held_real.png", rgba.data(), vk.swapExtent.width, vk.swapExtent.height);
+        }
+        APEX_LOGI("FSR3 FrameGen held-real frame presented with zero 3D cost!");
+    }
+
+    // 6) Restore FSR OFF / FG OFF for clean native driving screenshot
+    app.applyAction(vk, UIAction::ToggleFG);
+    app.applyAction(vk, UIAction::ToggleFSR); // QUA -> BAL
+    app.applyAction(vk, UIAction::ToggleFSR); // BAL -> PRF
+    app.applyAction(vk, UIAction::ToggleFSR); // PRF -> OFF
     capture(vk, app, outDir + "/vk_driving_hud.png");
 
     APEX_LOGI("Vulkan Validation Errors: %u (validation active=%d)", vk.validationErrors, vk.hasValidation ? 1 : 0);

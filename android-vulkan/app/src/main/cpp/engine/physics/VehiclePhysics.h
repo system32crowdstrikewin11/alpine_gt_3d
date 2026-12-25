@@ -29,7 +29,8 @@ struct TrafficCar {
 
 struct SmokePuff {
     float x, y, z, age, life, size;
-    int kind = 0; // 0 = tire smoke, 1 = water splash / rooster-tail spray
+    int kind = 0; // 0 = tire smoke, 1 = water splash / rooster-tail spray, 2 = wet-tire road mist
+    float vx = 0.0f, vy = 0.0f, vz = 0.0f;
 };
 
 struct VehicleInput {
@@ -52,8 +53,17 @@ struct CarState {
     float impactCd = 0;
     bool inWater = false;
     float waterDepth = 0.0f;
+    float wheelWaterDepth[4]{0.0f, 0.0f, 0.0f, 0.0f}; // FL, FR, RL, RR
+    float wetness = 0.0f;      // 0..1 residual tire wetness (dries over ~6s on asphalt)
+    float hydroplane = 0.0f;   // 0..1 dynamic hydroplane slip factor
+    float entrySplash = 0.0f;  // 0..1 punchy splash slam impulse on water entry
     float wakeStrength = 0.0f;
     Vec3 wakePos{505.0f, 0.0f, 335.0f};
+    static constexpr int kWakeNodeCount = 6;
+    Vec4 wakeNodes[kWakeNodeCount]{}; // xyz = pos, w = strength (0..1)
+    float wakeEmitTimer = 0.0f;
+    int wakeCursor = 0;
+    float waterSimTime = 0.0f;
     float s = 0;
     int lap = 1, maxLap = 3, nextCp = 1;
     float raceTime = 0, lapStart = 0, bestLap = 0, peakSpeed = 0;

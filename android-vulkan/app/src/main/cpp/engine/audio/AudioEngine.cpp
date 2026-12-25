@@ -91,7 +91,6 @@ void AudioEngine::renderPCM(float* out, int32_t numFrames) {
         {196.0f, 246.94f, 293.66f, 392.0f},
     };
 
-    float splashLpL = 0.0f, splashLpR = 0.0f;
     for (int32_t i = 0; i < numFrames; ++i) {
         if (paused) { out[i*2] = out[i*2+1] = 0.0f; continue; }
         float sL = 0.0f, sR = 0.0f;
@@ -118,10 +117,14 @@ void AudioEngine::renderPCM(float* out, int32_t numFrames) {
                     float wnL = ((float)(noiseRng_ & 0xFFFFu) / 32768.0f) - 1.0f;
                     noiseRng_ = noiseRng_ * 1664525u + 1013904223u;
                     float wnR = ((float)(noiseRng_ & 0xFFFFu) / 32768.0f) - 1.0f;
-                    splashLpL = splashLpL * 0.82f + wnL * 0.18f;
-                    splashLpR = splashLpR * 0.82f + wnR * 0.18f;
-                    sL += splashLpL * wsp * 0.24f;
-                    sR += splashLpR * wsp * 0.24f;
+                    splashLpL_ = splashLpL_ * 0.78f + wnL * 0.22f;
+                    splashLpR_ = splashLpR_ * 0.78f + wnR * 0.22f;
+                    splashHpL_ = splashHpL_ * 0.96f + splashLpL_ * 0.04f;
+                    splashHpR_ = splashHpR_ * 0.96f + splashLpR_ * 0.04f;
+                    float rushL = splashLpL_ - splashHpL_ * 0.65f;
+                    float rushR = splashLpR_ - splashHpR_ * 0.65f;
+                    sL += rushL * wsp * 0.30f;
+                    sR += rushR * wsp * 0.30f;
                 }
             }
             if (cRem > 0.0f) {

@@ -150,7 +150,7 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
         // ---- TITLE SCREEN ----
         pushText(24, 20, 4.4f, "APEX PASS", {0.0f,0.0f,0.0f,0.52f});
         pushText(22, 18, 4.4f, "APEX PASS", {1,1,1,0.99f});
-        const char* sub = hs.rtSupported ? "ALPINE HIGHWAY GT * VULKAN RAY QUERY RT" : "ALPINE HIGHWAY GT * VULKAN ULTRA";
+        const char* sub = hs.rtSupported ? "ALPINE GT * HW RT + FSR3 + FG" : (hs.computeSupported ? "ALPINE GT * COMPUTE RT + FSR3 + FG" : "ALPINE HIGHWAY GT * VULKAN ULTRA");
         pushText(25.5f, 63.5f, 1.55f, sub, {0.0f,0.0f,0.0f,0.50f});
         pushText(24, 62, 1.55f, sub, {0.95f,0.97f,1.0f,0.94f});
 
@@ -161,38 +161,41 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
             pushButton(W - 190, 18, 86, 30, hs.paused ? "RESUME" : "PHOTO", hs.paused, UIAction::TogglePause);
         }
 
-        // Bottom glass config bar
-        float cw = std::min(780.0f, W - 238.0f), ch = 122.0f, cx = 18.0f, cy = H - ch - 18.0f;
-        pushRect(cx, cy, cw, ch, {0.03f,0.05f,0.09f,0.72f}, 14.0f, 1.1f, 0.26f);
-        pushText(cx + 14, cy + 10, 1.15f, "MODE", {0.72f,0.78f,0.88f,0.88f});
-        pushButton(cx + 14, cy + 25, 92, 32, "TIME TRIAL", hs.timeTrial, UIAction::StartRace);
-        pushButton(cx + 112, cy + 25, 86, 32, "CRUISE", !hs.timeTrial, UIAction::StartCruise);
+        // Bottom glass config bar (expanded cleanly for RT mode, FSR3 & FG pills)
+        float cw = std::min(786.0f, W - 232.0f), ch = 128.0f, cx = 16.0f, cy = H - ch - 16.0f;
+        pushRect(cx, cy, cw, ch, {0.03f,0.05f,0.09f,0.74f}, 14.0f, 1.1f, 0.26f);
+        pushText(cx + 12, cy + 10, 1.1f, "MODE", {0.72f,0.78f,0.88f,0.88f});
+        pushButton(cx + 12, cy + 25, 88, 32, "TIME TRIAL", hs.timeTrial, UIAction::StartRace);
+        pushButton(cx + 105, cy + 25, 76, 32, "CRUISE", !hs.timeTrial, UIAction::StartCruise);
 
-        pushText(cx + 210, cy + 10, 1.15f, "SKY ATMOSPHERE", {0.72f,0.78f,0.88f,0.88f});
+        pushText(cx + 190, cy + 10, 1.1f, "SKY ATMOSPHERE", {0.72f,0.78f,0.88f,0.88f});
         for (int ti = 0; ti < 4; ++ti) {
-            pushButton(cx + 210 + ti * 74.0f, cy + 25, 68, 32, todNames[ti], hs.todIdx == ti, UIAction::CycleTod, ti);
+            pushButton(cx + 190 + ti * 70.0f, cy + 25, 65, 32, todNames[ti], hs.todIdx == ti, UIAction::CycleTod, ti);
         }
 
-        pushText(cx + 518, cy + 10, 1.15f, "QUALITY", {0.72f,0.78f,0.88f,0.88f});
+        pushText(cx + 478, cy + 10, 1.1f, "QUALITY", {0.72f,0.78f,0.88f,0.88f});
         const char* qn[] = {"BAL", "HIGH", "ULT"};
         for (int qi = 0; qi < 3; ++qi) {
-            pushButton(cx + 518 + qi * 64.0f, cy + 25, 58, 32, qn[qi], hs.quality == qi, UIAction::SelectQual, qi);
+            pushButton(cx + 478 + qi * 56.0f, cy + 25, 51, 32, qn[qi], hs.quality == qi, UIAction::SelectQual, qi);
         }
+        pushButton(cx + 650, cy + 25, 124, 32, "GARAGE & TUNE", hs.garageOpen, UIAction::ToggleGarage);
 
-        pushText(cx + 14, cy + 66, 1.15f, "CAR FINISH", {0.72f,0.78f,0.88f,0.88f});
+        pushText(cx + 12, cy + 68, 1.1f, "FINISH", {0.72f,0.78f,0.88f,0.88f});
         for (int pi = 0; pi < 6; ++pi) {
             Vec3 pc = kCarPaints[pi].base;
-            float sx = cx + 14 + pi * 34.0f, sy = cy + 82;
-            pushRect(sx, sy, 26, 26, {pc.x,pc.y,pc.z,1.0f}, 13.0f,
+            float sx = cx + 12 + pi * 30.0f, sy = cy + 85;
+            pushRect(sx, sy, 24, 24, {pc.x,pc.y,pc.z,1.0f}, 12.0f,
                      hs.paintIdx == pi ? 2.5f : 1.0f, hs.paintIdx == pi ? 0.96f : 0.40f);
-            hits_.push_back({sx * s, sy * s, 26.0f * s, 26.0f * s, UIAction::SelectPaint, pi});
+            hits_.push_back({sx * s, sy * s, 24.0f * s, 24.0f * s, UIAction::SelectPaint, pi});
         }
-        const char* rtLbl = !hs.rtSupported ? "RT: N/A" : (hs.rtOn ? "RT: ON" : "RT: OFF");
-        pushButton(cx + 226, cy + 74, 86, 34, rtLbl, hs.rtSupported && hs.rtOn, UIAction::ToggleRT, 0, emerald);
-        pushButton(cx + 318, cy + 74, 82, 34, hs.ssrOn ? "SSR: ON" : "SSR: OFF", hs.ssrOn, UIAction::ToggleSSR, 0, emerald);
-        pushButton(cx + 406, cy + 74, 96, 34, hs.cloudsOn ? "CLOUDS" : "NO CLD", hs.cloudsOn, UIAction::ToggleClouds);
-        pushButton(cx + 508, cy + 74, 96, 34, hs.bgmMuted ? "BGM OFF" : "BGM ON", !hs.bgmMuted, UIAction::ToggleBgm);
-        pushButton(cx + 610, cy + 74, 152, 34, "GARAGE & TUNE", hs.garageOpen, UIAction::ToggleGarage);
+        const char* rtLbl = hs.rtMode == 1 ? "RT: HW" : (hs.rtMode == 2 ? "RT: CS" : "RT: OFF");
+        const char* fsrLbls[] = {"FSR: OFF", "FSR: QUA", "FSR: BAL", "FSR: PRF"};
+        pushButton(cx + 198, cy + 78, 86, 34, rtLbl, hs.rtMode > 0, UIAction::ToggleRT, 0, emerald);
+        pushButton(cx + 289, cy + 78, 96, 34, fsrLbls[std::clamp(hs.fsrMode, 0, 3)], hs.fsrMode > 0, UIAction::ToggleFSR, 0, emerald);
+        pushButton(cx + 390, cy + 78, 80, 34, hs.frameGenOn ? "FG: ON" : "FG: OFF", hs.frameGenOn, UIAction::ToggleFG, 0, emerald);
+        pushButton(cx + 475, cy + 78, 86, 34, hs.ssrOn ? "SSR: ON" : "SSR: OFF", hs.ssrOn, UIAction::ToggleSSR, 0, emerald);
+        pushButton(cx + 566, cy + 78, 96, 34, hs.cloudsOn ? "CLOUDS" : "NO CLD", hs.cloudsOn, UIAction::ToggleClouds);
+        pushButton(cx + 667, cy + 78, 107, 34, hs.bgmMuted ? "BGM OFF" : "BGM ON", !hs.bgmMuted, UIAction::ToggleBgm);
 
         // Start Driving CTA
         pushButton(W - 208, H - 86, 190, 68, "START DRIVING", true, hs.timeTrial ? UIAction::StartRace : UIAction::StartCruise, 0, amber);
@@ -223,23 +226,33 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
             pushText(202, 36, 1.72f, buf, {1,1,1,1});
         }
 
-        // Top-right HUD quick action pills
+        // Top-right HUD quick action pills (2 compact rows if needed so zero overlap with stats card!)
         float ax = W - 12.0f;
-        auto topBtn = [&](const char* lbl, float bw, bool act, UIAction a, Vec4 tint = {0.96f,0.62f,0.04f,0.88f}) {
+        auto topBtn = [&](const char* lbl, float bw, bool act, UIAction a, Vec4 tint = {0.96f,0.62f,0.04f,0.88f}, float rowY = 12.0f) {
             ax -= bw + 4.0f;
-            pushButton(ax, 12, bw, 34, lbl, act, a, 0, tint);
+            pushButton(ax, rowY, bw, 32, lbl, act, a, 0, tint);
         };
-        topBtn("MENU", 54, false, UIAction::Menu);
-        topBtn(hs.bgmMuted ? "BGM X" : "BGM", 50, !hs.bgmMuted, UIAction::ToggleBgm);
-        topBtn(hs.sfxMuted ? "SFX X" : "SFX", 50, !hs.sfxMuted, UIAction::ToggleSfx);
-        topBtn(hs.paused ? "PLAY" : "PAUSE", 56, hs.paused, UIAction::TogglePause);
-        topBtn("TUNE", 52, hs.garageOpen, UIAction::ToggleGarage);
-        topBtn(todNames[hs.todIdx], 66, false, UIAction::CycleTod);
-        topBtn(camNames[hs.camMode], 58, false, UIAction::CycleCam);
-        topBtn(hs.aoOn ? "AO" : "AO X", 40, hs.aoOn, UIAction::ToggleAO);
-        topBtn(hs.ssrOn ? "SSR" : "SSR X", 48, hs.ssrOn, UIAction::ToggleSSR, emerald);
-        topBtn(!hs.rtSupported ? "RT-" : (hs.rtOn ? "RT" : "RT X"), 46, hs.rtSupported && hs.rtOn, UIAction::ToggleRT, emerald);
-        topBtn("RST", 42, false, UIAction::Respawn);
+        topBtn("MENU", 52, false, UIAction::Menu);
+        topBtn(hs.bgmMuted ? "BGM X" : "BGM", 48, !hs.bgmMuted, UIAction::ToggleBgm);
+        topBtn(hs.sfxMuted ? "SFX X" : "SFX", 48, !hs.sfxMuted, UIAction::ToggleSfx);
+        topBtn(hs.paused ? "PLAY" : "PAUSE", 54, hs.paused, UIAction::TogglePause);
+        topBtn("TUNE", 50, hs.garageOpen, UIAction::ToggleGarage);
+        topBtn(todNames[hs.todIdx], 64, false, UIAction::CycleTod);
+        topBtn(camNames[hs.camMode], 54, false, UIAction::CycleCam);
+        topBtn("RST", 40, false, UIAction::Respawn);
+
+        // Compact second row for RT / FSR3 / FG / AO / live FPS badge
+        ax = W - 12.0f;
+        std::snprintf(buf, sizeof(buf), "%dFPS", (int)std::round(hs.fps));
+        ax -= 56.0f;
+        pushRect(ax, 48.0f, 52.0f, 28.0f, glass, 8.0f, 1.0f, 0.24f);
+        pushText(ax, 57.0f, 1.1f, buf, cream, true, 52.0f);
+        const char* rtS = hs.rtMode == 1 ? "RT:HW" : (hs.rtMode == 2 ? "RT:CS" : "RT:0");
+        const char* fsrS[] = {"FSR:0", "FSR:Q", "FSR:B", "FSR:P"};
+        topBtn(hs.aoOn ? "AO" : "AO X", 44, hs.aoOn, UIAction::ToggleAO, amber, 48.0f);
+        topBtn(hs.frameGenOn ? "FG:ON" : "FG:0", 54, hs.frameGenOn, UIAction::ToggleFG, emerald, 48.0f);
+        topBtn(fsrS[std::clamp(hs.fsrMode, 0, 3)], 58, hs.fsrMode > 0, UIAction::ToggleFSR, emerald, 48.0f);
+        topBtn(rtS, 58, hs.rtMode > 0, UIAction::ToggleRT, emerald, 48.0f);
 
         // Bottom-left Minimap (cleanly lifted above large touch controls!)
         float liftY = hs.touchVisible ? 98.0f : 16.0f;

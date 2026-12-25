@@ -188,6 +188,15 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
     const VkFormatFeatureFlags blitReq = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     hdrMipSupported = (cmProps.optimalTilingFeatures & blitReq) == blitReq;
 
+    VkFormatProperties stHdrProps{};
+    vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_R16G16B16A16_SFLOAT, &stHdrProps);
+    const VkFormatFeatureFlags stReq = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    storageHdrSupported = (stHdrProps.optimalTilingFeatures & stReq) == stReq;
+
+    VkFormatProperties stRgProps{};
+    vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_R16G16_SFLOAT, &stRgProps);
+    storageRg16fSupported = (stRgProps.optimalTilingFeatures & stReq) == stReq;
+
     VkPhysicalDeviceProperties devProps{};
     vkGetPhysicalDeviceProperties(physicalDevice, &devProps);
     VkPhysicalDeviceFeatures availFeats{};
@@ -337,17 +346,18 @@ bool VkContext::createCommonObjects() {
     }
 
     std::vector<VkDescriptorPoolSize> sizes = {
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 48},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 192},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 256},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 32},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 48},
     };
     if (rtSupported) {
-        sizes.push_back({VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 8});
+        sizes.push_back({VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 12});
     }
     VkDescriptorPoolCreateInfo dpci{};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    dpci.maxSets = 96;
+    dpci.maxSets = 160;
     dpci.poolSizeCount = (uint32_t)sizes.size();
     dpci.pPoolSizes = sizes.data();
     if (vkCreateDescriptorPool(device, &dpci, nullptr, &descPool) != VK_SUCCESS) return false;
@@ -789,7 +799,20 @@ void VkContext::transitionImage(VkCommandBuffer cmd, VkImage img, VkImageAspectF
         srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT; dstStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     } else if (oldLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
         b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        srcStage = VK_PIPELINE_STAGE_TRANSFER_BIT; dstStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        srcStage = VK_PIPELINE_STAGE_TRANSFER_BIT; dstStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    } else if (newLayout == VK_IMAGE_LAYOUT_GENERAL) {
+        b.srcAccessMask = (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) ? 0
+                        : (oldLayout == VK_IMAGE_LAYOUT_GENERAL ? VK_ACCESS_SHADER_WRITE_BIT
+                        : (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT));
+        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        srcStage = (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+                 : (VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
+        dstStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    } else if (oldLayout == VK_IMAGE_LAYOUT_GENERAL && newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        srcStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        dstStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     } else {
         b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
         b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1158,6 +1181,23 @@ VkPipeline VkContext::createPipeline(const PlatformIO& io, const PipelineDesc& d
     if (r != VK_SUCCESS) APEX_LOGE("vkCreateGraphicsPipelines failed (%s): %d", desc.vertSpv, (int)r);
     vkDestroyShaderModule(device, vm, nullptr);
     if (fm) vkDestroyShaderModule(device, fm, nullptr);
+    return pipe;
+}
+
+VkPipeline VkContext::createComputePipeline(const PlatformIO& io, const char* compSpv, VkPipelineLayout layout) {
+    VkShaderModule cm = loadShaderModule(io, compSpv);
+    if (!cm) return VK_NULL_HANDLE;
+    VkPipelineShaderStageCreateInfo st{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    st.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    st.module = cm;
+    st.pName = "main";
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = st;
+    ci.layout = layout;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe);
+    if (r != VK_SUCCESS) APEX_LOGE("vkCreateComputePipelines failed (%s): %d", compSpv, (int)r);
+    vkDestroyShaderModule(device, cm, nullptr);
     return pipe;
 }
 

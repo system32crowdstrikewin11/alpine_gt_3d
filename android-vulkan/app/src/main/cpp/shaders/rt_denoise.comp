@@ -1,0 +1,63 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std140) uniform GlobalUBO {
+    mat4 uViewProj;
+    mat4 uInvVP;
+    mat4 uView;
+    mat4 uProj;
+    mat4 uInvProj;
+    mat4 uLightVP;
+    mat4 uReflVP;
+} g;
+
+layout(set = 1, binding = 0) uniform sampler2D uRawRefl;
+layout(set = 1, binding = 1) uniform sampler2D uDepth;
+layout(set = 1, binding = 2) uniform sampler2D uNormal;
+layout(set = 1, binding = 3, rgba16f) uniform writeonly image2D uOutDenoised;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOutDenoised);
+    if (px.x >= sz.x || px.y >= sz.y) return;
+
+    vec2 invSz = 1.0 / vec2(sz);
+    vec2 uv = (vec2(px) + 0.5) * invSz;
+    vec4 centerN = texture(uNormal, uv);
+    float mask = centerN.a;
+    if (mask < 0.04) {
+        imageStore(uOutDenoised, px, vec4(0.0));
+        return;
+    }
+
+    vec3 cN = normalize(centerN.xyz * 2.0 - 1.0);
+    float cD = texture(uDepth, uv).r;
+    vec4 cR = texture(uRawRefl, uv);
+
+    // 3x3 edge-aware bilateral denoise (preserves crisp car body creases & road lane boundaries)
+    vec3 sumCol = cR.rgb * 0.28;
+    float sumA = cR.a * 0.28;
+    float wSum = 0.28;
+    const float kw[3] = float[3](0.65, 1.0, 0.65);
+
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) continue;
+            vec2 suv = clamp(uv + vec2(float(x), float(y)) * invSz, vec2(0.001), vec2(0.999));
+            vec4 sN = texture(uNormal, suv);
+            if (sN.a < 0.03) continue;
+            float sD = texture(uDepth, suv).r;
+            float nDot = max(dot(cN, normalize(sN.xyz * 2.0 - 1.0)), 0.0);
+            float dDiff = abs(sD - cD);
+            float w = kw[x + 1] * kw[y + 1] * pow(nDot, 8.0) * exp(-dDiff * 950.0);
+            if (w > 0.001) {
+                vec4 sR = texture(uRawRefl, suv);
+                sumCol += sR.rgb * w;
+                sumA += sR.a * w;
+                wSum += w;
+            }
+        }
+    }
+    imageStore(uOutDenoised, px, vec4(sumCol / wSum, sumA / wSum));
+}

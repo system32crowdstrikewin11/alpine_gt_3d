@@ -1,0 +1,246 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std140) uniform GlobalUBO {
+    mat4 uViewProj;
+    mat4 uInvVP;
+    mat4 uView;
+    mat4 uProj;
+    mat4 uInvProj;
+    mat4 uLightVP;
+    mat4 uReflVP;
+    vec4 uCamPosTime;
+    vec4 uSunDirInt;
+    vec4 uSunColorExp;
+    vec4 uZenithCov;
+    vec4 uHorizonStar;
+    vec4 uGroundLamp;
+    vec4 uSkyAmbBoost;
+    vec4 uFogColorDens;
+    vec4 uCloudLitVol;
+    vec4 uCloudShadeSpd;
+    vec4 uCarPosWaterY;
+    vec4 uCarFwdClipY;
+    vec4 uCarRightHalfW;
+    vec4 uHlPos0HalfL;
+    vec4 uHlPos1Boost;
+    vec4 uHlDirSkipCum;
+    vec4 uInvScreenFlags;
+    vec4 uRenderFlags;
+    vec4 uQualityParams;
+    vec4 uScreenBlur;
+    vec4 uSsaoSamples[24];
+    vec4 uWaterWakePosStr;
+    vec4 uRtParams;
+    mat4 uPrevVP;
+    vec4 uJitterParams;
+    vec4 uFsrParams;
+    vec4 uPrevCarPosWet;
+    vec4 uWakeNodes[6];
+    vec4 uRtExtra;
+} g;
+
+layout(set = 1, binding = 0) uniform sampler2D uDepth;
+layout(set = 1, binding = 1) uniform sampler2D uNormal;
+layout(set = 1, binding = 2) uniform sampler2D uSceneHdr;
+layout(set = 1, binding = 3) uniform samplerCube uEnvCube;
+layout(set = 1, binding = 4, rgba16f) uniform writeonly image2D uOutImg;
+
+struct RtProxyObj {
+    vec4 posRad;     // xyz = center, w = radius
+    vec4 extKind;    // xyz = half-extents / (r, h, 0), w = kind (1=OBB, 2=cone, 3=sphere)
+    vec4 colorRough; // rgb = albedo, w = rough
+    vec4 fwdYaw;     // xyz = forward dir, w = metal
+};
+layout(set = 1, binding = 5, std430) readonly buffer RtProxyBuf {
+    RtProxyObj objs[80];
+} uProxy;
+
+float ignHash(vec2 fc) {
+    return fract(52.9829189 * fract(dot(fc, vec2(0.06711056, 0.00583715))));
+}
+
+vec3 viewPosFromDepth(vec2 uv, float d) {
+    vec4 vp = g.uInvProj * vec4(uv * 2.0 - 1.0, d, 1.0);
+    return vp.xyz / max(vp.w, 1e-5);
+}
+
+vec3 worldPosFromDepth(vec2 uv, float d) {
+    vec4 wp = g.uInvVP * vec4(uv * 2.0 - 1.0, d, 1.0);
+    return wp.xyz / max(wp.w, 1e-5);
+}
+
+// Analytical Ray-OBB slab test (cars, traffic)
+float hitOBB(vec3 ro, vec3 rd, vec3 center, vec3 ext, vec3 fwd) {
+    vec3 f = normalize(vec3(fwd.x, 0.0, fwd.z));
+    vec3 r = vec3(f.z, 0.0, -f.x);
+    vec3 u = vec3(0.0, 1.0, 0.0);
+    vec3 p = ro - center;
+    vec3 lo = vec3(dot(p, r), dot(p, u), dot(p, f));
+    vec3 ld = vec3(dot(rd, r), dot(rd, u), dot(rd, f));
+    vec3 inv = 1.0 / (ld + sign(ld + vec3(1e-6)) * 1e-5);
+    vec3 t0 = (-ext - lo) * inv;
+    vec3 t1 = ( ext - lo) * inv;
+    vec3 tmin = min(t0, t1);
+    vec3 tmax = max(t0, t1);
+    float nearT = max(max(tmin.x, tmin.y), tmin.z);
+    float farT  = min(min(tmax.x, tmax.y), tmax.z);
+    return (farT >= max(nearT, 0.08)) ? max(nearT, 0.08) : -1.0;
+}
+
+// Fast bounding sphere test (broadleaf trees, boulders, early-out)
+float hitSphere(vec3 ro, vec3 rd, vec3 c, float r) {
+    vec3 oc = ro - c;
+    float b = dot(oc, rd);
+    float h = b * b - (dot(oc, oc) - r * r);
+    if (h < 0.0) return -1.0;
+    float t = -b - sqrt(h);
+    return t > 0.08 ? t : -1.0;
+}
+
+// Fast pine tree cylinder/cone approximation
+float hitPineCone(vec3 ro, vec3 rd, vec3 base, float rad, float height) {
+    vec3 oc = ro - vec3(base.x, base.y + height * 0.45, base.z);
+    float b = dot(oc, rd);
+    float rBound = max(rad, height * 0.52);
+    if (dot(oc, oc) - b * b > rBound * rBound) return -1.0;
+    // Tapered vertical cylinder check
+    vec2 p = ro.xz - base.xz;
+    vec2 d = rd.xz;
+    float A = max(dot(d, d), 1e-6);
+    float B = dot(p, d);
+    float C = dot(p, p) - rad * rad * 0.72;
+    float disc = B * B - A * C;
+    if (disc < 0.0) return -1.0;
+    float t = (-B - sqrt(disc)) / A;
+    if (t > 0.1) {
+        float y = ro.y + rd.y * t;
+        if (y >= base.y && y <= base.y + height) return t;
+    }
+    return -1.0;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOutImg);
+    if (px.x >= sz.x || px.y >= sz.y) return;
+
+    vec2 uv = (vec2(px) + 0.5) / vec2(sz);
+    vec4 nSample = texture(uNormal, uv);
+    float reflMask = nSample.a;
+    if (reflMask < 0.04) {
+        imageStore(uOutImg, px, vec4(0.0));
+        return;
+    }
+    float depth = texture(uDepth, uv).r;
+    if (depth >= 0.9998) {
+        imageStore(uOutImg, px, vec4(0.0));
+        return;
+    }
+
+    vec3 vp = viewPosFromDepth(uv, depth);
+    vec3 vn = normalize(nSample.xyz * 2.0 - 1.0);
+    vec3 vv = normalize(-vp);
+    vec3 vr = normalize(reflect(-vv, vn));
+
+    vec3 wPos = worldPosFromDepth(uv, depth);
+    vec3 wn = normalize(transpose(mat3(g.uView)) * vn);
+    vec3 wv = normalize(g.uCamPosTime.xyz - wPos);
+    vec3 wr = normalize(reflect(-wv, wn));
+
+    // ---- Stage 1: Adaptive Screen-Space Raymarch (pixel-exact on-screen reflections!) ----
+    vec3 hitCol = vec3(0.0);
+    float hitConf = 0.0;
+    if (vr.z < 0.72) {
+        int maxSteps = (g.uRtParams.z > 1.5) ? 26 : ((g.uRtParams.z > 0.5) ? 18 : 12);
+        float stepLen = mix(0.65, 2.2, clamp(length(vp) / 65.0, 0.0, 1.0));
+        float jit = ignHash(vec2(px));
+        vec3 rayP = vp + vn * 0.08 + vr * (stepLen * (0.2 + jit * 0.5));
+        float prevZ = rayP.z;
+        for (int i = 0; i < 26; ++i) {
+            if (i >= maxSteps) break;
+            rayP += vr * stepLen;
+            stepLen *= 1.09;
+            vec4 clip = g.uProj * vec4(rayP, 1.0);
+            if (clip.w <= 0.001) break;
+            vec2 suv = (clip.xy / clip.w) * 0.5 + 0.5;
+            if (suv.x < 0.002 || suv.x > 0.998 || suv.y < 0.002 || suv.y > 0.998) break;
+            float sd = texture(uDepth, suv).r;
+            if (sd >= 0.9998) { prevZ = rayP.z; continue; }
+            vec3 sp = viewPosFromDepth(suv, sd);
+            float dz = sp.z - rayP.z;
+            float thick = max(stepLen * 1.9, 0.70);
+            if (dz > 0.03 && dz < thick && prevZ >= sp.z - 0.5) {
+                vec3 lo = rayP - vr * stepLen, hi = rayP;
+                vec2 hitUv = suv;
+                for (int bi = 0; bi < 4; ++bi) {
+                    vec3 mid = (lo + hi) * 0.5;
+                    vec4 mc = g.uProj * vec4(mid, 1.0);
+                    vec2 muv = (mc.xy / max(mc.w, 1e-4)) * 0.5 + 0.5;
+                    vec3 msp = viewPosFromDepth(muv, texture(uDepth, muv).r);
+                    if (msp.z > mid.z) hi = mid; else lo = mid;
+                    hitUv = muv;
+                }
+                vec3 hitW = worldPosFromDepth(hitUv, texture(uDepth, hitUv).r);
+                vec4 pClip = g.uPrevVP * vec4(hitW, 1.0);
+                vec2 pUv = (pClip.xy / max(pClip.w, 1e-4)) * 0.5 + 0.5;
+                float pOk = step(0.002, pUv.x) * step(pUv.x, 0.998) * step(0.002, pUv.y) * step(pUv.y, 0.998) * step(0.0, pClip.w) * g.uRtExtra.w;
+                float eX = smoothstep(0.0, 0.08, hitUv.x) * smoothstep(1.0, 0.92, hitUv.x);
+                float eY = smoothstep(0.0, 0.08, hitUv.y) * smoothstep(1.0, 0.92, hitUv.y);
+                if (pOk > 0.5) {
+                    hitCol = clamp(texture(uSceneHdr, pUv).rgb, 0.0, 5.0);
+                    hitConf = eX * eY * reflMask;
+                }
+                break;
+            }
+            prevZ = rayP.z;
+        }
+    }
+
+    // ---- Stage 2: World-Space Analytical Proxy Ray Tracer (off-screen fallback when SSR misses!) ----
+    if (hitConf < 0.55) {
+        vec3 ro = wPos + wn * 0.12;
+        float bestT = 220.0;
+        vec3 proxyCol = vec3(0.0);
+        bool pHit = false;
+        float distCar = length(wPos - g.uCarPosWaterY.xyz);
+        bool skipSelf = (distCar < 3.2 && reflMask > 0.65);
+
+        for (int i = 0; i < 80; ++i) {
+            int kind = int(uProxy.objs[i].extKind.w + 0.5);
+            if (kind == 0) break;
+            if (i == 0 && skipSelf) continue;
+            float t = -1.0;
+            if (kind == 1) {
+                t = hitOBB(ro, wr, uProxy.objs[i].posRad.xyz, uProxy.objs[i].extKind.xyz, uProxy.objs[i].fwdYaw.xyz);
+            } else if (kind == 2) {
+                t = hitPineCone(ro, wr, uProxy.objs[i].posRad.xyz, uProxy.objs[i].extKind.x, uProxy.objs[i].extKind.y);
+            } else if (kind == 3) {
+                t = hitSphere(ro, wr, uProxy.objs[i].posRad.xyz, uProxy.objs[i].posRad.w);
+            }
+            if (t > 0.0 && t < bestT) {
+                bestT = t;
+                vec3 sunCol = g.uSunColorExp.rgb;
+                float sunInt = g.uSunDirInt.w;
+                vec3 amb = mix(g.uGroundLamp.rgb, g.uSkyAmbBoost.rgb, 0.72);
+                proxyCol = uProxy.objs[i].colorRough.rgb * (amb + sunCol * sunInt * (kind == 1 ? 0.68 : 0.42));
+                if (kind == 1) {
+                    proxyCol += clamp(textureLod(uEnvCube, normalize(vec3(wr.x, abs(wr.y) + 0.2, wr.z)), 0.8).rgb, 0.0, 2.5) * 0.35;
+                }
+                pHit = true;
+            }
+        }
+
+        vec3 env = clamp(textureLod(uEnvCube, wr, clamp(1.0 - reflMask, 0.04, 0.65) * 4.5).rgb, 0.0, 3.5);
+        vec3 fallback = pHit ? proxyCol : env;
+        if (pHit) {
+            float fogF = clamp(1.0 - exp(-bestT * g.uFogColorDens.w * 0.9), 0.0, 0.85);
+            fallback = mix(fallback, g.uFogColorDens.rgb, fogF);
+        }
+        hitCol = mix(fallback, hitCol, hitConf);
+        hitConf = max(hitConf, pHit ? reflMask * 0.92 : reflMask * 0.68);
+    }
+
+    imageStore(uOutImg, px, vec4(clamp(hitCol, 0.0, 6.0), clamp(hitConf, 0.0, 1.0)));
+}

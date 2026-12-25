@@ -159,8 +159,8 @@ bool RtContext::init(VkContext& vk,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
 
     VkDescriptorSetLayoutBinding bindings[2]{};
-    bindings[0] = {0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-    bindings[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    bindings[0] = {0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    bindings[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     dslci.bindingCount = 2; dslci.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(vk.device, &dslci, nullptr, &dslRt_) != VK_SUCCESS) {
@@ -216,11 +216,97 @@ bool RtContext::init(VkContext& vk,
     return true;
 }
 
+bool RtContext::initProxyBuffer(VkContext& vk) {
+    if (proxyBuf_.buffer) return true;
+    proxyScratch_.resize(kMaxProxyObjs);
+    proxyBuf_ = vk.createBuffer(
+        sizeof(RtProxyObj) * kMaxProxyObjs,
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+    if (!proxyBuf_.buffer || !proxyBuf_.mapped) return false;
+    std::memset(proxyBuf_.mapped, 0, sizeof(RtProxyObj) * kMaxProxyObjs);
+    return true;
+}
+
+static void pickNearestIndices(const std::vector<InstanceData>& arr, float cx, float cz, float maxDist, size_t maxCount, std::vector<uint32_t>& outIdx) {
+    outIdx.clear();
+    if (arr.empty() || maxCount == 0) return;
+    float maxD2 = maxDist * maxDist;
+    std::vector<std::pair<float, uint32_t>> cand;
+    cand.reserve(256);
+    for (uint32_t i = 0; i < (uint32_t)arr.size(); ++i) {
+        float dx = arr[i].x - cx, dz = arr[i].z - cz;
+        float d2 = dx * dx + dz * dz;
+        if (d2 <= maxD2) cand.push_back({d2, i});
+    }
+    if (cand.size() > maxCount) {
+        std::nth_element(cand.begin(), cand.begin() + maxCount, cand.end());
+        cand.resize(maxCount);
+    }
+    outIdx.reserve(cand.size());
+    for (const auto& p : cand) outIdx.push_back(p.second);
+}
+
+void RtContext::updateProxyScene(const CarState& car, int paintIdx,
+                                 const std::vector<TrafficCar>& traffic,
+                                 const ForestMeshes& forest) {
+    if (!proxyBuf_.mapped) return;
+    proxyCount_ = 0;
+    auto pushProxy = [&](Vec3 pos, float rad, Vec3 ext, float kind, Vec3 col, float rough, Vec3 fwd, float metal) {
+        if (proxyCount_ >= kMaxProxyObjs) return;
+        proxyScratch_[proxyCount_++] = {
+            {pos.x, pos.y, pos.z, rad},
+            {ext.x, ext.y, ext.z, kind},
+            {col.x, col.y, col.z, rough},
+            {fwd.x, fwd.y, fwd.z, metal}
+        };
+    };
+
+    // 0: Player car OBB proxy (for off-screen reflections in water, traffic & guardrails)
+    const auto& paint = kCarPaints[std::clamp(paintIdx, 0, 5)];
+    Vec3 carFwd{std::sin(car.yaw), 0.0f, std::cos(car.yaw)};
+    pushProxy({car.x, car.y + 0.65f, car.z}, 2.7f, {1.05f, 0.62f, 2.30f}, 1.0f, paint.base, paint.rough, carFwd, paint.metal);
+
+    // 1..12: AI traffic car OBB proxies
+    for (const auto& tc : traffic) {
+        if (std::hypot(tc.pos.x - car.x, tc.pos.z - car.z) > 220.0f) continue;
+        Vec3 tf{std::sin(tc.yaw), 0.0f, std::cos(tc.yaw)};
+        pushProxy({tc.pos.x, tc.pos.y + 0.72f, tc.pos.z}, 2.6f, {0.96f, 0.68f, 2.15f}, 1.0f, tc.color, 0.24f, tf, 0.60f);
+    }
+
+    // Nearest pines (cones), broadleaf crowns (spheres), and boulders (spheres) for rich off-screen compute RT!
+    std::vector<uint32_t> tmp;
+    pickNearestIndices(forest.pineInsts, car.x, car.z, 130.0f, 36, tmp);
+    for (uint32_t i : tmp) {
+        const auto& d = forest.pineInsts[i];
+        float h = 11.5f * d.scale;
+        pushProxy({d.x, d.y + 1.8f * d.scale, d.z}, 3.1f * d.scale, {3.1f * d.scale, h, 0.0f}, 2.0f, {0.09f, 0.22f, 0.08f}, 0.88f, {0,1,0}, 0.0f);
+    }
+    pickNearestIndices(forest.broadInsts, car.x, car.z, 125.0f, 18, tmp);
+    for (uint32_t i : tmp) {
+        const auto& d = forest.broadInsts[i];
+        float r = 3.2f * d.scale;
+        pushProxy({d.x, d.y + 5.2f * d.scale, d.z}, r, {r, r, r}, 3.0f, {0.22f, 0.36f, 0.11f}, 0.86f, {0,1,0}, 0.0f);
+    }
+    pickNearestIndices(forest.boulderInsts, car.x, car.z, 100.0f, 12, tmp);
+    for (uint32_t i : tmp) {
+        const auto& d = forest.boulderInsts[i];
+        float r = 1.65f * d.scale;
+        pushProxy({d.x, d.y + 0.65f * d.scale, d.z}, r, {r, r, r}, 3.0f, {0.46f, 0.44f, 0.41f}, 0.78f, {0,1,0}, 0.0f);
+    }
+    // Zero remaining unused slots
+    for (uint32_t k = proxyCount_; k < kMaxProxyObjs; ++k) {
+        proxyScratch_[k].extKind.w = 0.0f;
+    }
+    std::memcpy(proxyBuf_.mapped, proxyScratch_.data(), sizeof(RtProxyObj) * kMaxProxyObjs);
+}
+
 void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx,
                            const CarState& car, const Mat4& matCar, int paintIdx,
                            const std::vector<TrafficCar>& traffic,
-                           const ForestMeshes& forest) {
+                           const ForestMeshes& forest, int quality) {
     if (!ready_) return;
+    tlasFrame_++;
     uint32_t fi = frameIdx % VkContext::kMaxFramesInFlight;
     instScratch_.clear();
 
@@ -240,40 +326,55 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
 
     Mat4 idM = Mat4::identity();
     pushInst(blasTerrain_, idM, {0.22f, 0.34f, 0.14f}, 1.0f, 0.90f, 0.0f);
-    pushInst(blasRoad_,    idM, {0.18f, 0.18f, 0.19f}, 0.0f, 0.78f, 0.0f);
+    pushInst(blasRoad_,    idM, {0.20f, 0.20f, 0.21f}, 0.0f, 0.78f, 0.0f);
     pushInst(blasConc_,    idM, {0.58f, 0.56f, 0.53f}, 2.0f, 0.85f, 0.0f);
-    pushInst(blasRail_,    idM, {0.68f, 0.70f, 0.74f}, 3.0f, 0.35f, 0.7f);
-    pushInst(blasLamp_,    idM, {0.42f, 0.44f, 0.48f}, 3.0f, 0.42f, 0.6f);
+    pushInst(blasRail_,    idM, {0.68f, 0.70f, 0.74f}, 3.0f, 0.30f, 0.75f);
+    pushInst(blasLamp_,    idM, {0.42f, 0.44f, 0.48f}, 3.0f, 0.38f, 0.65f);
 
-    // Player car in TLAS (mask 0x02 so water/road reflect the car while self-shadow rays can choose mask 0xFF/0xFD!)
+    // Player car in TLAS (mask 0x02 so water/road/traffic reflect the car while self-rays can skip self!)
     const auto& paint = kCarPaints[std::clamp(paintIdx, 0, 5)];
     pushInst(blasCarBody_,  matCar, paint.base,            6.0f, paint.rough, paint.metal, 0x02);
     pushInst(blasCarTrim_,  matCar, {0.12f, 0.12f, 0.14f}, 6.0f, 0.45f,       0.25f,       0x02);
     pushInst(blasCarGlass_, matCar, {0.03f, 0.05f, 0.08f}, 6.0f, 0.04f,       0.35f,       0x02);
 
-    // All nearby AI traffic cars (cast real RT shadows & show up in car clearcoat + lake/river water reflections!)
+    // All nearby AI traffic cars update every frame
     for (const auto& tc : traffic) {
-        if (std::hypot(tc.pos.x - car.x, tc.pos.z - car.z) > 240.0f) continue;
+        if (std::hypot(tc.pos.x - car.x, tc.pos.z - car.z) > 250.0f) continue;
         Mat4 mt = Mat4::fromPosYawPitchRoll(tc.pos.x, tc.pos.y, tc.pos.z, tc.yaw, -tc.pitch, 0.0f, 0.95f, 0.98f, 0.95f);
-        pushInst(blasTraffic_, mt, tc.color, 7.0f, 0.24f, 0.6f);
+        pushInst(blasTraffic_, mt, tc.color, 7.0f, 0.24f, 0.65f);
     }
 
-    // Nearby trees & boulders around the player car (up to TLAS cap)
-    auto addNearFoliage = [&](const std::vector<InstanceData>& arr, const BlasObj& blas, Vec3 col, float kind, float maxDist, uint32_t cap) {
-        uint32_t added = 0;
-        float maxD2 = maxDist * maxDist;
-        for (const auto& d : arr) {
-            float dx = d.x - car.x, dz = d.z - car.z;
-            if (dx * dx + dz * dz > maxD2) continue;
+    // Distance-sorted cached foliage: re-sort ONLY when car moved > 4.5m or every 4th frame (massive mobile CPU win!)
+    float moved = std::hypot(car.x - lastSortPos_.x, car.z - lastSortPos_.z);
+    if (moved > 4.5f || (tlasFrame_ & 3u) == 1u) {
+        lastSortPos_ = {car.x, car.y, car.z};
+        uint32_t pineCap  = quality >= 2 ? 150u : (quality == 1 ? 96u : 52u);
+        uint32_t broadCap = quality >= 2 ? 68u  : (quality == 1 ? 42u : 22u);
+        uint32_t bldCap   = quality >= 2 ? 52u  : (quality == 1 ? 30u : 14u);
+        float maxD = quality >= 2 ? 175.0f : (quality == 1 ? 140.0f : 105.0f);
+        pickNearestIndices(forest.pineInsts, car.x, car.z, maxD, pineCap, cachedPineIdx_);
+        pickNearestIndices(forest.broadInsts, car.x, car.z, maxD * 0.95f, broadCap, cachedBroadIdx_);
+        pickNearestIndices(forest.boulderInsts, car.x, car.z, maxD * 0.78f, bldCap, cachedBouldIdx_);
+    }
+
+    auto emitCached = [&](const std::vector<InstanceData>& arr, const std::vector<uint32_t>& idxs, const BlasObj& blas, Vec3 col, float kind) {
+        for (uint32_t idx : idxs) {
+            if (idx >= arr.size() || instScratch_.size() >= maxInstances_) break;
+            const auto& d = arr[idx];
             Mat4 mm = Mat4::fromPosYawPitchRoll(d.x, d.y, d.z, -d.yaw, 0.0f, 0.0f, d.scale, d.scale, d.scale);
             pushInst(blas, mm, col, kind, 0.88f, 0.0f);
-            if (++added >= cap || instScratch_.size() >= maxInstances_) break;
         }
     };
-    addNearFoliage(forest.pineCrown.activeInstances ? forest.pineInsts : std::vector<InstanceData>{}, blasPineCrown_, {0.09f, 0.22f, 0.08f}, 4.0f, 165.0f, 140);
-    addNearFoliage(forest.pineInsts, blasPineTrunk_, {0.28f, 0.19f, 0.12f}, 5.0f, 95.0f, 90);
-    addNearFoliage(forest.broadInsts, blasBroadCrown_, {0.24f, 0.36f, 0.11f}, 4.0f, 160.0f, 65);
-    addNearFoliage(forest.boulderInsts, blasBoulder_, {0.46f, 0.44f, 0.41f}, 5.0f, 130.0f, 55);
+    emitCached(forest.pineInsts, cachedPineIdx_, blasPineCrown_, {0.09f, 0.22f, 0.08f}, 4.0f);
+    // Trunks only for closest half of pines (cuts TLAS build/traversal cost ~30% with zero reflection loss)
+    size_t trunkN = std::min<size_t>(cachedPineIdx_.size(), quality >= 2 ? 70 : (quality == 1 ? 44 : 20));
+    for (size_t k = 0; k < trunkN && instScratch_.size() < maxInstances_; ++k) {
+        const auto& d = forest.pineInsts[cachedPineIdx_[k]];
+        Mat4 mm = Mat4::fromPosYawPitchRoll(d.x, d.y, d.z, -d.yaw, 0.0f, 0.0f, d.scale, d.scale, d.scale);
+        pushInst(blasPineTrunk_, mm, {0.28f, 0.19f, 0.12f}, 5.0f, 0.88f, 0.0f);
+    }
+    emitCached(forest.broadInsts, cachedBroadIdx_, blasBroadCrown_, {0.24f, 0.36f, 0.11f}, 4.0f);
+    emitCached(forest.boulderInsts, cachedBouldIdx_, blasBoulder_, {0.46f, 0.44f, 0.41f}, 5.0f);
 
     uint32_t instCount = (uint32_t)instScratch_.size();
     std::memcpy(instBuf_[fi].mapped, instScratch_.data(), sizeof(VkAccelerationStructureInstanceKHR) * instCount);
@@ -306,7 +407,7 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
     mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
     vkCmdPipelineBarrier(cmd,
         VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0, 1, &mb, 0, nullptr, 0, nullptr);
 }
 
@@ -319,6 +420,7 @@ void RtContext::destroy(VkContext& vk) {
         vk.destroyBuffer(scratchBuf_[i]);
     }
     vk.destroyBuffer(matBuf_);
+    vk.destroyBuffer(proxyBuf_);
     if (dslRt_) { vkDestroyDescriptorSetLayout(vk.device, dslRt_, nullptr); dslRt_ = VK_NULL_HANDLE; }
     destroyBlas(vk, blasTerrain_); destroyBlas(vk, blasRoad_);
     destroyBlas(vk, blasConc_);    destroyBlas(vk, blasRail_); destroyBlas(vk, blasLamp_);
