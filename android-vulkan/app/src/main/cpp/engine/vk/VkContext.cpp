@@ -218,17 +218,31 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
     VkPhysicalDeviceRayQueryFeaturesKHR availRq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
     VkPhysicalDeviceFeatures2 qFeats2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     if (hasRtExts) {
-        qFeats2.pNext = &availBda;
-        availBda.pNext = &availAs;
-        availAs.pNext = &availRq;
-        vkGetPhysicalDeviceFeatures2(physicalDevice, &qFeats2);
-        if (availBda.bufferDeviceAddress && availAs.accelerationStructure && availRq.rayQuery) {
-            rtSupported = true;
-            VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
-            VkPhysicalDeviceProperties2 qProps2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-            qProps2.pNext = &asProps;
-            vkGetPhysicalDeviceProperties2(physicalDevice, &qProps2);
-            asScratchAlign = std::max(16u, asProps.minAccelerationStructureScratchOffsetAlignment);
+        auto fnGetFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2"));
+        if (!fnGetFeats2) {
+            fnGetFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+                vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2KHR"));
+        }
+        auto fnGetProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2"));
+        if (!fnGetProps2) {
+            fnGetProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+                vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2KHR"));
+        }
+        if (fnGetFeats2 && fnGetProps2) {
+            qFeats2.pNext = &availBda;
+            availBda.pNext = &availAs;
+            availAs.pNext = &availRq;
+            fnGetFeats2(physicalDevice, &qFeats2);
+            if (availBda.bufferDeviceAddress && availAs.accelerationStructure && availRq.rayQuery) {
+                rtSupported = true;
+                VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+                VkPhysicalDeviceProperties2 qProps2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+                qProps2.pNext = &asProps;
+                fnGetProps2(physicalDevice, &qProps2);
+                asScratchAlign = std::max(16u, asProps.minAccelerationStructureScratchOffsetAlignment);
+            }
         }
     }
 
