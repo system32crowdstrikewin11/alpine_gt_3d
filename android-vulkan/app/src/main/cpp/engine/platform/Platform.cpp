@@ -8,17 +8,29 @@ namespace apex {
 bool PlatformIO::readBinaryAsset(const std::string& relPath, std::vector<uint8_t>& outBytes) const {
 #if defined(__ANDROID__)
     if (assetManager) {
-        AAsset* asset = AAssetManager_open(assetManager, relPath.c_str(), AASSET_MODE_BUFFER);
-        if (asset) {
-            off_t len = AAsset_getLength(asset);
-            outBytes.resize(static_cast<size_t>(len));
-            if (len > 0) {
-                AAsset_read(asset, outBytes.data(), static_cast<size_t>(len));
+        std::string full = shaderDir.empty() ? relPath : (shaderDir + "/" + relPath);
+        const char* candidates[2] = { full.c_str(), relPath.c_str() };
+        int count = (full == relPath) ? 1 : 2;
+        for (int i = 0; i < count; ++i) {
+            AAsset* asset = AAssetManager_open(assetManager, candidates[i], AASSET_MODE_BUFFER);
+            if (asset) {
+                off_t len = AAsset_getLength(asset);
+                outBytes.resize(len > 0 ? static_cast<size_t>(len) : 0);
+                size_t total = 0;
+                while (len > 0 && total < static_cast<size_t>(len)) {
+                    int n = AAsset_read(asset, outBytes.data() + total, static_cast<size_t>(len) - total);
+                    if (n <= 0) break;
+                    total += static_cast<size_t>(n);
+                }
+                AAsset_close(asset);
+                if (len > 0 && total != static_cast<size_t>(len)) {
+                    APEX_LOGE("Short read for APK asset %s (%zu/%ld bytes)", candidates[i], total, (long)len);
+                    return false;
+                }
+                return true;
             }
-            AAsset_close(asset);
-            return true;
         }
-        APEX_LOGW("Asset missing in APK: %s", relPath.c_str());
+        APEX_LOGE("Asset missing in APK (tried '%s' and '%s')", full.c_str(), relPath.c_str());
         return false;
     }
 #endif

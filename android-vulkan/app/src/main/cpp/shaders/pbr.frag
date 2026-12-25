@@ -90,14 +90,14 @@ float evalCaustics(vec2 pos, float time) {
     vec2 w2 = worleyPair(p2);
     float c1 = smoothstep(0.24, 0.0, w1.y - w1.x);
     float c2 = smoothstep(0.28, 0.0, w2.y - w2.x);
-    return clamp(pow(max(c1 * 0.6 + c2 * 0.55, 0.0), 1.35) * 1.6, 0.0, 1.8);
+    return clamp(pow(max(c1 * 0.6 + c2 * 0.55, 1e-6), 1.35) * 1.6, 0.0, 1.8);
 }
 
 vec3 fresnelSchlick(float cosT, vec3 F0) {
-    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosT, 0.0, 1.0), 5.0);
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosT, 1e-6, 1.0), 5.0);
 }
 vec3 fresnelSchlickRough(float cosT, vec3 F0, float r) {
-    return F0 + (max(vec3(1.0 - r), F0) - F0) * pow(clamp(1.0 - cosT, 0.0, 1.0), 5.0);
+    return F0 + (max(vec3(1.0 - r), F0) - F0) * pow(clamp(1.0 - cosT, 1e-6, 1.0), 5.0);
 }
 float distGGX(float NdotH, float r) {
     float a = r * r;
@@ -187,7 +187,7 @@ void main() {
     if (matMode == 5) {
         vec3 em = pc.uEmissiveCC.rgb;
         vec3 base = pc.uBaseMetal.rgb * 0.25 + em;
-        float fogT = 1.0 - exp(-pow(dist * fogDens, 1.35));
+        float fogT = 1.0 - exp(-pow(max(dist * fogDens, 1e-6), 1.35));
         fragColor = vec4(mix(base, fogColor, clamp(fogT * 0.65, 0.0, 0.92)), 1.0);
         return;
     }
@@ -216,7 +216,7 @@ void main() {
         grassT *= mix(0.84, 1.15, macro.r);
 
         // Soft triplanar granite rock
-        vec3 bw = abs(N); bw = pow(bw, vec3(3.0)); bw /= (bw.x + bw.y + bw.z + 1e-4);
+        vec3 bw = abs(N); bw = bw * bw * bw; bw /= (bw.x + bw.y + bw.z + 1e-4);
         vec3 rX = texture(uRockTex, vWPos.zy * 0.075).rgb;
         vec3 rY = texture(uRockTex, vWPos.xz * 0.075).rgb;
         vec3 rZ = texture(uRockTex, vWPos.xy * 0.075).rgb;
@@ -254,7 +254,7 @@ void main() {
         vec2 wave = (n1 * 0.6 + n2 * 0.4) * 0.14;
         N = normalize(vec3(wave.x, 1.0, wave.y));
         float NdotV = max(dot(N, V), 0.02);
-        float fresnel = 0.03 + 0.97 * pow(1.0 - NdotV, 4.2);
+        float fresnel = 0.03 + 0.97 * pow(max(1.0 - NdotV, 1e-6), 4.2);
 
         vec3 R = reflect(-V, N);
         R.y = max(R.y, 0.02);
@@ -275,9 +275,9 @@ void main() {
         vec3 bodyCol = mix(shallowBed, deepWater, smoothstep(0.12, 0.72, NdotV));
 
         vec3 H = normalize(sunDir + V);
-        float spec = pow(max(dot(N, H), 0.0), 220.0) * sunInt * 2.8;
+        float spec = pow(max(dot(N, H), 1e-6), 220.0) * sunInt * 2.8;
         vec3 wCol = mix(bodyCol, reflCol, clamp(fresnel * 0.92, 0.08, 0.95)) + sunColor * spec;
-        float fogT = 1.0 - exp(-pow(dist * fogDens, 1.32));
+        float fogT = 1.0 - exp(-pow(max(dist * fogDens, 1e-6), 1.32));
         fragColor = vec4(mix(wCol, fogColor, clamp(fogT, 0.0, 0.96)), 1.0);
         return;
     }
@@ -336,7 +336,7 @@ void main() {
 
     // Subtle cool-blue/warm-sun snow subsurface scattering on alpine peaks
     if (snowMask > 0.02) {
-        float back = pow(clamp(dot(V, -sunDir), 0.0, 1.0), 3.0);
+        float back = pow(clamp(dot(V, -sunDir), 1e-6, 1.0), 3.0);
         Lo += snowMask * (vec3(0.24, 0.36, 0.56) * 0.28 + sunColor * back * 0.35) * totalAO;
     }
 
@@ -371,20 +371,20 @@ void main() {
         ambient += env * Fr * mix(0.65, 1.25, clearcoat) * (0.55 + 0.45 * totalAO);
         if (matMode == 2) {
             // Subtle metallic flake sparkle on car paint
-            float fl = pow(clamp(dot(N, V), 0.0, 1.0), 4.0);
+            float fl = pow(clamp(dot(N, V), 1e-6, 1.0), 4.0);
             ambient += pc.uFlakeRough.rgb * fl * 0.12 * totalAO;
         }
     }
 
     // Atmospheric grazing-angle Fresnel rim lighting on cars & traffic
     if (matMode == 2 || matMode == 3) {
-        float rim = pow(1.0 - NdotV, 3.6) * clamp(N.y * 0.5 + 0.5, 0.0, 1.0) * (0.4 + 0.6 * totalAO);
+        float rim = pow(max(1.0 - NdotV, 1e-6), 3.6) * clamp(N.y * 0.5 + 0.5, 0.0, 1.0) * (0.4 + 0.6 * totalAO);
         vec3 rimCol = mix(horizon, sunColor, 0.55);
         Lo += rimCol * rim * (0.28 + 0.22 * sunInt);
     }
 
     vec3 col = ambient + Lo + causticAdd;
-    float fogT = 1.0 - exp(-pow(dist * fogDens, 1.32));
+    float fogT = 1.0 - exp(-pow(max(dist * fogDens, 1e-6), 1.32));
     col = mix(col, fogColor, clamp(fogT, 0.0, 0.96));
     fragColor = vec4(max(col, 0.0), 1.0);
 }

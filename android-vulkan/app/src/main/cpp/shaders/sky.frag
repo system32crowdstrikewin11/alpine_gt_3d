@@ -58,15 +58,15 @@ void main() {
     float skipCumulus = g.uHlDirSkipCum.w;
 
     float h = clamp(rd.y, 0.0, 1.0);
-    vec3 col = mix(horizon, zenith, pow(h, 0.48));
+    vec3 col = mix(horizon, zenith, pow(max(h, 1e-6), 0.48));
     if (rd.y < 0.0) {
         col = mix(horizon, ground, smoothstep(0.0, -0.35, rd.y));
     }
 
     // Mie forward scatter + glowing solar halo + crisp sun disc
     float mu = max(dot(rd, sunDir), 0.0);
-    col += sunColor * pow(mu, 6.0) * 0.28;
-    col += sunColor * pow(mu, 64.0) * 0.85;
+    col += sunColor * pow(max(mu, 1e-6), 6.0) * 0.28;
+    col += sunColor * pow(max(mu, 1e-6), 64.0) * 0.85;
     col += sunColor * smoothstep(0.9985, 0.9996, mu) * 14.0;
 
     // Subtle high-altitude wispy cirrus & cubemap cloud layer (fast noise256 lookup!)
@@ -77,7 +77,7 @@ void main() {
         float cov = g.uZenithCov.w;
         float cloud = smoothstep(0.62 - cov * 0.28, 0.88, c1 * 0.65 + c2 * 0.35);
         if (skipCumulus > 0.5) cloud *= 0.28;
-        vec3 cCol = mix(g.uCloudShadeSpd.rgb, g.uCloudLitVol.rgb, smoothstep(0.35, 0.85, c1) * 0.6 + pow(mu, 3.0) * 0.4);
+        vec3 cCol = mix(g.uCloudShadeSpd.rgb, g.uCloudLitVol.rgb, smoothstep(0.35, 0.85, c1) * 0.6 + pow(max(mu, 1e-6), 3.0) * 0.4);
         col = mix(col, cCol, cloud * smoothstep(0.025, 0.20, rd.y) * 0.78);
     }
 

@@ -94,10 +94,19 @@ VkFormat VkContext::pickDepthFormat() const {
         VK_FORMAT_D32_SFLOAT_S8_UINT,
         VK_FORMAT_D16_UNORM
     };
+    const VkFormatFeatureFlags wanted = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    for (VkFormat f : cands) {
+        VkFormatProperties props{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, f, &props);
+        if ((props.optimalTilingFeatures & wanted) == wanted) {
+            return f;
+        }
+    }
     for (VkFormat f : cands) {
         VkFormatProperties props{};
         vkGetPhysicalDeviceFormatProperties(physicalDevice, f, &props);
         if (props.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+            APEX_LOGW("Depth format %d lacks SAMPLED_IMAGE_BIT; fallback selected", (int)f);
             return f;
         }
     }
@@ -154,9 +163,20 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
     depthFormat = pickDepthFormat();
     VkFormatProperties hdrProps{};
     vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_R16G16B16A16_SFLOAT, &hdrProps);
-    hdrSupported = (hdrProps.optimalTilingFeatures &
-        (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) ==
-        (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
+    const VkFormatFeatureFlags hdrReq = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    hdrSupported = (hdrProps.optimalTilingFeatures & hdrReq) == hdrReq;
+    if (hdrSupported) {
+        VkImageFormatProperties ifp{};
+        VkResult hr = vkGetPhysicalDeviceImageFormatProperties(
+            physicalDevice, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, &ifp);
+        if (hr != VK_SUCCESS) {
+            APEX_LOGW("RGBA16F cube render target unsupported (%d); falling back to RGBA8_UNORM", (int)hr);
+            hdrSupported = false;
+        }
+    }
+    APEX_LOGI("Selected depthFormat=%d hdrSupported=%d", (int)depthFormat, hdrSupported ? 1 : 0);
 
     float qPrio = 1.0f;
     VkDeviceQueueCreateInfo qci{};
@@ -268,6 +288,36 @@ bool VkContext::recreateSwapchain(void* /*window*/, uint32_t w, uint32_t h) {
     destroySwapchainObjects();
     return createSwapchainObjects(w, h);
 }
+
+void VkContext::destroySurfaceAndSwapchain() {
+    if (device) vkDeviceWaitIdle(device);
+    destroySwapchainObjects();
+    if (surface && instance) {
+        vkDestroySurfaceKHR(instance, surface, nullptr);
+        surface = VK_NULL_HANDLE;
+    }
+}
+
+bool VkContext::recreateSurfaceAndSwapchain(void* window, uint32_t w, uint32_t h) {
+    if (!instance || !device || !window || w == 0 || h == 0) return false;
+    destroySurfaceAndSwapchain();
+    VkAndroidSurfaceCreateInfoKHR sci{};
+    sci.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+    sci.window = static_cast<ANativeWindow*>(window);
+    VkResult sr = vkCreateAndroidSurfaceKHR(instance, &sci, nullptr, &surface);
+    if (sr != VK_SUCCESS) {
+        APEX_LOGE("vkCreateAndroidSurfaceKHR failed on resume: %d", (int)sr);
+        return false;
+    }
+    VkBool32 sup = VK_FALSE;
+    vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice, queueFamily, surface, &sup);
+    if (!sup) {
+        APEX_LOGE("Resumed Android surface not supported by queue family %u", queueFamily);
+        destroySurfaceAndSwapchain();
+        return false;
+    }
+    return createSwapchainObjects(w, h);
+}
 #endif
 
 bool VkContext::initHeadless(uint32_t w, uint32_t h, bool enableValidation) {
@@ -300,15 +350,33 @@ bool VkContext::initHeadless(uint32_t w, uint32_t h, bool enableValidation) {
     return true;
 }
 
+static bool isSrgbFormat(VkFormat f) {
+    return f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_B8G8R8A8_SRGB ||
+           f == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+}
+
 bool VkContext::createSwapchainObjects(uint32_t w, uint32_t h) {
     VkSurfaceCapabilitiesKHR caps{};
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &caps);
+    VkResult cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &caps);
+    if (cr != VK_SUCCESS) {
+        APEX_LOGE("vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed: %d", (int)cr);
+        return false;
+    }
     uint32_t fc = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &fc, nullptr);
+    if (fc == 0) {
+        APEX_LOGE("No supported surface formats reported by device.");
+        return false;
+    }
     std::vector<VkSurfaceFormatKHR> fmts(fc);
     vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &fc, fmts.data());
 
     VkSurfaceFormatKHR chosen = fmts[0];
+    if (isSrgbFormat(chosen.format)) {
+        for (const auto& f : fmts) {
+            if (!isSrgbFormat(f.format)) { chosen = f; break; }
+        }
+    }
     for (const auto& f : fmts) {
         if (f.format == VK_FORMAT_R8G8B8A8_UNORM && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
             chosen = f;
@@ -320,11 +388,15 @@ bool VkContext::createSwapchainObjects(uint32_t w, uint32_t h) {
     }
     swapFormat = chosen.format;
 
-    if (caps.currentExtent.width != UINT32_MAX && caps.currentExtent.width > 0) {
+    if (caps.currentExtent.width != UINT32_MAX && caps.currentExtent.width > 0 && caps.currentExtent.height > 0) {
         swapExtent = caps.currentExtent;
     } else {
         swapExtent.width  = std::clamp(w, caps.minImageExtent.width,  caps.maxImageExtent.width);
         swapExtent.height = std::clamp(h, caps.minImageExtent.height, caps.maxImageExtent.height);
+    }
+    if (swapExtent.width == 0 || swapExtent.height == 0) {
+        APEX_LOGW("Swapchain extent is 0x0, deferring creation");
+        return false;
     }
 
     uint32_t imgCount = caps.minImageCount + 1;
@@ -357,21 +429,32 @@ bool VkContext::createSwapchainObjects(uint32_t w, uint32_t h) {
     sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     sci.clipped = VK_TRUE;
 
-    if (vkCreateSwapchainKHR(device, &sci, nullptr, &swapchain) != VK_SUCCESS) {
-        APEX_LOGE("vkCreateSwapchainKHR failed");
+    VkResult r = vkCreateSwapchainKHR(device, &sci, nullptr, &swapchain);
+    if (r != VK_SUCCESS) {
+        APEX_LOGE("vkCreateSwapchainKHR failed: %d (extent %ux%u fmt=%d)", (int)r, swapExtent.width, swapExtent.height, (int)swapFormat);
         return false;
     }
 
     presentRenderPass = createRenderPass(
         swapFormat, true, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
         VK_FORMAT_UNDEFINED, false, VK_IMAGE_LAYOUT_UNDEFINED, true, false);
+    if (presentRenderPass == VK_NULL_HANDLE) {
+        APEX_LOGE("Failed to create presentRenderPass");
+        destroySwapchainObjects();
+        return false;
+    }
 
     uint32_t sc = 0;
     vkGetSwapchainImagesKHR(device, swapchain, &sc, nullptr);
+    if (sc == 0) {
+        APEX_LOGE("Swapchain returned 0 images");
+        destroySwapchainObjects();
+        return false;
+    }
     swapImages.resize(sc);
     vkGetSwapchainImagesKHR(device, swapchain, &sc, swapImages.data());
-    swapViews.resize(sc);
-    swapFramebuffers.resize(sc);
+    swapViews.resize(sc, VK_NULL_HANDLE);
+    swapFramebuffers.resize(sc, VK_NULL_HANDLE);
 
     for (uint32_t i = 0; i < sc; ++i) {
         swapViews[i] = createImageView(swapImages[i], swapFormat, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, false);
@@ -383,8 +466,14 @@ bool VkContext::createSwapchainObjects(uint32_t w, uint32_t h) {
         fci.width = swapExtent.width;
         fci.height = swapExtent.height;
         fci.layers = 1;
-        vkCreateFramebuffer(device, &fci, nullptr, &swapFramebuffers[i]);
+        VkResult fr = vkCreateFramebuffer(device, &fci, nullptr, &swapFramebuffers[i]);
+        if (fr != VK_SUCCESS) {
+            APEX_LOGE("vkCreateFramebuffer failed for swap image %u: %d", i, (int)fr);
+            destroySwapchainObjects();
+            return false;
+        }
     }
+    APEX_LOGI("Swapchain ready: %ux%u, %u images, fmt=%d", swapExtent.width, swapExtent.height, sc, (int)swapFormat);
     return true;
 }
 
@@ -447,15 +536,21 @@ GpuBuffer VkContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, V
     bci.size = std::max<VkDeviceSize>(size, 16);
     bci.usage = usage;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    vkCreateBuffer(device, &bci, nullptr, &out.buffer);
+    VkResult r = vkCreateBuffer(device, &bci, nullptr, &out.buffer);
+    if (r != VK_SUCCESS) { APEX_LOGE("vkCreateBuffer failed: %d (sz=%llu)", (int)r, (unsigned long long)bci.size); return {}; }
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(device, out.buffer, &req);
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = req.size;
     mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, props);
-    vkAllocateMemory(device, &mai, nullptr, &out.memory);
-    vkBindBufferMemory(device, out.buffer, out.memory, 0);
-    if (hostMap) vkMapMemory(device, out.memory, 0, bci.size, 0, &out.mapped);
+    r = vkAllocateMemory(device, &mai, nullptr, &out.memory);
+    if (r != VK_SUCCESS) { APEX_LOGE("vkAllocateMemory(buf) failed: %d (sz=%llu)", (int)r, (unsigned long long)req.size); vkDestroyBuffer(device, out.buffer, nullptr); return {}; }
+    r = vkBindBufferMemory(device, out.buffer, out.memory, 0);
+    if (r != VK_SUCCESS) { APEX_LOGE("vkBindBufferMemory failed: %d", (int)r); destroyBuffer(out); return {}; }
+    if (hostMap) {
+        r = vkMapMemory(device, out.memory, 0, bci.size, 0, &out.mapped);
+        if (r != VK_SUCCESS) { APEX_LOGE("vkMapMemory failed: %d", (int)r); }
+    }
     return out;
 }
 
@@ -478,7 +573,8 @@ VkImageView VkContext::createImageView(VkImage img, VkFormat fmt, VkImageAspectF
     vci.subresourceRange.baseArrayLayer = baseLayer;
     vci.subresourceRange.layerCount = layerCount;
     VkImageView view = VK_NULL_HANDLE;
-    vkCreateImageView(device, &vci, nullptr, &view);
+    VkResult r = vkCreateImageView(device, &vci, nullptr, &view);
+    if (r != VK_SUCCESS) APEX_LOGE("vkCreateImageView failed: %d (fmt=%d cube=%d)", (int)r, (int)fmt, isCube ? 1 : 0);
     return view;
 }
 
@@ -499,15 +595,18 @@ GpuImage VkContext::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsa
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (isCube) ici.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-    vkCreateImage(device, &ici, nullptr, &img.image);
+    VkResult r = vkCreateImage(device, &ici, nullptr, &img.image);
+    if (r != VK_SUCCESS) { APEX_LOGE("vkCreateImage failed: %d (%ux%u fmt=%d cube=%d)", (int)r, w, h, (int)fmt, isCube ? 1 : 0); return {}; }
 
     VkMemoryRequirements req{};
     vkGetImageMemoryRequirements(device, img.image, &req);
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = req.size;
     mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    vkAllocateMemory(device, &mai, nullptr, &img.memory);
-    vkBindImageMemory(device, img.image, img.memory, 0);
+    r = vkAllocateMemory(device, &mai, nullptr, &img.memory);
+    if (r != VK_SUCCESS) { APEX_LOGE("vkAllocateMemory(img) failed: %d (%ux%u)", (int)r, w, h); vkDestroyImage(device, img.image, nullptr); return {}; }
+    r = vkBindImageMemory(device, img.image, img.memory, 0);
+    if (r != VK_SUCCESS) { APEX_LOGE("vkBindImageMemory failed: %d", (int)r); destroyImage(img); return {}; }
     img.view = createImageView(img.image, fmt, aspect, 0, mips, 0, layers, isCube);
     return img;
 }
@@ -578,10 +677,14 @@ void VkContext::generateMipmaps(VkCommandBuffer cmd, GpuImage& img) {
     if (img.mipLevels <= 1) return;
     VkFormatProperties fp{};
     vkGetPhysicalDeviceFormatProperties(physicalDevice, img.format, &fp);
-    bool canBlit = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+    const VkFormatFeatureFlags reqBlit = VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+                                         VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    bool canBlit = (fp.optimalTilingFeatures & reqBlit) == reqBlit;
     if (!canBlit) {
         transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, img.mipLevels, 0, img.layers);
+        img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         return;
     }
     for (uint32_t layer = 0; layer < img.layers; ++layer) {
@@ -714,13 +817,21 @@ void VkContext::destroyInstancedMesh(GpuInstancedMesh& m) {
 
 VkShaderModule VkContext::loadShaderModule(const PlatformIO& io, const char* filename) {
     std::vector<uint8_t> bytes;
-    if (!io.readBinaryAsset(filename, bytes)) return VK_NULL_HANDLE;
+    if (!io.readBinaryAsset(filename, bytes)) {
+        APEX_LOGE("loadShaderModule: failed to read %s", filename);
+        return VK_NULL_HANDLE;
+    }
+    if (bytes.size() < 4 || (bytes.size() % 4) != 0) {
+        APEX_LOGE("loadShaderModule: invalid SPIR-V size %zu for %s", bytes.size(), filename);
+        return VK_NULL_HANDLE;
+    }
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = bytes.size();
     ci.pCode = reinterpret_cast<const uint32_t*>(bytes.data());
     VkShaderModule mod = VK_NULL_HANDLE;
-    if (vkCreateShaderModule(device, &ci, nullptr, &mod) != VK_SUCCESS) {
-        APEX_LOGE("vkCreateShaderModule failed for %s", filename);
+    VkResult r = vkCreateShaderModule(device, &ci, nullptr, &mod);
+    if (r != VK_SUCCESS) {
+        APEX_LOGE("vkCreateShaderModule failed for %s: %d", filename, (int)r);
         return VK_NULL_HANDLE;
     }
     return mod;

@@ -8,6 +8,9 @@ static apex::ApexApp* gApp = nullptr;
 static apex::VkContext gVk;
 static android_app* gNativeApp = nullptr;
 static bool gReady = false;
+static bool gHasWindow = false;
+static bool gInitFailed = false;
+static bool gResetDt = true;
 
 namespace apex {
 void PlatformIO::requestOpenModelPicker() const {
@@ -35,31 +38,89 @@ Java_com_apexpass_engine_ApexActivity_nativeOnModelPicked(JNIEnv* env, jclass, j
     gApp->onModelPicked(nm, std::move(buf));
 }
 
+static bool initEngineForWindow(android_app* app) {
+    if (!app || !app->window) return false;
+    int32_t iw = ANativeWindow_getWidth(app->window);
+    int32_t ih = ANativeWindow_getHeight(app->window);
+    if (iw <= 0 || ih <= 0) {
+        APEX_LOGW("Deferring Vulkan init until window has non-zero size (%dx%d)", iw, ih);
+        return false;
+    }
+    uint32_t w = (uint32_t)iw;
+    uint32_t h = (uint32_t)ih;
+    APEX_LOGI("Initializing ApexEngine for ANativeWindow %ux%u", w, h);
+    if (!gVk.initAndroid(app->window, w, h, false)) {
+        APEX_LOGE("gVk.initAndroid FAILED for %ux%u", w, h);
+        gVk.shutdown();
+        gInitFailed = true;
+        return false;
+    }
+    apex::PlatformIO io;
+    io.assetManager = app->activity->assetManager;
+    io.shaderDir = "shaders";
+    io.filesDir = app->activity->internalDataPath ? app->activity->internalDataPath : "/data/local/tmp";
+    gApp = new apex::ApexApp();
+    if (!gApp->init(io, gVk, true)) {
+        APEX_LOGE("ApexApp::init FAILED — check earlier ApexEngine log lines for missing assets or pipeline errors");
+        gApp->shutdown(gVk);
+        delete gApp;
+        gApp = nullptr;
+        gVk.shutdown();
+        gInitFailed = true;
+        return false;
+    }
+    gReady = true;
+    gInitFailed = false;
+    gResetDt = true;
+    APEX_LOGI("ApexEngine READY (%ux%u, swapFmt=%d, hdr=%d, gpu=%s)",
+              gVk.swapExtent.width, gVk.swapExtent.height, (int)gVk.swapFormat, gVk.hdrSupported ? 1 : 0, gVk.gpuName.c_str());
+    return true;
+}
+
 static void handleCmd(android_app* app, int32_t cmd) {
     if (cmd == APP_CMD_INIT_WINDOW && app->window) {
-        uint32_t w = (uint32_t)ANativeWindow_getWidth(app->window);
-        uint32_t h = (uint32_t)ANativeWindow_getHeight(app->window);
-        if (!gReady) {
-            apex::PlatformIO io;
-            io.assetManager = app->activity->assetManager;
-            io.shaderDir = "shaders";
-            io.filesDir = app->activity->internalDataPath ? app->activity->internalDataPath : "/data/local/tmp";
-            if (gVk.initAndroid(app->window, w, h, false)) {
-                gApp = new apex::ApexApp();
-                gReady = gApp->init(io, gVk, true);
+        gHasWindow = true;
+        int32_t iw = ANativeWindow_getWidth(app->window);
+        int32_t ih = ANativeWindow_getHeight(app->window);
+        APEX_LOGI("APP_CMD_INIT_WINDOW (%dx%d, ready=%d)", iw, ih, gReady ? 1 : 0);
+        if (!gReady && !gInitFailed) {
+            initEngineForWindow(app);
+        } else if (gReady && iw > 0 && ih > 0) {
+            uint32_t w = (uint32_t)iw, h = (uint32_t)ih;
+            if (gVk.recreateSurfaceAndSwapchain(app->window, w, h)) {
+                gApp->onResize(gVk, gVk.swapExtent.width, gVk.swapExtent.height);
+                gResetDt = true;
+            } else {
+                APEX_LOGE("recreateSurfaceAndSwapchain failed on APP_CMD_INIT_WINDOW");
             }
-        } else {
-            gVk.recreateSwapchain(app->window, w, h);
-            gApp->onResize(gVk, w, h);
         }
     } else if (cmd == APP_CMD_TERM_WINDOW) {
-        if (gVk.device) vkDeviceWaitIdle(gVk.device);
-    } else if (cmd == APP_CMD_WINDOW_RESIZED && gReady && app->window) {
-        uint32_t w = (uint32_t)ANativeWindow_getWidth(app->window);
-        uint32_t h = (uint32_t)ANativeWindow_getHeight(app->window);
-        gVk.recreateSwapchain(app->window, w, h);
-        gApp->onResize(gVk, w, h);
+        APEX_LOGI("APP_CMD_TERM_WINDOW");
+        gHasWindow = false;
+        if (gVk.device) {
+            gVk.destroySurfaceAndSwapchain();
+        }
+    } else if (cmd == APP_CMD_WINDOW_RESIZED && app->window) {
+        int32_t iw = ANativeWindow_getWidth(app->window);
+        int32_t ih = ANativeWindow_getHeight(app->window);
+        if (!gReady && !gInitFailed && iw > 0 && ih > 0) {
+            initEngineForWindow(app);
+        } else if (gReady && gHasWindow && gVk.surface && iw > 0 && ih > 0) {
+            if (gVk.recreateSwapchain(app->window, (uint32_t)iw, (uint32_t)ih)) {
+                gApp->onResize(gVk, gVk.swapExtent.width, gVk.swapExtent.height);
+            }
+        }
+    } else if (cmd == APP_CMD_CONFIG_CHANGED && gReady && gHasWindow && gVk.surface && app->window) {
+        int32_t iw = ANativeWindow_getWidth(app->window);
+        int32_t ih = ANativeWindow_getHeight(app->window);
+        if (iw > 0 && ih > 0 && gVk.recreateSwapchain(app->window, (uint32_t)iw, (uint32_t)ih)) {
+            gApp->onResize(gVk, gVk.swapExtent.width, gVk.swapExtent.height);
+        }
+    } else if (cmd == APP_CMD_GAINED_FOCUS) {
+        gResetDt = true;
     } else if (cmd == APP_CMD_DESTROY) {
+        APEX_LOGI("APP_CMD_DESTROY");
+        gHasWindow = false;
         if (gApp) { gApp->shutdown(gVk); delete gApp; gApp = nullptr; }
         gVk.shutdown();
         gReady = false;
@@ -100,33 +161,51 @@ static int32_t handleInput(android_app*, AInputEvent* ev) {
 
 extern "C" void android_main(android_app* app) {
     gNativeApp = app;
+    gReady = false;
+    gHasWindow = false;
+    gInitFailed = false;
+    gResetDt = true;
     app->onAppCmd = handleCmd;
     app->onInputEvent = handleInput;
     auto prev = std::chrono::steady_clock::now();
 
+    APEX_LOGI("android_main started");
     while (!app->destroyRequested) {
         int events = 0;
         android_poll_source* src = nullptr;
-        while (ALooper_pollOnce(gReady ? 0 : 10, nullptr, &events, (void**)&src) >= 0) {
+        int timeoutMs = (gReady && gHasWindow && gVk.swapchain) ? 0 : 30;
+        while (ALooper_pollOnce(timeoutMs, nullptr, &events, (void**)&src) >= 0) {
+            timeoutMs = 0;
             if (src) src->process(app, src);
             if (app->destroyRequested) break;
         }
-        if (gReady && gApp && gVk.swapchain) {
+        if (app->destroyRequested) break;
+        if (gReady && gHasWindow && gApp && gVk.swapchain) {
             auto now = std::chrono::steady_clock::now();
-            float dt = std::chrono::duration<float>(now - prev).count();
+            float dt = gResetDt ? 0.016f : std::chrono::duration<float>(now - prev).count();
             prev = now;
+            gResetDt = false;
             uint32_t imgIdx = 0;
             if (gVk.beginFrame(imgIdx)) {
                 gApp->tickAndRender(gVk, dt, imgIdx);
-                if (!gVk.endFrame(imgIdx) && app->window) {
-                    uint32_t w = (uint32_t)ANativeWindow_getWidth(app->window);
-                    uint32_t h = (uint32_t)ANativeWindow_getHeight(app->window);
-                    gVk.recreateSwapchain(app->window, w, h);
-                    gApp->onResize(gVk, w, h);
+                if (!gVk.endFrame(imgIdx) && gHasWindow && app->window) {
+                    int32_t iw = ANativeWindow_getWidth(app->window);
+                    int32_t ih = ANativeWindow_getHeight(app->window);
+                    if (iw > 0 && ih > 0 && gVk.recreateSwapchain(app->window, (uint32_t)iw, (uint32_t)ih)) {
+                        gApp->onResize(gVk, gVk.swapExtent.width, gVk.swapExtent.height);
+                    }
+                }
+            } else if (gHasWindow && app->window) {
+                int32_t iw = ANativeWindow_getWidth(app->window);
+                int32_t ih = ANativeWindow_getHeight(app->window);
+                if (iw > 0 && ih > 0 && gVk.recreateSwapchain(app->window, (uint32_t)iw, (uint32_t)ih)) {
+                    gApp->onResize(gVk, gVk.swapExtent.width, gVk.swapExtent.height);
                 }
             }
         }
     }
     if (gApp) { gApp->shutdown(gVk); delete gApp; gApp = nullptr; }
     gVk.shutdown();
+    gReady = false;
+    gHasWindow = false;
 }

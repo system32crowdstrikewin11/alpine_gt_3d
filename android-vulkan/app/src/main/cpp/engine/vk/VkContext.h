@@ -145,6 +145,8 @@ public:
 #if defined(__ANDROID__)
     bool initAndroid(void* window, uint32_t w, uint32_t h, bool enableValidation);
     bool recreateSwapchain(void* window, uint32_t w, uint32_t h);
+    bool recreateSurfaceAndSwapchain(void* window, uint32_t w, uint32_t h);
+    void destroySurfaceAndSwapchain();
 #endif
     bool initHeadless(uint32_t w, uint32_t h, bool enableValidation);
     void shutdown();

@@ -39,7 +39,7 @@ void main() {
     } else if (fxMode == 4) {
         float along = clamp(vUv.y, 0.0, 1.0);
         float flicker = 0.82 + 0.18 * sin(time * 62.0 + along * 14.0) * sin(time * 41.0 + vUv.x * 12.0);
-        float mach = pow(0.5 + 0.5 * cos(along * 18.8 - time * 48.0), 3.0) * (1.0 - along * 0.65);
+        float mach = pow(max(0.5 + 0.5 * cos(along * 18.8 - time * 48.0), 1e-6), 3.0) * (1.0 - along * 0.65);
         vec3 flameCol = mix(vec3(1.0, 0.98, 0.95), vec3(0.18, 0.78, 1.0), smoothstep(0.05, 0.42, along));
         flameCol = mix(flameCol, mix(vec3(1.0, 0.38, 0.16), vec3(0.72, 0.22, 1.0), smoothstep(0.72, 1.0, along)), smoothstep(0.38, 0.88, along));
         flameCol += vec3(0.85, 0.95, 1.0) * mach * 0.95;

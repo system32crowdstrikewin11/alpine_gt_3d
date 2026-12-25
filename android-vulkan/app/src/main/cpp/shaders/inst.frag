@@ -139,7 +139,7 @@ void main() {
     // Thickness-modulated backlit foliage subsurface scattering
     vec3 sss = vec3(0.0);
     if (matKind == 0) {
-        float back = pow(clamp(dot(V, -sunDir), 0.0, 1.0), 2.8);
+        float back = pow(clamp(dot(V, -sunDir), 1e-6, 1.0), 2.8);
         float thick = mix(0.38, 1.0, vGrassH);
         sss = vec3(0.55, 0.85, 0.22) * sunColor * back * thick * (0.45 + 0.55 * shadow) * 0.72;
     }
@@ -147,12 +147,12 @@ void main() {
     // Grazing-angle atmospheric Fresnel rim on canopies & boulders
     vec3 rim = vec3(0.0);
     if (matKind == 0 || matKind == 2) {
-        float rAmt = pow(1.0 - NdotV, 3.6) * clamp(N.y * 0.5 + 0.5, 0.0, 1.0) * totalAO;
+        float rAmt = pow(max(1.0 - NdotV, 1e-6), 3.6) * clamp(N.y * 0.5 + 0.5, 0.0, 1.0) * totalAO;
         rim = mix(horizon, sunColor, 0.55) * rAmt * (matKind == 0 ? 0.24 : 0.16);
     }
 
     vec3 col = amb + diff + sss + rim;
-    float fogT = 1.0 - exp(-pow(dist * fogDens, 1.32));
+    float fogT = 1.0 - exp(-pow(max(dist * fogDens, 1e-6), 1.32));
     col = mix(col, fogColor, clamp(fogT, 0.0, 0.96));
     fragColor = vec4(max(col, 0.0), 1.0);
 }

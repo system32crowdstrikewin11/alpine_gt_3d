@@ -53,7 +53,7 @@ echo "[5/6] Packaging native library & DEX into APK + zipalign..."
 cp "${WORK}/base.apk" "${WORK}/unaligned.apk"
 (cd "${WORK}/dex" && zip -q -u "${WORK}/unaligned.apk" classes.dex)
 (cd "${WORK}/stage" && zip -q -r -u -0 "${WORK}/unaligned.apk" lib/arm64-v8a/libapexpass.so)
-"${BUILD_TOOLS}/zipalign" -f -p 4 "${WORK}/unaligned.apk" "${WORK}/aligned.apk"
+"${BUILD_TOOLS}/zipalign" -P 16 -f 4 "${WORK}/unaligned.apk" "${WORK}/aligned.apk"
 
 echo "[6/6] Signing & verifying APK..."
 KEYSTORE="${ROOT_DIR}/build/debug.keystore"
@@ -67,6 +67,9 @@ FINAL_APK="${OUT_DIR}/apex-pass-vulkan-arm64.apk"
   --ks "${KEYSTORE}" --ks-pass pass:android --key-pass pass:android \
   --ks-key-alias androiddebugkey \
   --out "${FINAL_APK}" "${WORK}/aligned.apk"
+"${BUILD_TOOLS}/zipalign" -c -P 16 4 "${FINAL_APK}"
 "${BUILD_TOOLS}/apksigner" verify --verbose "${FINAL_APK}" | head -n 12
+"${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D "${WORK}/stage/lib/arm64-v8a/libapexpass.so" | grep -E "ANativeActivity_onCreate|nativeOnModelPicked"
+"${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -l "${WORK}/stage/lib/arm64-v8a/libapexpass.so" | grep -E "LOAD|0x4000" | head -n 6
 ls -lh "${FINAL_APK}"
 echo "SUCCESS: ${FINAL_APK}"

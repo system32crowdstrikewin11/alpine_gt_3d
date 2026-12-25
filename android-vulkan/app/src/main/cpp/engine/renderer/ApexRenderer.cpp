@@ -215,7 +215,16 @@ bool ApexRenderer::createPipelines(VkContext& vk, const PlatformIO& io) {
     pipeComp_   = mk({vk.presentRenderPass, plPost2_, "full.vert.spv", "comp.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, false, false});
     // Hardware-accelerated Vulkan SDF UI overlay
     pipeUI_ = mk({vk.presentRenderPass, plUI_, "ui.vert.spv", "ui.frag.spv", VertexLayout::UI2D, VK_CULL_MODE_NONE, FF, false, false, VK_COMPARE_OP_ALWAYS, false, 0, 0, true, BlendMode::Alpha});
-    return pipePbrMain_ != VK_NULL_HANDLE && pipeComp_ != VK_NULL_HANDLE && pipeUI_ != VK_NULL_HANDLE;
+    bool ok = pipeShadow_ && pipeShadowInst_ && pipeGbuf_ && pipeGbufInst_ &&
+              pipeSsao_ && pipeBlur_ && pipePbrMain_ && pipePbrRefl_ && pipePbrCube_ &&
+              pipeInstMain_ && pipeInstGrass_ && pipeInstRefl_ && pipeInstCube_ &&
+              pipeSkyMain_ && pipeSkyRefl_ && pipeSkyCube_ &&
+              pipeCloud_ && pipeCloudComp_ && pipeVolFog_ && pipeVolComp_ &&
+              pipeFxAlpha_ && pipeFxAdd_ && pipeBright_ && pipeGauss_ && pipeComp_ && pipeUI_;
+    if (!ok) {
+        APEX_LOGE("One or more Vulkan pipelines failed to create!");
+    }
+    return ok;
 }
 
 static VkFramebuffer mkFb(VkDevice dev, VkRenderPass rp, const std::vector<VkImageView>& views, uint32_t w, uint32_t h) {
@@ -699,6 +708,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         Vec4 bDirH{1.0f / aoW_, 0.0f, 0.0f, 0.0f};
         beginRp(rpPost_, fbBlurH_, aoW_, aoH_, {1,1,1,1}, true, false);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeBlur_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost3_, 0, 1, &dsUboMain_, 0, nullptr);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost3_, 1, 1, &dsBlurH_, 0, nullptr);
         vkCmdPushConstants(cmd, plPost3_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 16, &bDirH);
         vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -707,6 +717,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         Vec4 bDirV{0.0f, 1.0f / aoH_, 0.0f, 0.0f};
         beginRp(rpPost_, fbBlurV_, aoW_, aoH_, {1,1,1,1}, true, false);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeBlur_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost3_, 0, 1, &dsUboMain_, 0, nullptr);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost3_, 1, 1, &dsBlurV_, 0, nullptr);
         vkCmdPushConstants(cmd, plPost3_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 16, &bDirV);
         vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -747,10 +758,12 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     beginRp(rpHdrLoad_, fbHdr_, W_, H_, {0,0,0,0}, false, false);
     if (rs.cloudsOn) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeCloudComp_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 0, 1, &dsUboMain_, 0, nullptr);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 1, 1, &dsCloudComp_, 0, nullptr);
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeVolComp_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 0, 1, &dsUboMain_, 0, nullptr);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 1, 1, &dsVolComp_, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
 
@@ -816,6 +829,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     // ---- PASS 6: HDR BLOOM -> ACES TONEMAP -> VULKAN SDF UI ----
     beginRp(rpPost_, fbBright_, bW_, bH_, {0,0,0,1}, true, false);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeBright_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 0, 1, &dsUboMain_, 0, nullptr);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 1, 1, &dsBright_, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
@@ -823,6 +837,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     Vec4 gDirH{1.4f / bW_, 0.0f, 0.0f, 0.0f};
     beginRp(rpPost_, fbBloomH_, bW_, bH_, {0,0,0,1}, true, false);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeGauss_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 0, 1, &dsUboMain_, 0, nullptr);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 1, 1, &dsBloomH_, 0, nullptr);
     vkCmdPushConstants(cmd, plPost1_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 16, &gDirH);
     vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -831,6 +846,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     Vec4 gDirV{0.0f, 1.4f / bH_, 0.0f, 0.0f};
     beginRp(rpPost_, fbBloomV_, bW_, bH_, {0,0,0,1}, true, false);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeGauss_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 0, 1, &dsUboMain_, 0, nullptr);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 1, 1, &dsBloomV_, 0, nullptr);
     vkCmdPushConstants(cmd, plPost1_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 16, &gDirV);
     vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -846,6 +862,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     // Render hardware-accelerated Vulkan SDF UI directly on top of tonemapped frame!
     if (hud.activeVerts > 0) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeUI_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plUI_, 0, 1, &dsUboMain_, 0, nullptr);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plUI_, 1, 1, &dsUI_, 0, nullptr);
         float invSc[4] = {1.0f / vk.swapExtent.width, 1.0f / vk.swapExtent.height, 0, 0};
         vkCmdPushConstants(cmd, plUI_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 16, invSc);

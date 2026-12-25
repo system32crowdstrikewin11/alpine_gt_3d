@@ -22,7 +22,7 @@ void main() {
             vec2 uv = clamp(vUv + pc.dirAndPad.xy * float(i * s), 0.0, 1.0);
             float d = texture(uDepth, uv).r;
             vec3 n = normalize(texture(uNormal, uv).xyz * 2.0 - 1.0);
-            float wt = w[i - 1] * exp(-abs(d - cD) * 120.0) * pow(max(dot(cN, n), 0.0), 4.0);
+            float wt = w[i - 1] * exp(-abs(d - cD) * 120.0) * pow(max(dot(cN, n), 1e-6), 4.0);
             sum += texture(uTex, uv).r * wt;
             wSum += wt;
         }
