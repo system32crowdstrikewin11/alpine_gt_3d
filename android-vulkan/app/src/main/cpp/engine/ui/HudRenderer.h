@@ -24,7 +24,9 @@ enum class UIAction {
     PresetStock, PresetDrift, PresetHyper, PresetRally, PresetCruiser,
     TabModel, TabTune, ToggleInvSpin, ToggleSwapSteer, CycleWheelMode, ToggleSwatchPaint,
     RetryRace, FreeCruise, ToggleRT, ToggleSSR, CycleUpscaler, CycleResScale, ToggleFG,
-    CycleWeather, CycleLocation, ToggleHalfResAoRefl, ToggleVrs, ToggleVrr, ToggleDrs
+    CycleWeather, CycleLocation, ToggleHalfResAoRefl, ToggleVrs, ToggleVrr, ToggleDrs,
+    CycleGrade, ToggleVxgi, TabMulti, OpenMulti,
+    HostLan, ScanLan, JoinLanRoom, HostP2p, JoinP2pClip, StartWifiDirect, NetDisconnect
 };
 
 struct UIHitRect {
@@ -38,6 +40,19 @@ struct UISliderState {
     float minV, maxV;
     float* target;
     bool triggersRebuild;
+};
+
+struct NetRoomView {
+    std::string name;
+    std::string ip;
+    int players = 1;
+};
+
+struct NetPeerView {
+    std::string name;
+    float x = 0.0f, z = 0.0f;
+    bool boosting = false;
+    int lap = 1;
 };
 
 struct HudSnapshot {
@@ -73,13 +88,16 @@ struct HudSnapshot {
     bool vrsOn = false;        // Optional
     bool vrrTimingSupported = false;
     bool vrrOn = false;        // Optional
+    int gradeMode = 0;         // 0=CINEMA, 1=VIVID, 2=NOIR, 3=CLEAN
+    bool vxgiReady = false;
+    bool vxgiOn = true;
     bool astcActive = false;
     std::string texFormatLabel = "RGBA8";
     bool paused = false;
     bool sfxMuted = false;
     bool bgmMuted = false;
     bool garageOpen = false;
-    int garageTab = 0; // 0 model, 1 tune
+    int garageTab = 0; // 0 model, 1 tune, 2 multi
     bool corrMode = false;
     float fps = 60.0f;
     float baseFps = 60.0f;
@@ -91,6 +109,13 @@ struct HudSnapshot {
     Vec3 modelDims{2.0f, 1.2f, 4.6f};
     bool leftPressed = false, rightPressed = false, brkPressed = false, nosPressed = false, gasPressed = false;
     bool touchVisible = true;
+    // Zero-server LAN / P2P / Wi-Fi Direct state
+    int netMode = 0; // 0=OFF, 1=LAN_H, 2=LAN_C, 3=P2P_H, 4=P2P_C
+    int netPlayers = 1;
+    std::string netStatus = "OFFLINE";
+    std::string netInviteCode;
+    std::vector<NetRoomView> netRooms;
+    std::vector<NetPeerView> netPeers;
 };
 
 class HudRenderer {

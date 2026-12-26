@@ -27,6 +27,9 @@ public class ApexActivity extends NativeActivity {
     }
 
     private static native void nativeOnModelPicked(String fileName, byte[] data);
+    private static native void nativeOnP2pConnected(String groupOwnerIp, boolean isGroupOwner);
+    private static native void nativeOnP2pStatus(String status);
+    private ApexP2pBridge p2pBridge;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -39,7 +42,21 @@ public class ApexActivity extends NativeActivity {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             getWindow().setAttributes(lp);
         }
+        p2pBridge = new ApexP2pBridge(this, new ApexP2pBridge.PeerCallback() {
+            @Override public void onConnected(String groupOwnerIp, boolean isGroupOwner) {
+                nativeOnP2pConnected(groupOwnerIp, isGroupOwner);
+            }
+            @Override public void onStatus(String msg) {
+                nativeOnP2pStatus(msg);
+            }
+        });
         applyImmersiveFullscreen();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (p2pBridge != null) p2pBridge.destroy();
+        super.onDestroy();
     }
 
     @Override
@@ -155,6 +172,42 @@ public class ApexActivity extends NativeActivity {
                     nativeOnModelPicked(queryDisplayName(uri), bos.toByteArray());
                 } catch (Throwable ignored) {}
             }).start();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 4108 && p2pBridge != null && p2pBridge.hasWifiDirectPerm()) {
+            p2pBridge.startWifiDirectDiscovery();
+        }
+    }
+
+    public static void setMulticastLockFromNative(final boolean hold) {
+        final ApexActivity act = sInstance;
+        if (act == null || act.p2pBridge == null) return;
+        act.runOnUiThread(() -> act.p2pBridge.setMulticastHeld(hold));
+    }
+
+    public static void startWifiDirectFromNative() {
+        final ApexActivity act = sInstance;
+        if (act == null || act.p2pBridge == null) return;
+        act.runOnUiThread(() -> act.p2pBridge.startWifiDirectDiscovery());
+    }
+
+    public static void copyTextFromNative(final String text) {
+        final ApexActivity act = sInstance;
+        if (act == null || act.p2pBridge == null) return;
+        act.runOnUiThread(() -> act.p2pBridge.copyText(text != null ? text : ""));
+    }
+
+    public static String readClipboardFromNative() {
+        final ApexActivity act = sInstance;
+        if (act == null || act.p2pBridge == null) return "";
+        try {
+            return act.p2pBridge.readClipboardText();
+        } catch (Throwable ignored) {
+            return "";
         }
     }
 }

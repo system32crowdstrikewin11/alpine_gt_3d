@@ -46,6 +46,8 @@ struct alignas(16) GlobalUBO {
     Vec4 uWakeNodes[6];    // xyz = wake world pos, w = strength (0..1)
     Vec4 uRtExtra;         // x = rtMode (0=OFF,1=HW,2=CS), y = fsrMode, z = frameIndexF, w = prevValid
     Vec4 uWeatherParams;   // x = roadWetness, y = snowCover, z = weatherIdx (0..4), w = lightningFlash
+    Vec4 uVoxelOriginSz;   // xyz = snapped 3D voxel clipmap min corner world pos, w = cell size (m)
+    Vec4 uGradeVxParams;   // x = gradeMode (0=CINEMA,1=VIVID,2=NOIR,3=CLEAN), y = todIdx, z = vxgiActive, w = bloomBoost
 };
 
 struct alignas(16) DrawPush {
@@ -210,6 +212,7 @@ public:
 
     GpuImage createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usage,
                          VkImageAspectFlags aspect, uint32_t mips = 1, uint32_t layers = 1, bool isCube = false);
+    GpuImage createImage3D(uint32_t w, uint32_t h, uint32_t d, VkFormat fmt, VkImageUsageFlags usage);
     VkImageView createImageView(VkImage img, VkFormat fmt, VkImageAspectFlags aspect,
                                 uint32_t baseMip, uint32_t mipCount, uint32_t baseLayer, uint32_t layerCount, bool isCube = false);
     void destroyImage(GpuImage& img);

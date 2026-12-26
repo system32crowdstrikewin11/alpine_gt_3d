@@ -17,10 +17,33 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uFogColorDens;
     vec4 uCloudLitVol;
     vec4 uCloudShadeSpd; // w = speedFx
+    vec4 uCarPosWaterY;
+    vec4 uCarFwdClipY;
+    vec4 uCarRightHalfW;
+    vec4 uHlPos0HalfL;
+    vec4 uHlPos1Boost;
+    vec4 uHlDirSkipCum;
+    vec4 uInvScreenFlags;
+    vec4 uRenderFlags;
+    vec4 uQualityParams;
+    vec4 uScreenBlur;
+    vec4 uSsaoSamples[24];
+    vec4 uWaterWakePosStr;
+    vec4 uRtParams;
+    mat4 uPrevVP;
+    vec4 uJitterParams;
+    vec4 uFsrParams;
+    vec4 uPrevCarPosWet;
+    vec4 uWakeNodes[6];
+    vec4 uRtExtra;
+    vec4 uWeatherParams;
+    vec4 uVoxelOriginSz;
+    vec4 uGradeVxParams; // x = gradeMode (0=CINEMA,1=VIVID,2=NOIR,3=CLEAN), y = todIdx, z = vxgiActive, w = bloomBoost
 } g;
 
 layout(set = 1, binding = 0) uniform sampler2D uScene;
 layout(set = 1, binding = 1) uniform sampler2D uBloom;
+layout(set = 1, binding = 2) uniform sampler2D uBloomWide;
 
 layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 fragColor;
@@ -29,29 +52,89 @@ vec3 acesToneMap(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
+vec3 applyColorGrade(vec3 col, int gradeMode, int todIdx, float wWet) {
+    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    float shMask = 1.0 - smoothstep(0.05, 0.45, lum);
+    float hiMask = smoothstep(0.45, 0.96, lum);
+
+    if (gradeMode == 3) {
+        // CLEAN neutral ACES look
+        col = mix(vec3(lum), col, 1.04);
+        return clamp(col, 0.0, 1.0);
+    }
+
+    // Per-ToD cinematic Lift / Gamma / Gain + split toning
+    vec3 lift = vec3(0.0);
+    vec3 gain = vec3(1.0);
+    vec3 shTint = vec3(0.95, 0.98, 1.06);
+    vec3 hiTint = vec3(1.05, 1.01, 0.94);
+    float sat = 1.14;
+    float sCurve = 0.24;
+
+    if (todIdx == 0) {         // GOLDEN: warm amber highs, teal alpine shadows
+        shTint = vec3(0.90, 0.98, 1.09); hiTint = vec3(1.08, 1.02, 0.89); sat = 1.16;
+    } else if (todIdx == 1) {  // ALPINE DAY: crisp cobalt sky, clean alpine punch
+        shTint = vec3(0.94, 0.98, 1.06); hiTint = vec3(1.03, 1.02, 0.98); sat = 1.12;
+    } else if (todIdx == 2) {  // SUNSET: fiery coral-gold highs, indigo-violet shadows
+        shTint = vec3(0.94, 0.90, 1.12); hiTint = vec3(1.10, 0.97, 0.88); sat = 1.20;
+    } else {                   // BLUE HOUR: deep electric cyan-indigo, warm tungsten highlights
+        shTint = vec3(0.84, 0.96, 1.14); hiTint = vec3(1.09, 0.98, 0.92); sat = 1.22;
+        lift = vec3(-0.008, -0.004, 0.010);
+    }
+    if (wWet > 0.5) {
+        shTint = mix(shTint, vec3(0.88, 0.96, 1.08), 0.45);
+        sat += 0.04;
+    }
+
+    if (gradeMode == 1) {      // VIVID: vibrant motorsport broadcast punch
+        sat *= 1.40; sCurve = 0.36;
+        gain = vec3(1.06, 1.05, 1.08);
+        lift = vec3(-0.012, -0.008, -0.004);
+    } else if (gradeMode == 2) { // NOIR: moody cyan-steel neo-noir
+        sat = 0.32; sCurve = 0.44;
+        shTint = vec3(0.84, 0.94, 1.14);
+        hiTint = vec3(1.08, 1.00, 0.92);
+    }
+
+    col = max(col + lift * shMask, vec3(0.0)) * gain;
+    col *= mix(vec3(1.0), shTint, shMask * 0.55);
+    col *= mix(vec3(1.0), hiTint, hiMask * 0.45);
+    lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = clamp(mix(vec3(lum), col, sat), 0.0, 1.0);
+    col = mix(col, col * col * (3.0 - 2.0 * col), sCurve);
+    return clamp(col, 0.0, 1.0);
+}
+
 void main() {
     vec2 cen = vUv - 0.5;
     float d = length(cen);
     float sfx = g.uCloudShadeSpd.w;
+    float bo = g.uHlPos1Boost.w;
     vec3 scene;
-    if (sfx > 0.01) {
-        vec2 ch = cen * d * 0.008 * sfx;
+    float caAmt = max(sfx, bo * 0.45);
+    if (caAmt > 0.01) {
+        vec2 ch = cen * d * 0.0085 * caAmt;
         scene.r = texture(uScene, vUv + ch).r;
         scene.g = texture(uScene, vUv).g;
         scene.b = texture(uScene, vUv - ch).b;
     } else {
         scene = texture(uScene, vUv).rgb;
     }
-    vec3 bloom = texture(uBloom, vUv).rgb;
-    vec3 hdr = (clamp(scene, 0.0, 32.0) + clamp(bloom, 0.0, 32.0) * 0.68) * g.uSunColorExp.w;
+    vec3 bloomTight = clamp(texture(uBloom, vUv).rgb, 0.0, 8.0);
+    vec3 bloomWide  = clamp(texture(uBloomWide, vUv).rgb, 0.0, 8.0);
+    float bMul = clamp(g.uGradeVxParams.w, 0.45, 0.95);
+    vec3 bloom = (bloomTight * 0.34 + bloomWide * 0.22) * bMul;
+
+    vec3 hdr = (clamp(scene, 0.0, 24.0) + bloom) * g.uSunColorExp.w;
     vec3 col = acesToneMap(hdr);
-    // Subtle cinematic vibrance + micro-contrast curve
-    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    col = clamp(mix(vec3(lum), col, 1.12), 0.0, 1.0);
-    col = col * col * (3.0 - 2.0 * col) * 0.22 + col * 0.78;
-    // Subtle vignette + speed focus darkening
-    float vig = smoothstep(0.98, 0.34, d * (0.94 + sfx * 0.35));
-    col *= mix(0.82, 1.0, vig);
+
+    int gradeMode = int(g.uGradeVxParams.x + 0.5);
+    int todIdx    = int(g.uGradeVxParams.y + 0.5);
+    col = applyColorGrade(col, gradeMode, todIdx, g.uWeatherParams.x);
+
+    // Subtle filmic lens vignette + speed focus darkening
+    float vig = smoothstep(1.02, 0.30, d * (0.94 + sfx * 0.36 + bo * 0.12));
+    col *= mix(0.79, 1.0, vig);
     // Encode sRGB manually for UNORM swapchain / PNG dump consistency
     col = pow(max(col, vec3(1e-6)), vec3(1.0 / 2.2));
     fragColor = vec4(col, 1.0);

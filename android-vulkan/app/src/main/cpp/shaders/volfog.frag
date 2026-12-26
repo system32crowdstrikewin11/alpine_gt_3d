@@ -31,6 +31,15 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uSsaoSamples[24];
     vec4 uWaterWakePosStr;
     vec4 uRtParams;
+    mat4 uPrevVP;
+    vec4 uJitterParams;
+    vec4 uFsrParams;
+    vec4 uPrevCarPosWet;
+    vec4 uWakeNodes[6];
+    vec4 uRtExtra;
+    vec4 uWeatherParams;
+    vec4 uVoxelOriginSz;
+    vec4 uGradeVxParams;
 } g;
 
 layout(set = 1, binding = 0) uniform sampler2D uDepth;
@@ -49,7 +58,6 @@ float hgPhase(float cosTheta, float gv) {
     return (1.0 - g2) / max(4.0 * 3.14159265 * pow(max(1.0 + g2 - 2.0 * gv * cosTheta, 0.001), 1.5), 1e-4);
 }
 
-// Exact port of WebGL2 VOLFOG_FS (alpine_gt_3d_v2.html:2231-2293)
 void main() {
     float d = texture(uDepth, vUv).r;
     vec4 clip = vec4(vUv * 2.0 - 1.0, min(d, 0.9999), 1.0);
@@ -57,36 +65,78 @@ void main() {
     vec3 endPos = wp.xyz / max(wp.w, 1e-4);
     vec3 ro = g.uCamPosTime.xyz;
     vec3 ray = endPos - ro;
-    float maxDist = min(length(ray), 185.0);
-    vec3 rd = ray / max(length(ray), 1e-4);
+    float rayLen = length(ray);
+    float maxDist = min(rayLen, 210.0);
+    vec3 rd = ray / max(rayLen, 1e-4);
     vec3 sunDir = normalize(g.uSunDirInt.xyz);
     float time = g.uCamPosTime.w;
+    float lampPower = g.uGroundLamp.w;
+    float wWet = g.uWeatherParams.x;
+    float wFogBoost = (g.uWeatherParams.z > 2.5 && g.uWeatherParams.z < 3.5) ? 1.85 : (1.0 + wWet * 0.45);
 
     float ign = ignHash(gl_FragCoord.xy);
     int steps = max(int(g.uQualityParams.z), 8);
     float stepLen = maxDist / float(steps);
-    float phase = hgPhase(dot(rd, sunDir), 0.62);
+    float phase = hgPhase(dot(rd, sunDir), 0.72); // sharper forward crepuscular sunbeams!
     float sunVis = smoothstep(-0.04, 0.09, sunDir.y);
+
+    vec3 hl0 = g.uHlPos0HalfL.xyz;
+    vec3 hl1 = g.uHlPos1Boost.xyz;
+    vec3 hlDir = g.uHlDirSkipCum.xyz;
+    float hlActive = smoothstep(0.20, 0.85, max(lampPower, wWet * 1.1));
+    float nightFactor = smoothstep(0.32, -0.05, sunDir.y);
 
     vec3 accum = vec3(0.0);
     for (int i = 0; i < 24; ++i) {
         if (i >= steps) break;
         float dist = (float(i) + ign) * stepLen;
         vec3 p = ro + rd * dist;
-        float hDens = exp(-max(p.y - 4.0, 0.0) * 0.026);
-        float mist = 0.62 + 0.38 * texture(uNoiseTex, p.xz * 0.0038 + vec2(time * 0.012, -time * 0.007)).g;
-        float dens = hDens * mist * 0.011;
+        float hDens = exp(-max(p.y - 5.0, 0.0) * 0.024);
+        float mist = 0.58 + 0.42 * texture(uNoiseTex, p.xz * 0.0036 + vec2(time * 0.014, -time * 0.008)).g;
+        float dens = hDens * mist * 0.0068 * wFogBoost;
 
+        // 1) Shadow-aware crepuscular sun shafts
         vec4 lp = g.uLightVP * vec4(p, 1.0);
         vec3 sp = lp.xyz / max(lp.w, 1e-4);
         vec2 suv = sp.xy * 0.5 + 0.5;
         float lit = 1.0;
         if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z > 0.0 && sp.z < 1.0) {
             float sd = texture(uShadowMap, suv).r;
-            lit = (sp.z - 0.0022 > sd) ? 0.08 : 1.0;
+            lit = (sp.z - 0.0022 > sd) ? 0.06 : 1.0;
         }
-        vec3 scatCol = mix(g.uFogColorDens.rgb, g.uSunColorExp.rgb * 1.35, 0.65);
-        accum += scatCol * lit * dens * stepLen * (0.35 + phase * 1.45) * sunVis;
+        vec3 scatCol = mix(g.uFogColorDens.rgb, g.uSunColorExp.rgb * 1.18, 0.62);
+        accum += scatCol * lit * dens * stepLen * (0.20 + phase * 1.15) * sunVis;
+
+        // 2) Volumetric Car Headlight Shafts (visible in Sunset, Blue Hour, Rain, Storm, Fog!)
+        if (hlActive > 0.02 && dist < 44.0) {
+            for (int hi = 0; hi < 2; ++hi) {
+                vec3 hp = (hi == 0) ? hl0 : hl1;
+                vec3 toP = p - hp;
+                float d2 = dot(toP, toP);
+                if (d2 < 900.0 && d2 > 0.3) {
+                    float dH = sqrt(d2);
+                    float cone = smoothstep(0.86, 0.985, dot(toP / dH, hlDir));
+                    float att = cone * exp(-dH * 0.11) * dens * stepLen * 5.2;
+                    accum += vec3(1.0, 0.92, 0.72) * att * hlActive;
+                }
+            }
+        }
+
+        // 3) Volumetric Apex City neon haze halos (sunset/blue hour/rain!)
+        if ((nightFactor > 0.05 || wWet > 0.3) && p.x < -280.0 && p.x > -520.0 && p.z > -420.0 && p.z < 30.0) {
+            float cityBand = exp(-max(p.y - 34.0, 0.0) * 0.042);
+            float sway = 0.5 + 0.5 * sin(p.z * 0.04 + time * 0.85);
+            vec3 neonCol = mix(vec3(0.14, 0.68, 1.0), vec3(1.0, 0.32, 0.58), sway);
+            accum += neonCol * cityBand * dens * stepLen * (0.12 + nightFactor * 0.36);
+        }
     }
-    fragColor = vec4(clamp(accum * g.uCloudLitVol.w, 0.0, 1.8), 1.0);
+    // Boost plasma atmospheric rear haze
+    float bo = g.uHlPos1Boost.w;
+    if (bo > 0.05 && maxDist > 2.0) {
+        vec3 ex = g.uCarPosWaterY.xyz - g.uCarFwdClipY.xyz * 3.0 + vec3(0.0, 0.35, 0.0);
+        float tC = clamp(dot(ex - ro, rd), 0.0, maxDist);
+        float dEx = length(ro + rd * tC - ex);
+        accum += mix(vec3(0.24, 0.76, 1.0), vec3(1.0, 0.42, 0.14), clamp(dEx * 0.18, 0.0, 1.0)) * exp(-dEx * 0.55) * bo * 0.22;
+    }
+    fragColor = vec4(clamp(accum * max(g.uCloudLitVol.w, 0.35), 0.0, 0.72), 1.0);
 }

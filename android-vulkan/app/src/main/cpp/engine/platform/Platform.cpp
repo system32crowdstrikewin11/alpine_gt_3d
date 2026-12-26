@@ -96,6 +96,14 @@ void PlatformIO::requestOpenModelPicker() const {
 void PlatformIO::setVrrTarget(bool enabled, float targetHz) const {
     APEX_LOGI("VRR target requested: enabled=%d targetHz=%.1f (headless stub).", enabled ? 1 : 0, targetHz);
 }
+void PlatformIO::setMulticastLock(bool) const {}
+void PlatformIO::startWifiDirect() const {
+    APEX_LOGI("Wi-Fi Direct discovery requested (headless stub).");
+}
+void PlatformIO::copyText(const std::string& text) const {
+    APEX_LOGI("Clipboard copy (headless stub): %s", text.c_str());
+}
+std::string PlatformIO::readClipboard() const { return ""; }
 #endif
 
 } // namespace apex

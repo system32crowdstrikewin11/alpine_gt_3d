@@ -17,6 +17,7 @@ set(ENGINE_SOURCES
     engine/scene/Forest.cpp
     engine/scene/VehicleMeshes.cpp
     engine/physics/VehiclePhysics.cpp
+    engine/net/NetSession.cpp
     engine/audio/AudioEngine.cpp
     engine/ui/HudRenderer.cpp
     engine/renderer/FfxAndSgsr.cpp

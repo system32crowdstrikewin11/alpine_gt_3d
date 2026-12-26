@@ -904,6 +904,44 @@ GpuImage VkContext::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsa
     return img;
 }
 
+GpuImage VkContext::createImage3D(uint32_t w, uint32_t h, uint32_t d, VkFormat fmt, VkImageUsageFlags usage) {
+    GpuImage img{};
+    img.width = w; img.height = h; img.format = fmt;
+    img.mipLevels = 1; img.layers = 1; img.isCube = false;
+    VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ici.imageType = VK_IMAGE_TYPE_3D;
+    ici.extent = {w, h, d};
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.format = fmt;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ici.usage = usage;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkResult r = vkCreateImage(device, &ici, nullptr, &img.image);
+    if (r != VK_SUCCESS) { APEX_LOGE("vkCreateImage(3D) failed: %d (%ux%ux%u fmt=%d)", (int)r, w, h, d, (int)fmt); return {}; }
+
+    VkMemoryRequirements req{};
+    vkGetImageMemoryRequirements(device, img.image, &req);
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    r = vkAllocateMemory(device, &mai, nullptr, &img.memory);
+    if (r != VK_SUCCESS) { APEX_LOGE("vkAllocateMemory(img3D) failed: %d", (int)r); vkDestroyImage(device, img.image, nullptr); return {}; }
+    r = vkBindImageMemory(device, img.image, img.memory, 0);
+    if (r != VK_SUCCESS) { APEX_LOGE("vkBindImageMemory(img3D) failed: %d", (int)r); destroyImage(img); return {}; }
+
+    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vci.image = img.image;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_3D;
+    vci.format = fmt;
+    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    r = vkCreateImageView(device, &vci, nullptr, &img.view);
+    if (r != VK_SUCCESS) { APEX_LOGE("vkCreateImageView(3D) failed: %d", (int)r); destroyImage(img); return {}; }
+    return img;
+}
+
 void VkContext::destroyImage(GpuImage& img) {
     if (img.view) { vkDestroyImageView(device, img.view, nullptr); img.view = VK_NULL_HANDLE; }
     if (img.image) { vkDestroyImage(device, img.image, nullptr); img.image = VK_NULL_HANDLE; }

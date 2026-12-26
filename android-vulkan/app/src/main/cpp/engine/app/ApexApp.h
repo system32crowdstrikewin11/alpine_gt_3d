@@ -10,6 +10,7 @@
 #include "../audio/AudioEngine.h"
 #include "../ui/HudRenderer.h"
 #include "../renderer/ApexRenderer.h"
+#include "../net/NetSession.h"
 #include <unordered_map>
 #include <optional>
 #include <mutex>
@@ -32,19 +33,24 @@ public:
     void onPointerUp(int32_t pointerId, float x, float y);
     void onKey(int keyCode, bool down); // ASCII/simple codes or AKEYCODE
     void onModelPicked(const std::string& fileName, std::vector<uint8_t> bytes);
+    void onP2pConnected(const std::string& ip, bool isGroupOwner);
+    void onP2pStatus(const std::string& msg);
 
     // Public helpers for headless verification tests
     bool loadCustomModelBytes(VkContext& vk, const std::string& name, const uint8_t* data, size_t size, std::string& err);
     void applyAction(VkContext& vk, UIAction act, int param = 0);
     void setStateForCapture(int gameState, int todIdx, bool corrMode, bool garageOpen, float sOffset, float orbitYaw, float orbitPitch, float orbitDist);
     void setWeatherForCapture(int weatherIdx, float lightningFlash = 0.0f);
+    void setGradeForCapture(int gradeMode, bool vxgiOn);
     void stepSimOnly(float dt, const VehicleInput& input);
 
     const CarState& car() const { return car_; }
+    const TrackData& track() const { return track_; }
     const HudSnapshot& hudState() const { return hudSnap_; }
     const ApexRenderer& renderer() const { return renderer_; }
     FitOptions& fitOptions() { return fit_; }
     TuningParams& tuning() { return tune_; }
+    NetSession& netSession() { return net_; }
 
 private:
     void showToast(const std::string& msg, float dur = 2.0f);
@@ -57,6 +63,7 @@ private:
     bool loadModelFix(const std::string& name);
     void updateCamera(float dt);
     void dispatchUIAction(VkContext* vkOpt, UIAction act, int param);
+    void syncNetToHud();
     void recordWallFrame(bool isRealFrame);
     void syncVrrHint(VkContext* vkOpt);
 
@@ -69,6 +76,15 @@ private:
     HudRenderer hud_;
     ApexRenderer renderer_;
     AudioEngine audio_;
+    NetSession net_;
+    std::string playerName_ = "APEX";
+    std::mutex netMtx_;
+    std::string pendingP2pIp_;
+    bool pendingP2pHost_ = false;
+    bool hasPendingP2p_ = false;
+    std::string pendingP2pStatus_;
+    bool hasPendingP2pStatus_ = false;
+    bool multicastHeld_ = false;
 
     std::vector<TrafficCar> traffic_;
     std::vector<SmokePuff> smoke_;

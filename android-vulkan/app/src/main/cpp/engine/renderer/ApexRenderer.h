@@ -8,6 +8,7 @@
 #include "../scene/Forest.h"
 #include "../scene/VehicleMeshes.h"
 #include "../physics/VehiclePhysics.h"
+#include "../net/NetSession.h"
 #include "../ui/HudRenderer.h"
 
 namespace apex {
@@ -56,6 +57,8 @@ struct RenderState {
     bool frameGenOn = false; // Convenience mirror (fgMult >= 2)
     bool halfResAoRefl = true; // Optional half-res AO & reflection/PT passes (enabled by default!)
     bool vrsOn = false;        // Optional foveated VRS (VK_KHR_fragment_shading_rate)
+    int gradeMode = 0;         // 0=CINEMA, 1=VIVID, 2=NOIR, 3=CLEAN
+    bool vxgiOn = true;        // Real 3D Voxel Lighting / Radiance Clipmap
     float frameDtSec = 0.016f; // Real elapsed frame dt for FSR 3.1.4 & OF v5 pacing
     float lightningFlash = 0.0f;
     bool corrMode = false;
@@ -86,7 +89,8 @@ public:
                      const ForestMeshes& forest,
                      const CarMeshes& carMeshes,
                      const TextureSet& tex,
-                     const HudRenderer& hud);
+                     const HudRenderer& hud,
+                     const std::vector<RemotePeer>* remotePeers = nullptr);
 
     void renderGeneratedPresent(VkContext& vk, uint32_t swapImgIdx, int slot, const HudRenderer& hud);
     bool hasValidFgMid() const { return fgValid_ && ffx_.fgReady(); }
@@ -96,6 +100,7 @@ public:
     bool rtReady() const { return rt_.ready(); }
     bool ptReady() const { return rt_.ready() && pipePtTraceHw_ != VK_NULL_HANDLE; }
     bool computeReady() const { return computeReady_; }
+    bool vxgiReady() const { return vxgiReady_; }
     bool fsr3Ready() const { return ffx_.fsr3Ready(); }
     bool sgsr2Ready() const { return ffx_.sgsr2Ready(); }
     bool fgReady() const { return ffx_.fgReady() && fgValid_; }
@@ -143,17 +148,21 @@ private:
                          const CarMeshes& cm, const AdaptedCar* customCar,
                          const FitOptions& fit, const CarState& car, const RenderState& rs,
                          const std::vector<TrafficCar>& traffic, const Mat4& matCar,
-                         const Frustum& frustum, bool isCube, bool isRefl, bool useRtHw);
+                         const Frustum& frustum, bool isCube, bool isRefl, bool useRtHw,
+                         const std::vector<RemotePeer>* remotePeers = nullptr);
 
     uint32_t outW_ = 1280, outH_ = 720;
     uint32_t W_ = 1280, H_ = 720, aoW_ = 640, aoH_ = 360, reflW_ = 640, reflH_ = 360;
-    uint32_t cloudW_ = 320, cloudH_ = 180, bW_ = 320, bH_ = 180, smapSz_ = 1536;
+    uint32_t cloudW_ = 320, cloudH_ = 180, bW_ = 320, bH_ = 180, b2W_ = 160, b2H_ = 90, smapSz_ = 1536;
     static constexpr uint32_t kCubeSz = 256;
+    static constexpr uint32_t kVxX = 32, kVxY = 16, kVxZ = 32;
+    static constexpr float kVxCell = 4.0f;
     uint32_t cubeMips_ = 1;
     VkFormat hdrFmt_ = VK_FORMAT_R16G16B16A16_SFLOAT;      // RGBA16F (needs alpha / storage)
     VkFormat hdrColorFmt_ = VK_FORMAT_R16G16B16A16_SFLOAT; // B10G11R11_UFLOAT_PACK32 when supported (50% less BW!)
     VkFormat gbufNormFmt_ = VK_FORMAT_R8G8B8A8_UNORM;
     bool computeReady_ = false;
+    bool vxgiReady_ = false;
     bool vrsSupported_ = false, vrsAttSupported_ = false;
     bool vrsAppliedOn_ = false;
     uint32_t culledChunks_ = 0, drawnChunks_ = 0;
@@ -170,7 +179,8 @@ private:
     int ptPing_ = 0;
     GpuImage hdrCol_, hdrDepth_, vrsImg_;
     GpuImage cloudCol_, volCol_;
-    GpuImage brightCol_, bloomH_, bloomV_;
+    GpuImage brightCol_, bloomH_, bloomV_, bloom2H_, bloom2V_;
+    GpuImage voxelA_, voxelB_, dummyVoxel3D_;
     GpuImage fgImg_[2], fgMid_[3];
     GpuImage envCube_, dummyCube_, dummyRefl_;
     VkImageView cubeFaceViews_[6]{};
@@ -193,6 +203,7 @@ private:
     VkFramebuffer fbRefl_ = VK_NULL_HANDLE, fbSsr_ = VK_NULL_HANDLE, fbHdr_ = VK_NULL_HANDLE;
     VkFramebuffer fbCloud_ = VK_NULL_HANDLE, fbVol_ = VK_NULL_HANDLE;
     VkFramebuffer fbBright_ = VK_NULL_HANDLE, fbBloomH_ = VK_NULL_HANDLE, fbBloomV_ = VK_NULL_HANDLE;
+    VkFramebuffer fbBloom2H_ = VK_NULL_HANDLE, fbBloom2V_ = VK_NULL_HANDLE;
     VkFramebuffer fbFg_[2]{};
 
     // Layouts & Descriptor Sets
@@ -205,12 +216,15 @@ private:
     VkDescriptorSetLayout dslRtComp_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslPtTrace_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslDenoise_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dslVxInject_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dslVxDiff_ = VK_NULL_HANDLE;
 
     VkPipelineLayout plPbr_ = VK_NULL_HANDLE, plInst_ = VK_NULL_HANDLE;
     VkPipelineLayout plPbrRt_ = VK_NULL_HANDLE, plInstRt_ = VK_NULL_HANDLE;
     VkPipelineLayout plPost1_ = VK_NULL_HANDLE, plPost2_ = VK_NULL_HANDLE, plPost3_ = VK_NULL_HANDLE;
     VkPipelineLayout plShadow_ = VK_NULL_HANDLE, plGbuf_ = VK_NULL_HANDLE, plFx_ = VK_NULL_HANDLE, plUI_ = VK_NULL_HANDLE;
     VkPipelineLayout plRtComp_ = VK_NULL_HANDLE, plRtCompHw_ = VK_NULL_HANDLE, plPtTrace_ = VK_NULL_HANDLE, plDenoise_ = VK_NULL_HANDLE;
+    VkPipelineLayout plVxInject_ = VK_NULL_HANDLE, plVxDiff_ = VK_NULL_HANDLE;
 
     GpuBuffer uboMainBuf_, uboReflBuf_, uboCubeBuf_[6];
     VkDescriptorSet dsUboMain_ = VK_NULL_HANDLE, dsUboRefl_ = VK_NULL_HANDLE, dsUboCube_[6]{};
@@ -226,9 +240,11 @@ private:
     VkDescriptorSet dsVol_ = VK_NULL_HANDLE, dsVolComp_ = VK_NULL_HANDLE;
     VkDescriptorSet dsBright_ = VK_NULL_HANDLE, dsBrightFsr_ = VK_NULL_HANDLE, dsBrightSgsr_ = VK_NULL_HANDLE;
     VkDescriptorSet dsBloomH_ = VK_NULL_HANDLE, dsBloomV_ = VK_NULL_HANDLE;
+    VkDescriptorSet dsBloom2H_ = VK_NULL_HANDLE, dsBloom2V_ = VK_NULL_HANDLE;
     VkDescriptorSet dsComp_ = VK_NULL_HANDLE, dsCompFsr_ = VK_NULL_HANDLE, dsCompSgsr_ = VK_NULL_HANDLE, dsUI_ = VK_NULL_HANDLE;
     VkDescriptorSet dsBlitFg_[2]{}, dsBlitMid_[3]{};
     VkDescriptorSet dsRtComp_ = VK_NULL_HANDLE, dsPtTrace_[2]{}, dsDenoise_ = VK_NULL_HANDLE, dsPtDenoiseS_[2]{}, dsPtDenoiseG_[2]{};
+    VkDescriptorSet dsVxInject_ = VK_NULL_HANDLE, dsVxDiff_ = VK_NULL_HANDLE;
 
     // Graphics Pipelines
     VkPipeline pipeShadow_ = VK_NULL_HANDLE, pipeShadowInst_ = VK_NULL_HANDLE;
@@ -253,6 +269,8 @@ private:
     VkPipeline pipeRtReflCs_ = VK_NULL_HANDLE;
     VkPipeline pipePtTraceHw_ = VK_NULL_HANDLE;
     VkPipeline pipeRtDenoise_ = VK_NULL_HANDLE;
+    VkPipeline pipeVxInject_ = VK_NULL_HANDLE;
+    VkPipeline pipeVxDiff_ = VK_NULL_HANDLE;
 
     Vec4 ssaoSamples_[24]{};
     Mat4 prevUnjitVP_ = Mat4::identity();

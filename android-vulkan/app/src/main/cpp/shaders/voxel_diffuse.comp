@@ -1,0 +1,37 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler3D uVoxelIn;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image3D uVoxelOut;
+
+void main() {
+    ivec3 gid = ivec3(gl_GlobalInvocationID.xyz);
+    ivec3 dim = imageSize(uVoxelOut);
+    if (gid.x >= dim.x || gid.y >= dim.y || gid.z >= dim.z) return;
+
+    vec3 uvw = (vec3(gid) + 0.5) / vec3(dim);
+    vec3 invD = 1.0 / vec3(dim);
+    vec4 center = textureLod(uVoxelIn, uvw, 0.0);
+
+    // 6-axis neighbor propagation + sky visibility blending for smooth multi-bounce voxel GI!
+    vec4 sum = center * 2.2;
+    float wSum = 2.2;
+    const ivec3 offs[6] = ivec3[6](
+        ivec3( 1, 0, 0), ivec3(-1, 0, 0),
+        ivec3( 0, 1, 0), ivec3( 0,-1, 0),
+        ivec3( 0, 0, 1), ivec3( 0, 0,-1)
+    );
+    for (int i = 0; i < 6; ++i) {
+        vec3 nUvw = clamp(uvw + vec3(offs[i]) * invD, 0.0, 1.0);
+        vec4 nb = textureLod(uVoxelIn, nUvw, 0.0);
+        float w = (offs[i].y == -1) ? 0.85 : 1.0; // slight upward sky-bounce preference
+        sum += vec4(nb.rgb * 0.90, nb.a) * w;
+        wSum += w;
+    }
+    vec4 res = sum / wSum;
+    // Keep sharp emissive peaks intact while propagating soft colored halos outward!
+    res.rgb = max(center.rgb * 0.82, res.rgb * 1.18);
+    res.a = clamp(max(center.a * 0.72, res.a), 0.0, 1.0);
+    imageStore(uVoxelOut, gid, res);
+}

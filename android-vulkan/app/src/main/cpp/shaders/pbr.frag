@@ -41,6 +41,8 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uWakeNodes[6];    // xyz = world pos, w = strength 0..1
     vec4 uRtExtra;         // x = rtMode (0=OFF,1=HW,2=CS), y = fsrMode, z = frameIdxF, w = prevValid
     vec4 uWeatherParams;   // x = roadWetness, y = snowCover, z = weatherIdx (0..4), w = lightningFlash
+    vec4 uVoxelOriginSz;
+    vec4 uGradeVxParams;
 } g;
 
 layout(push_constant) uniform DrawPush {
@@ -48,7 +50,7 @@ layout(push_constant) uniform DrawPush {
     vec4 uBaseMetal;
     vec4 uFlakeRough;
     vec4 uEmissiveCC;
-    ivec4 uFlags; // x=matMode (0 road/std, 1 terrain, 2 car paint, 3 car solid, 4 water, 5 emissive), y=useTex
+    ivec4 uFlags; // x=matMode (0 road/std, 1 terrain, 2 car paint, 3 car solid, 4 water, 5 emissive, 6 city facade, 7 neon billboard), y=useTex
 } pc;
 
 layout(set = 1, binding = 0) uniform sampler2D uAlbedoTex;
@@ -64,6 +66,7 @@ layout(set = 1, binding = 9) uniform sampler2D uPlanarRefl;
 layout(set = 1, binding = 10) uniform sampler2D uNoiseTex;
 layout(set = 1, binding = 11) uniform sampler2D uRtReflTex; // denoised HW-RT / CS-RT / PT specular reflection buffer!
 layout(set = 1, binding = 12) uniform sampler2D uPtGiTex;   // denoised 2-bounce PT indirect diffuse GI buffer!
+layout(set = 1, binding = 13) uniform sampler3D uVoxelTex;  // 32x16x32 VXGI 3D radiance clipmap!
 
 #ifdef USE_RAY_QUERY
 struct RtMat {
@@ -153,6 +156,31 @@ vec3 applyAerialFog(vec3 col, vec3 wPos, vec3 camPos, vec3 sunDir, vec3 sunCol, 
     f = clamp(f, 0.0, 0.94);
     float sunScatter = pow(max(dot(rd, sunDir), 1e-6), 6.0) * 0.42;
     return mix(col, fogCol + sunCol * sunScatter, f);
+}
+
+vec3 sampleVoxelGI(vec3 wPos, vec3 N, vec3 R, out vec3 outSpec, out float outAO) {
+    outSpec = vec3(0.0);
+    outAO = 1.0;
+    if (g.uGradeVxParams.z < 0.5) return vec3(0.0);
+    float cell = max(g.uVoxelOriginSz.w, 1.0);
+    vec3 ext = vec3(32.0, 16.0, 32.0) * cell;
+    vec3 uvBase = (wPos - g.uVoxelOriginSz.xyz) / ext;
+    if (any(lessThan(uvBase, vec3(0.01))) || any(greaterThan(uvBase, vec3(0.99)))) return vec3(0.0);
+    float edge = min(min(min(uvBase.x, 1.0 - uvBase.x), min(uvBase.z, 1.0 - uvBase.z)), min(uvBase.y, 1.0 - uvBase.y));
+    float fade = smoothstep(0.01, 0.16, edge);
+
+    vec3 uv1 = clamp((wPos + N * (cell * 0.9) - g.uVoxelOriginSz.xyz) / ext, vec3(0.01), vec3(0.99));
+    vec3 uv2 = clamp((wPos + N * (cell * 2.2) - g.uVoxelOriginSz.xyz) / ext, vec3(0.01), vec3(0.99));
+    vec4 v1 = texture(uVoxelTex, uv1);
+    vec4 v2 = texture(uVoxelTex, uv2);
+    vec3 diff = (v1.rgb * 0.65 + v2.rgb * 0.55) * fade;
+    outAO = mix(1.0, clamp(1.0 - (v1.a * 0.42 + v2.a * 0.24), 0.45, 1.0), fade);
+
+    vec3 uvr1 = clamp((wPos + R * (cell * 1.4) - g.uVoxelOriginSz.xyz) / ext, vec3(0.01), vec3(0.99));
+    vec3 uvr2 = clamp((wPos + R * (cell * 3.4) - g.uVoxelOriginSz.xyz) / ext, vec3(0.01), vec3(0.99));
+    vec3 uvr3 = clamp((wPos + R * (cell * 6.0) - g.uVoxelOriginSz.xyz) / ext, vec3(0.01), vec3(0.99));
+    outSpec = (texture(uVoxelTex, uvr1).rgb * 0.48 + texture(uVoxelTex, uvr2).rgb * 0.36 + texture(uVoxelTex, uvr3).rgb * 0.26) * fade;
+    return diff;
 }
 
 #ifdef USE_RAY_QUERY
@@ -467,43 +495,92 @@ void main() {
         clearcoat = 0.0;
         vAo = mix(0.60, 1.0, smoothstep(-2.0, 14.0, h + slope * 12.0)) * mix(1.0, 0.86, rockMask * (1.0 - strata));
     } else if (matMode == 6) {
-        // City Glass-Curtain Skyscraper Facade (lit office windows at sunset/night + reflective glass + crisp mullions!)
-        vec4 fAlb = texture(uAlbedoTex, vUv);
-        float fRgh = texture(uRoughTex, vUv).r;
-        vec2 nXY = texture(uNormalTex, vUv).xy * 2.0 - 1.0;
+        // City Glass-Curtain Skyscraper Facade — 3D Interior Room Parallax + Alive Animated Office Lights!
         vec3 dPdx = dFdx(vWPos), dPdy = dFdy(vWPos);
         vec2 dUdx = dFdx(vUv), dUdy = dFdy(vUv);
+        vec3 T = vec3(1.0, 0.0, 0.0), B = vec3(0.0, 1.0, 0.0);
         vec3 tRaw = dPdx * dUdy.y - dPdy * dUdx.y;
         float tLen2 = dot(tRaw, tRaw);
         if (tLen2 > 1e-8) {
-            vec3 T = tRaw * inversesqrt(tLen2);
-            vec3 B = normalize(cross(N, T) + vec3(0.0, 1e-6, 0.0));
+            T = tRaw * inversesqrt(tLen2);
+            B = normalize(cross(N, T) + vec3(0.0, 1e-6, 0.0));
             T = normalize(cross(B, N) + vec3(1e-6, 0.0, 0.0));
-            N = normalize(N + (T * nXY.x + B * nXY.y) * 0.45);
         }
-        albedo = pow(max(fAlb.rgb, vec3(0.0)), vec3(1.45)) * vCol;
-        rough = clamp(fRgh, 0.05, 0.68);
+        // Subtle 1-step interior parallax offset so window rooms feel recessed behind the glass!
+        vec3 vTan = vec3(dot(V, T), dot(V, B), max(dot(V, N), 0.25));
+        vec2 parUv = vUv - (vTan.xy / vTan.z) * 0.014;
+        vec4 fAlb = texture(uAlbedoTex, vUv);
+        float fRgh = texture(uRoughTex, vUv).r;
+        vec2 nXY = texture(uNormalTex, vUv).xy * 2.0 - 1.0;
+        if (tLen2 > 1e-8) {
+            N = normalize(N + (T * nXY.x + B * nXY.y) * 0.52);
+        }
+        albedo = pow(max(fAlb.rgb, vec3(0.0)), vec3(1.42)) * vCol;
+        rough = clamp(fRgh, 0.04, 0.65);
         bool isGlass = (rough < 0.20);
-        metal = isGlass ? 0.90 : 0.12;
-        clearcoat = isGlass ? 0.90 : 0.0;
-        float nightGlow = smoothstep(0.36, -0.04, sunDir.y) * 1.9 + 0.12;
+        metal = isGlass ? 0.92 : 0.14;
+        clearcoat = isGlass ? 0.95 : 0.0;
+        float nightGlow = smoothstep(0.38, -0.04, sunDir.y) * 1.45 + 0.14;
         if (isGlass) {
+            // Animate individual office cells gently toggling & warm/cyan/magenta nightlife accents!
+            vec2 roomCell = floor(vUv * vec2(16.0, 12.2)) + floor(vWPos.xz * 0.05);
+            float cellH = hash21(roomCell);
+            float lifeSwitch = smoothstep(0.18, 0.35, sin(time * (0.28 + cellH * 0.42) + cellH * 28.0) * 0.5 + 0.5);
+            float breath = 0.86 + 0.14 * sin(time * 1.4 + cellH * 19.0);
+            float blind = 0.72 + 0.28 * sin(parUv.y * 42.0);
             float luma = dot(fAlb.rgb, vec3(0.30, 0.59, 0.11));
             float warmBias = fAlb.r - fAlb.b;
-            if (warmBias > 0.14 && luma > 0.25) emissive += vec3(1.0, 0.72, 0.36) * luma * nightGlow * 1.35;
-            else if (warmBias < -0.18 && luma > 0.22) emissive += vec3(0.28, 0.80, 1.0) * luma * nightGlow * 1.10;
+            if (warmBias > 0.12 && luma > 0.22) {
+                emissive += vec3(1.0, 0.68, 0.30) * luma * nightGlow * (1.05 * breath * blind);
+            } else if (warmBias < -0.15 && luma > 0.20) {
+                emissive += vec3(0.20, 0.78, 1.0) * luma * nightGlow * (0.95 * breath * blind);
+            } else if (cellH > 0.84) {
+                // Live animated rooms turning on/off smoothly in dark glass panes
+                vec3 dynCol = (cellH > 0.93) ? vec3(1.0, 0.34, 0.66) : vec3(1.0, 0.76, 0.40);
+                emissive += dynCol * lifeSwitch * nightGlow * 0.68 * blind;
+            }
+            // Subtle scrolling floor ticker light ribbon every 6th floor
+            float floorBand = fract(vWPos.y * 0.068);
+            if (floorBand < 0.065) {
+                float chase = smoothstep(0.4, 0.95, sin(vWPos.x * 0.25 + vWPos.z * 0.25 - time * 2.8));
+                emissive += mix(vec3(0.18, 0.85, 1.0), vec3(1.0, 0.55, 0.18), step(0.5, cellH)) * chase * nightGlow * 0.52;
+            }
         }
+    } else if (matMode == 7) {
+        // Alive Animated Neon Video Billboard / Vertical Blade Sign (crisp HDR equalizer bars & chevrons!)
+        float nightG = smoothstep(0.42, -0.04, sunDir.y) * 0.95 + 0.45;
+        vec2 buv = fract(vUv);
+        float scan = 0.84 + 0.16 * sin(buv.y * 92.0 - time * 14.0);
+        float eqCol = floor(buv.x * 10.0);
+        float eqH = 0.28 + 0.58 * (0.5 + 0.5 * sin(time * (3.2 + eqCol * 0.45) + eqCol * 1.7 + vWPos.z * 0.08));
+        float bars = smoothstep(eqH + 0.06, eqH - 0.04, buv.y) * step(0.18, fract(buv.x * 10.0));
+        float chev = smoothstep(0.76, 0.96, sin((buv.y + abs(buv.x - 0.5) * 1.4) * 18.0 - time * 5.2));
+        float border = smoothstep(0.08, 0.02, min(min(buv.x, 1.0 - buv.x), min(buv.y, 1.0 - buv.y)));
+        vec3 baseNeon = max(vCol, vec3(0.12, 0.82, 1.0));
+        vec3 altNeon = vec3(1.0 - baseNeon.r * 0.35, 0.28 + 0.48 * (0.5 + 0.5 * sin(time * 1.8 + vWPos.x * 0.05)), 0.95);
+        vec3 screen = mix(vec3(0.04, 0.05, 0.10), altNeon * 1.05, bars * 0.88) + baseNeon * (chev * 0.55 + border * 1.15);
+        albedo = screen * 0.22;
+        rough = 0.12; metal = 0.12; clearcoat = 0.80;
+        emissive = screen * scan * nightG * 0.85;
     } else if (matMode == 2) {
-        // Exact Web Automotive Metallic Clearcoat Paint (anti-aliased flake micro-shimmer)
+        // Pushed Automotive Metallic Clearcoat Paint (dual-lobe flake sparkle + orange-peel micro-normal + pearlescent flop!)
         float NdotV = max(dot(N, V), 0.0);
-        float flake = hash21(floor(vWPos.xz * 260.0 + vWPos.y * 180.0));
-        float fAmt = mix(0.028, 0.0, smoothstep(5.0, 16.0, distCam)) * flake;
-        albedo = mix(pc.uBaseMetal.rgb, pc.uFlakeRough.rgb, pow(max(1.0 - NdotV, 1e-6), 2.4) * 0.42 + fAmt) * vCol;
+        vec3 flakeCoord = vWPos * 240.0;
+        float flake1 = hash21(floor(flakeCoord.xz + flakeCoord.y * 1.37));
+        float flake2 = hash21(floor(flakeCoord.xy * 1.13 - flakeCoord.z));
+        float glint = pow(max(flake1 * flake2, 0.0), 1.8) * mix(1.0, 0.0, smoothstep(5.0, 18.0, distCam));
+        // Subtle clearcoat micro orange-peel perturbation close up
+        if (distCam < 10.0) {
+            vec2 peel = texture(uNoiseTex, vWPos.xz * 2.8 + vWPos.y * 2.8).rg * 2.0 - 1.0;
+            N = normalize(N + vec3(peel.x, 0.0, peel.y) * 0.018 * (1.0 - distCam * 0.1));
+        }
+        float flop = pow(max(1.0 - NdotV, 1e-6), 2.1);
+        albedo = mix(pc.uBaseMetal.rgb, pc.uFlakeRough.rgb, flop * 0.48 + glint * 0.28) * vCol;
         if (useTex > 0) {
             albedo *= pow(max(texture(uAlbedoTex, vUv).rgb, 0.0), vec3(2.2));
         }
-        rough = pc.uFlakeRough.w;
-        metal = pc.uBaseMetal.w;
+        rough = max(pc.uFlakeRough.w * 0.90, 0.14);
+        metal = min(pc.uBaseMetal.w + 0.12, 0.95);
         clearcoat = 1.0;
     } else if (matMode == 3) {
         albedo = pc.uBaseMetal.rgb * vCol;
@@ -637,11 +714,22 @@ void main() {
     float NdotH = max(dot(N, H), 0.0);
     float VdotH = max(dot(V, H), 0.0);
     float D = D_GGX(NdotH, max(rough, 0.04));
+    // Anisotropic brushed-metal specular streak on chrome, rims, exhausts & guardrails
+    if ((matMode == 3 || matMode == 0) && metal > 0.65 && rough > 0.08) {
+        vec3 aT = normalize(cross(N, vec3(0.0, 1.0, 0.0)) + vec3(1e-4, 0.0, 0.0));
+        float th = dot(aT, H);
+        float aniso = exp(-th * th * 18.0) * 0.45 * metal;
+        D *= (0.85 + aniso);
+    }
     float G = G_SchlickGGX(NdotV, rough) * G_SchlickGGX(NdotL, rough);
     vec3 F = F_Schlick(VdotH, F0);
+    // Fdez-Aguera / Turquin multi-scattering GGX energy compensation (eliminates dark rough metals!)
+    float ess = clamp(1.0 - rough * 0.42 * (1.0 - NdotV * 0.55), 0.25, 1.0);
+    vec3 msComp = 1.0 + F0 * ((1.0 / ess) - 1.0) * 0.65;
     vec3 kD = (1.0 - F) * (1.0 - metal);
     vec3 sunRad = sunColor * sunInt * smoothstep(-0.04, 0.06, sunDir.y);
-    vec3 direct = (kD * albedo / PI + (D * G * F) / max(4.0 * NdotV * NdotL, 0.001)) * sunRad * NdotL * shadow;
+    vec3 specDirect = ((D * G * F) / max(4.0 * NdotV * NdotL, 0.001)) * msComp;
+    vec3 direct = (kD * albedo / PI + specDirect) * sunRad * NdotL * shadow;
 
     // Animated water caustics projected onto submerged road ford, piers, and shoreline terrain!
     if ((matMode == 0 || matMode == 1) && vWPos.y < waterY + 0.15) {
@@ -662,11 +750,11 @@ void main() {
         direct += (coolScatter * skyAmb + warmScatter * sunInt * 0.42) * snowMaskOut * (0.4 + 0.6 * shadow);
     }
 
-    // Exact Web Clearcoat specular lobe (0.28 keeps Solaris Red deep & glossy — ZERO tan hood blowout!)
+    // Dual-lobe automotive clearcoat specular (sharp wet lobe + soft orange-peel shoulder)
     if (clearcoat > 0.01) {
-        float ccD = D_GGX(NdotH, 0.045);
+        float ccD = D_GGX(NdotH, 0.038) * 0.75 + D_GGX(NdotH, 0.14) * 0.25;
         float ccF = 0.04 + 0.96 * pow(max(1.0 - VdotH, 1e-6), 5.0);
-        direct += sunRad * ccD * ccF * clearcoat * 0.28 * NdotL * shadow;
+        direct += sunRad * ccD * ccF * clearcoat * 0.34 * NdotL * shadow;
     }
 
     // Dynamic headlights + Nitro exhaust bounce on asphalt
@@ -698,13 +786,22 @@ void main() {
         }
     }
 
-    // IBL + SSR + Hardware Ray Query RT Reflections!
+    // IBL + HW-RT / CS-RT / 2-Bounce PT + 3D VXGI Radiance Clipmap!
     vec3 R = reflect(-V, N);
     vec3 envDiff = mix(ground, skyAmb, N.y * 0.5 + 0.5) * ambBoost;
     vec3 envSpec = sampleEnvLod(R, rough, isCubePass, zenith, horizon, ground);
     vec3 ccEnv = envSpec;
     if (clearcoat > 0.01) {
         ccEnv = sampleEnvLod(R, 0.03, isCubePass, zenith, horizon, ground);
+    }
+
+    vec3 vxSpec = vec3(0.0);
+    float vxAO = 1.0;
+    if (isCubePass < 0.5) {
+        vec3 vxDiff = sampleVoxelGI(vWPos, N, R, vxSpec, vxAO);
+        envDiff += vxDiff * (matMode == 1 ? 0.48 : 0.72);
+        envSpec += vxSpec * ((matMode == 2 || matMode == 3 || matMode == 6) ? 0.42 : 0.18);
+        if (clearcoat > 0.01) ccEnv += vxSpec * 0.36;
     }
 
     float rtAo = 1.0;
@@ -731,39 +828,38 @@ void main() {
         vec4 gi = texture(uPtGiTex, suv);
         if (gi.a > 0.03) {
             vec3 giRgb = gi.rgb / max(gi.a, 0.03);
-            envDiff = mix(envDiff, giRgb * 0.95, clamp(gi.a * 0.80, 0.0, 0.80));
+            envDiff = mix(envDiff, giRgb * 0.95 + vxSpec * 0.18, clamp(gi.a * 0.80, 0.0, 0.80));
         }
     }
 
-    vec3 Fenv = F_SchlickRough(NdotV, F0, rough);
-    vec3 kDenv = (1.0 - Fenv) * (1.0 - metal);
+    vec3 Fenv = F_SchlickRough(NdotV, F0, rough) * msComp;
+    vec3 kDenv = (1.0 - min(Fenv, vec3(1.0))) * (1.0 - metal);
 
-    float totalAO = clamp(ssao * rtAo * contactAO * vAo, 0.05, 1.0);
-    float specAO = clamp(pow(max(totalAO + NdotV, 1e-5), exp2(-16.0 * rough - 1.0)) - 1.0 + totalAO, 0.08, 1.0);
+    float totalAO = clamp(ssao * rtAo * contactAO * vAo * vxAO, 0.04, 1.0);
+    float specAO = clamp(pow(max(totalAO + NdotV, 1e-5), exp2(-16.0 * rough - 1.0)) - 1.0 + totalAO, 0.06, 1.0);
 
     bool isPureMirror = (matMode == 3 && metal > 0.85 && rough < 0.09);
-    float specScale = isPureMirror ? 1.06 : (matMode == 2 ? 0.78 : 0.76);
-    vec3 ambient = kDenv * albedo * envDiff * totalAO + envSpec * Fenv * specAO * specScale;
+    float specScale = isPureMirror ? 1.08 : (matMode == 2 ? 0.88 : 0.80);
+    vec3 ambient = kDenv * albedo * envDiff * totalAO + envSpec * min(Fenv, vec3(1.0)) * specAO * specScale;
     if (clearcoat > 0.01) {
         float ccFres = isPureMirror ? (0.45 + 0.55 * pow(max(1.0 - NdotV, 1e-6), 3.2))
-                                    : (0.04 + 0.88 * pow(max(1.0 - NdotV, 1e-6), 4.2));
-        // Do NOT crush horizontal reflections (R.y <= 0) on vertical Mirror Plaza walls & chrome!
+                                    : (0.04 + 0.90 * pow(max(1.0 - NdotV, 1e-6), 4.0));
         float rimGlow = mix(0.68 + 0.32 * smoothstep(-0.2, 0.5, R.y), 1.0, step(0.65, metal));
-        ambient = ambient * (1.0 - ccFres * clearcoat * (isPureMirror ? 0.18 : 0.38))
-                + ccEnv * ccFres * clearcoat * specAO * (isPureMirror ? 1.02 : 0.94) * rimGlow;
+        ambient = ambient * (1.0 - ccFres * clearcoat * (isPureMirror ? 0.16 : 0.36))
+                + ccEnv * ccFres * clearcoat * specAO * (isPureMirror ? 1.04 : 0.98) * rimGlow;
     }
 
-    // Exact Web atmospheric grazing-angle Fresnel rim light
+    // Atmospheric grazing-angle Fresnel rim light
     vec3 rimLight = vec3(0.0);
     if (matMode == 2 || matMode == 3) {
-        float fresRim = pow(max(1.0 - NdotV, 1e-6), 3.6);
+        float fresRim = pow(max(1.0 - NdotV, 1e-6), 3.4);
         float rimMask = smoothstep(-0.15, 0.55, N.y) * 0.6 + smoothstep(-0.1, 0.75, dot(N, sunDir)) * 0.4;
         vec3 rimTint = mix(horizon, sunColor, 0.55);
-        rimLight = rimTint * fresRim * rimMask * totalAO * (matMode == 2 ? 0.36 : 0.16) * (0.45 + 0.55 * sunInt * 0.3);
+        rimLight = rimTint * fresRim * rimMask * totalAO * (matMode == 2 ? 0.42 : 0.18) * (0.45 + 0.55 * sunInt * 0.3);
     }
 
     vec3 color = direct + ambient + hlLight + emissive + rimLight;
-    float contactContrast = mix(1.0, totalAO, 0.24 * (1.0 - clearcoat * 0.5));
+    float contactContrast = mix(1.0, totalAO, 0.26 * (1.0 - clearcoat * 0.5));
     color *= contactContrast;
 
     if (isCubePass < 0.5) {

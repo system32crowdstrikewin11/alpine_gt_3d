@@ -283,6 +283,7 @@ void WorldMeshes::releaseCpuData() {
     showcaseGlassMesh.releaseCpuData();
     cityFacadeMesh.releaseCpuData();
     cityPlazaMesh.releaseCpuData();
+    cityBillboardMesh.releaseCpuData();
     airportApronMesh.releaseCpuData();
 }
 
@@ -296,6 +297,7 @@ void WorldMeshes::destroy(VkContext& vk) {
     vk.destroyMesh(concMesh);
     vk.destroyMesh(railMesh);
     vk.destroyMesh(lampPostMesh);
+    vk.destroyMesh(cityBillboardMesh);
     vk.destroyMesh(lampBulbMesh);
     vk.destroyMesh(showcaseChromeMesh);
     vk.destroyMesh(showcaseGlassMesh);
@@ -784,12 +786,30 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
                     Vec3::cross(apUp, (ap.tan * -0.92f + apOut * -0.39f).normalized()).normalized(), apUp);
     }
 
-    // C) Apex City Metropolis: 36 varied glass-curtain skyscrapers, setback towers, street-level glass lobbies & neon LED crowns!
+    // C) Apex City Metropolis: raised granite sidewalks, glass lobbies, setback skyscrapers, elevated skybridge,
+    //    animated neon video billboards, vertical blade signs, bus shelters, traffic gantries, bollards & rooftop HVAC/dishes!
+    GeomBuilder cityBillboardG;
+    for (int i = 0; i < kTrackN; ++i) {
+        const auto& a = S[i];
+        if (!a.isCity) continue;
+        // Raised granite sidewalks along both sides of the city boulevard
+        for (float side : {-1.0f, 1.0f}) {
+            Vec3 swC = a.pos + a.right * (side * (kRoadHalfW + 3.4f)) + Vec3{0, 0.14f, 0};
+            addOBB(cityPlazaG, swC, a.right, {0,1,0}, a.tan, 2.5f, 0.18f, 3.6f, {0.58f, 0.60f, 0.64f});
+            // Glowing roadside bollards every 4 segments
+            if (i % 4 == 0) {
+                Vec3 bp = a.pos + a.right * (side * (kRoadHalfW + 1.25f)) + Vec3{0, 0.58f, 0};
+                addOBB(chromeG, bp, a.right, {0,1,0}, a.tan, 0.10f, 0.42f, 0.10f, {0.42f, 0.46f, 0.52f});
+                addOBB(glowG, bp + Vec3{0, 0.36f, 0}, a.right, {0,1,0}, a.tan, 0.11f, 0.08f, 0.11f,
+                       side > 0 ? Vec3{0.20f, 0.88f, 1.0f} : Vec3{1.0f, 0.62f, 0.16f});
+            }
+        }
+    }
     for (int i = 0; i < kTrackN; i += 4) {
         const auto& a = S[i];
         if (!a.isCity) continue;
         for (float side : {-1.0f, 1.0f}) {
-            if (cRand() < 0.20f) continue;
+            if (cRand() < 0.14f) continue;
             float distOut = kRoadHalfW + 10.5f + cRand() * 14.0f;
             float bw = 7.5f + cRand() * 5.8f;
             float bd = 8.0f + cRand() * 6.5f;
@@ -797,28 +817,67 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
             if (i % 12 == 0) bh += 24.0f; // hero skyline spires!
             Vec3 bPos = a.pos + a.right * (side * (distOut + bw));
             Vec3 tint = (cRand() > 0.5f) ? Vec3{0.84f, 0.91f, 0.98f} : Vec3{0.94f, 0.90f, 0.86f};
-            // Ground floor glossy mirror-glass lobby reflecting player car & traffic!
+            // Ground floor glossy mirror-glass lobby + projecting entrance awning reflecting car & streetlights!
             addOBB(glassG, bPos + Vec3{0, 3.4f, 0}, a.right, {0,1,0}, a.tan, bw + 0.15f, 3.4f, bd + 0.15f, {0.72f, 0.84f, 0.96f});
-            // Main textured skyscraper shaft
+            addOBB(chromeG, bPos + a.right * (-side * (bw + 1.15f)) + Vec3{0, 4.15f, 0}, a.right, {0,1,0}, a.tan, 1.35f, 0.14f, bd * 0.72f, {0.26f, 0.30f, 0.36f});
+            addOBB(glowG,   bPos + a.right * (-side * (bw + 2.38f)) + Vec3{0, 4.02f, 0}, a.right, {0,1,0}, a.tan, 0.08f, 0.07f, bd * 0.68f,
+                   side > 0 ? Vec3{0.18f, 0.88f, 1.0f} : Vec3{1.0f, 0.58f, 0.18f});
+            // Main textured skyscraper shaft (matMode 6 parallax + animated office windows!)
             addTexturedOBB(cityFacadeG, bPos + Vec3{0, 6.8f + bh * 0.5f, 0}, a.right, {0,1,0}, a.tan,
                            bw, bh * 0.5f, bd, tint, 0.058f, 0.045f);
-            // Setback upper tier + crown LED trim + roof beacon
+            // Vertical glowing animated neon blade sign jutting toward the boulevard!
+            Vec3 neon = (side > 0) ? ((i % 8 == 0) ? Vec3{0.18f, 0.92f, 1.0f} : Vec3{1.0f, 0.60f, 0.18f})
+                                   : ((i % 8 == 0) ? Vec3{1.0f, 0.26f, 0.72f} : Vec3{0.30f, 0.96f, 0.74f});
+            if (i % 8 == 0 || cRand() > 0.42f) {
+                float signH = 5.5f + cRand() * 6.5f;
+                Vec3 sPos = bPos + a.right * (-side * (bw + 1.85f)) + Vec3{0, 10.5f + signH * 0.65f, 0};
+                addTexturedOBB(cityBillboardG, sPos, a.right, {0,1,0}, a.tan, 0.24f, signH * 0.5f, 1.35f, neon, 0.35f, 0.14f);
+                wm.extraProxies.push_back({sPos, {0.4f, signH * 0.5f, 1.4f}, a.tan, neon * 1.4f, 0.1f, 0.0f, 6.0f});
+            }
+            // Setback upper tier + crown LED trim + rooftop HVAC chillers & antennas!
             float topY = 6.8f + bh;
             addOBB(cityPlazaG, bPos + Vec3{0, topY + 0.65f, 0}, a.right, {0,1,0}, a.tan, bw + 0.35f, 0.65f, bd + 0.35f, {0.36f, 0.40f, 0.46f});
-            Vec3 neon = (side > 0) ? ((i % 8 == 0) ? Vec3{0.18f, 0.88f, 1.0f} : Vec3{1.0f, 0.62f, 0.18f})
-                                   : ((i % 8 == 0) ? Vec3{1.0f, 0.28f, 0.68f} : Vec3{0.34f, 0.95f, 0.72f});
-            addOBB(glowG, bPos + Vec3{0, topY + 1.35f, 0} + a.right * (-side * bw), a.right, {0,1,0}, a.tan, 0.22f, 0.35f, bd, neon);
+            addOBB(glowG, bPos + Vec3{0, topY + 1.35f, 0} + a.right * (-side * bw), a.right, {0,1,0}, a.tan, 0.24f, 0.38f, bd, neon * 1.4f);
+            // Twin rooftop HVAC units
+            addOBB(cityPlazaG, bPos + a.right * (side * bw * 0.35f) + Vec3{0, topY + 2.0f, 0}, a.right, {0,1,0}, a.tan, 1.8f, 0.85f, 2.2f, {0.48f, 0.50f, 0.54f});
             if (bh > 42.0f) {
                 addTexturedOBB(cityFacadeG, bPos + Vec3{0, topY + 6.5f, 0}, a.right, {0,1,0}, a.tan, bw * 0.62f, 5.2f, bd * 0.62f, tint, 0.06f, 0.05f);
                 addOBB(chromeG, bPos + Vec3{0, topY + 17.5f, 0}, a.right, {0,1,0}, a.tan, 0.30f, 6.2f, 0.30f, {0.92f, 0.95f, 1.0f});
-                addOBB(glowG, bPos + Vec3{0, topY + 23.8f, 0}, a.right, {0,1,0}, a.tan, 0.45f, 0.45f, 0.45f, {1.0f, 0.20f, 0.16f});
+                addOBB(glowG, bPos + Vec3{0, topY + 23.8f, 0}, a.right, {0,1,0}, a.tan, 0.52f, 0.52f, 0.52f, {1.4f, 0.22f, 0.16f});
+                // Illuminated helipad edge trim ring on tall towers
+                addOBB(glowG, bPos + Vec3{0, topY + 12.1f, 0}, a.right, {0,1,0}, a.tan, 2.8f, 0.08f, 2.8f, {0.98f, 0.72f, 0.14f});
             }
             wm.extraProxies.push_back({bPos + Vec3{0, (6.8f + bh) * 0.5f, 0}, {bw, (6.8f + bh) * 0.5f, bd}, a.tan, tint * 0.78f, 0.08f, 0.85f, 4.0f});
+
+            // Modern Glass Bus Shelter + glowing video ad kiosk on alternating blocks
+            if (i % 12 == 4) {
+                Vec3 shP = a.pos + a.right * (side * (kRoadHalfW + 3.85f));
+                addOBB(chromeG, shP + Vec3{0, 2.55f, 0}, a.right, {0,1,0}, a.tan, 1.25f, 0.10f, 3.2f, {0.82f, 0.86f, 0.90f});
+                addOBB(glassG,  shP + a.right * (side * 1.15f) + Vec3{0, 1.35f, 0}, a.right, {0,1,0}, a.tan, 0.06f, 1.15f, 3.0f, {0.72f, 0.86f, 0.96f});
+                addTexturedOBB(cityBillboardG, shP + a.tan * 3.05f + Vec3{0, 1.35f, 0}, a.right, {0,1,0}, a.tan, 0.92f, 1.10f, 0.08f, neon, 0.5f, 0.5f);
+            }
         }
-        // Overhead highway neon gantry every 16 segments in City!
+        // Overhead highway neon gantry + animated LED video billboard + traffic-signal pods!
         if (i % 16 == 0) {
-            addOBB(chromeG, a.pos + Vec3{0, 8.6f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW + 2.0f, 0.55f, 0.75f, {0.88f, 0.92f, 0.96f});
-            addOBB(glowG,   a.pos + Vec3{0, 7.98f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW - 0.8f, 0.12f, 0.22f, {0.20f, 0.88f, 1.0f});
+            addOBB(chromeG, a.pos + Vec3{0, 8.8f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW + 2.8f, 0.55f, 0.80f, {0.86f, 0.90f, 0.96f});
+            addTexturedOBB(cityBillboardG, a.pos + Vec3{0, 9.85f, 0}, a.right, {0,1,0}, a.tan, 6.2f, 1.35f, 0.25f,
+                           (i % 32 == 0) ? Vec3{0.16f, 0.92f, 1.0f} : Vec3{1.0f, 0.34f, 0.72f}, 0.08f, 0.35f);
+            addOBB(glowG, a.pos + Vec3{0, 8.15f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW - 0.8f, 0.14f, 0.24f, {0.20f, 0.92f, 1.0f});
+            // Twin side-columns & glowing red/amber/green signal heads
+            for (float s : {-1.0f, 1.0f}) {
+                addOBB(chromeG, a.pos + a.right * (s * (kRoadHalfW + 2.3f)) + Vec3{0, 4.5f, 0}, a.right, {0,1,0}, a.tan, 0.38f, 4.5f, 0.38f, {0.68f, 0.72f, 0.78f});
+                addOBB(glowG,   a.pos + a.right * (s * 4.2f) + Vec3{0, 7.62f, 0}, a.right, {0,1,0}, a.tan, 0.26f, 0.26f, 0.24f, s > 0 ? Vec3{0.20f, 1.0f, 0.44f} : Vec3{1.0f, 0.72f, 0.12f});
+            }
+            wm.extraProxies.push_back({a.pos + Vec3{0, 9.5f, 0}, {6.2f, 1.4f, 0.6f}, a.tan, {0.22f, 0.92f, 1.0f}, 0.1f, 0.0f, 6.0f});
+        }
+        // Elevated Glass Skybridge spanning across the highway connecting hero skyscrapers!
+        if (i % 24 == 12) {
+            Vec3 sbC = a.pos + Vec3{0, 18.8f, 0};
+            addOBB(chromeG, sbC + Vec3{0, -1.65f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW + 18.5f, 0.35f, 2.8f, {0.82f, 0.86f, 0.92f});
+            addOBB(glassG,  sbC + Vec3{0,  0.10f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW + 18.5f, 1.45f, 2.55f, {0.68f, 0.86f, 0.98f});
+            addOBB(chromeG, sbC + Vec3{0,  1.65f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW + 18.5f, 0.28f, 2.8f, {0.86f, 0.90f, 0.96f});
+            addOBB(glowG,   sbC + Vec3{0, -1.96f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW + 12.0f, 0.12f, 0.45f, {1.0f, 0.36f, 0.74f});
+            wm.extraProxies.push_back({sbC, {kRoadHalfW + 12.0f, 1.8f, 2.8f}, a.tan, {0.72f, 0.86f, 0.98f}, 0.05f, 0.90f, 4.0f});
         }
     }
 
@@ -849,6 +908,7 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
     wm.showcaseGlowMesh = vk.uploadMesh(glowG.data, false);
     wm.cityFacadeMesh = vk.uploadMesh(cityFacadeG.data, kc);
     wm.cityPlazaMesh = vk.uploadMesh(cityPlazaG.data, kc);
+    wm.cityBillboardMesh = vk.uploadMesh(cityBillboardG.data, false);
     wm.airportApronMesh = vk.uploadMesh(airportApronG.data, false);
     wm.lakeMesh = vk.uploadMesh(lakeG.data, false);
     wm.riverMesh = vk.uploadMesh(rivG.data, false);

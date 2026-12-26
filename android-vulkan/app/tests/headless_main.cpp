@@ -150,7 +150,49 @@ int main() {
         }
     }
 
-    // 3) Check HW -> PT (rtMode = 3) cycling
+    // 3) Check real zero-server UDP P2P invite-code loopback test (127.0.0.1)
+    NetSession peerClient;
+    CarState peerCar{};
+    {
+        auto citySp = app.track().sampleAtS(kShowcaseSpots[6].sPos + 14.0f);
+        peerCar.x = citySp.pos.x - citySp.right.x * 2.4f;
+        peerCar.y = citySp.pos.y;
+        peerCar.z = citySp.pos.z - citySp.right.z * 2.4f;
+        peerCar.yaw = std::atan2(citySp.tan.x, citySp.tan.z);
+        peerCar.boosting = true;
+        peerCar.lap = 2;
+
+        NetSession& host = app.netSession();
+        if (!host.startP2pHost(47291)) {
+            APEX_LOGE("P2P loopback host failed to bind!");
+            return 12;
+        }
+        std::string hostIp; uint16_t hostPort = 0, hostTok = 0;
+        if (!NetSession::decodeInviteCode(host.inviteCode(), hostIp, hostPort, hostTok)) {
+            APEX_LOGE("Invite code decode failed for '%s'", host.inviteCode().c_str());
+            return 13;
+        }
+        std::string loopCode = NetSession::encodeInviteCode("127.0.0.1", hostPort, hostTok);
+        if (!peerClient.joinP2pCode(loopCode)) {
+            APEX_LOGE("P2P loopback client failed to parse '%s'", loopCode.c_str());
+            return 14;
+        }
+        for (int i = 0; i < 45; ++i) {
+            peerClient.tick(0.033f, peerCar, 4, "VORTEX");
+            host.tick(0.033f, app.car(), 0, "APEX");
+        }
+        if (host.peers().empty() || !host.peers()[0].active || !host.peers()[0].boosting) {
+            APEX_LOGE("P2P loopback peer exchange failed (peers=%zu)!", host.peers().size());
+            return 15;
+        }
+        APEX_LOGI("P2P loopback PASS: code=%s -> peer='%s' pos=(%.1f,%.1f,%.1f) boost=%d lap=%d ping=%.1fms (total=%d/8)",
+                  loopCode.c_str(), host.peers()[0].name.c_str(),
+                  host.peers()[0].rx, host.peers()[0].ry, host.peers()[0].rz,
+                  host.peers()[0].boosting ? 1 : 0, host.peers()[0].lap,
+                  host.peers()[0].pingMs, host.totalPlayers());
+    }
+
+    // 4) Verify HW -> PT (rtMode = 3) cycling
     if (app.hudState().ptSupported) {
         app.applyAction(vk, UIAction::ToggleRT); // HW (1) -> PT (3)
         if (app.hudState().rtMode != 3) {
@@ -159,48 +201,58 @@ int main() {
         }
     }
 
-    // 4) APEX CITY in SUNSET — 2-Bounce Temporal Hybrid Path Tracing (warm up 4 frames for EMA convergence!)
-    app.setWeatherForCapture(1, 0.0f); // RAIN = glossy wet city asphalt reflecting lit skyscrapers!
-    app.setStateForCapture(1, 2, false, false, kShowcaseSpots[6].sPos, 0.0f, 0.16f, 7.6f);
-    for (int i = 0; i < 4; ++i) capture(vk, app, outDir + "/vk_v16_city_pt.png");
-    logFrameStats(app, "city_pt_sunset_rain");
+    // 5) APEX CITY in SUNSET + RAIN — 2-Bounce Temporal Hybrid PT + VXGI + Bloom + CINEMA grading
+    app.setGradeForCapture(0, true); // CINEMA + VXGI ON
+    app.setWeatherForCapture(1, 0.0f); // RAIN
+    app.setStateForCapture(1, 2, false, false, kShowcaseSpots[6].sPos, 0.0f, 0.16f, 7.8f);
+    for (int i = 0; i < 4; ++i) capture(vk, app, outDir + "/vk_v17_city_sunset_pt.png");
+    logFrameStats(app, "v17_city_sunset_pt");
 
-    // 5) OFF-ROAD JUNGLE in GOLDEN — 2-Bounce PT (palms, mossy ruin arches, muddy rally trail!)
-    app.setWeatherForCapture(0, 0.0f);
-    app.setStateForCapture(1, 0, false, false, kShowcaseSpots[3].sPos, 0.0f, 0.14f, 7.2f);
-    for (int i = 0; i < 4; ++i) capture(vk, app, outDir + "/vk_v16_jungle_pt.png");
-    logFrameStats(app, "jungle_pt_golden");
-
-    // 6) Switch PT -> CS -> OFF -> HW for remaining crisp district captures
+    // 6) Switch PT -> CS -> OFF -> HW
     if (app.hudState().ptSupported) {
         app.applyAction(vk, UIAction::ToggleRT); // PT -> CS
         app.applyAction(vk, UIAction::ToggleRT); // CS -> OFF
         app.applyAction(vk, UIAction::ToggleRT); // OFF -> HW
     }
 
-    // 7) APEX CITY in BLUE HOUR — HW-RT (glowing office windows + wet neon mirror street!)
+    // 7) APEX CITY in BLUE HOUR + RAIN — Alive parallax windows, video billboards, skybridge, sidewalks, VXGI, dual-tier bloom!
+    app.setGradeForCapture(0, true);
     app.setWeatherForCapture(1, 0.0f);
-    app.setStateForCapture(0, 3, false, false, kShowcaseSpots[6].sPos, 2.75f, 0.14f, 8.6f);
-    capture(vk, app, outDir + "/vk_v16_city_hwrt.png");
-    logFrameStats(app, "city_hwrt_blue");
+    app.setStateForCapture(0, 3, false, false, kShowcaseSpots[6].sPos, 2.75f, 0.15f, 9.2f);
+    capture(vk, app, outDir + "/vk_v17_city_blue_vxgi.png");
+    logFrameStats(app, "v17_city_blue_vxgi");
 
-    // 8) ALPINE AIRPORT in ALPINE DAY — HW-RT (runway 09/27, glass terminal, ATC tower, hangar, 2 twin-jet airliners!)
+    // 8) Same City Blue Hour view with VIVID grading (proving live preset grading!)
+    app.setGradeForCapture(1, true); // VIVID
+    capture(vk, app, outDir + "/vk_v17_grade_vivid.png");
+    logFrameStats(app, "v17_grade_vivid");
+
+    // 9) Close-up GT Supercar Rear/Side & Front/Side detail captures
+    app.setGradeForCapture(0, true);
     app.setWeatherForCapture(0, 0.0f);
-    app.setStateForCapture(1, 1, false, false, kShowcaseSpots[4].sPos, 0.0f, 0.18f, 8.2f);
-    capture(vk, app, outDir + "/vk_v16_airport_hwrt.png");
-    logFrameStats(app, "airport_hwrt_day");
+    app.setStateForCapture(0, 0, false, false, 16.0f, 2.38f, 0.17f, 4.9f); // 3/4 rear
+    capture(vk, app, outDir + "/vk_v17_car_detail.png");
+    logFrameStats(app, "v17_car_detail_rear");
 
-    app.setStateForCapture(0, 1, false, false, kShowcaseSpots[4].sPos, -0.85f, 0.30f, 11.2f);
-    capture(vk, app, outDir + "/vk_v16_airport_apron.png");
-    logFrameStats(app, "airport_apron_day");
+    app.setStateForCapture(0, 0, false, false, 16.0f, 0.72f, 0.17f, 4.9f); // 3/4 front
+    capture(vk, app, outDir + "/vk_v17_car_front.png");
+    logFrameStats(app, "v17_car_front");
 
-    // 9) Realistic Alpine Terrain Overview (face across alpine lake & snow peaks above the glass parapet!)
+    // 10) Alive Vegetation (Jungle / Golden Hour: 8-tier spruce, 7-blade grass + wildflowers, fireflies/pollen!)
     app.setWeatherForCapture(0, 0.0f);
-    app.setStateForCapture(0, 0, false, false, kShowcaseSpots[7].sPos, -0.70f, 0.38f, 9.0f);
-    capture(vk, app, outDir + "/vk_v16_terrain_overlook.png");
-    logFrameStats(app, "terrain_overlook");
+    app.setStateForCapture(1, 0, false, false, kShowcaseSpots[3].sPos, 0.0f, 0.14f, 7.2f);
+    capture(vk, app, outDir + "/vk_v17_vegetation_golden.png");
+    logFrameStats(app, "v17_vegetation_golden");
 
-    // 10) Multi-Frame Gen 4X (AMD FSR 3.1.4 OF v5 + stock t=0.50 + fractional t=0.25/0.75!) + Garage Tab 2
+    // 11) Live Zero-Server Multiplayer Showcase (Garage Tab 2 MULTI + live boosting remote peer car beside player!)
+    app.setWeatherForCapture(1, 0.0f);
+    app.setStateForCapture(0, 3, false, true, kShowcaseSpots[6].sPos, 2.75f, 0.18f, 10.6f);
+    app.applyAction(vk, UIAction::TabMulti);
+    capture(vk, app, outDir + "/vk_v17_mp_multi.png");
+    logFrameStats(app, "v17_mp_multi");
+    app.applyAction(vk, UIAction::CloseGarage);
+
+    // 12) Quick regression check: Multi-Frame Gen 4X queue draining
     app.applyAction(vk, UIAction::CycleUpscaler); // OFF -> FSR3 (67%)
     app.applyAction(vk, UIAction::ToggleFG);      // OFF -> 2X
     if (app.hudState().mfgCapable) {
@@ -208,31 +260,20 @@ int main() {
         app.applyAction(vk, UIAction::ToggleFG);  // 3X -> 4X
     }
     app.setStateForCapture(1, 0, false, false, 12.0f, 0.0f, 0.15f, 6.6f);
-    for (int i = 0; i < 18; ++i) app.stepSimOnly(1.0f / 60.0f, {1.0f, 0, 0, 0, false, true});
-    capture(vk, app, outDir + "/vk_v16_mfg_w1.png");
+    for (int i = 0; i < 12; ++i) app.stepSimOnly(1.0f / 60.0f, {1.0f, 0, 0, 0, false, true});
+    capture(vk, app, outDir + "/vk_v17_mfg_w1.png");
     app.stepSimOnly(1.0f / 60.0f, {1.0f, 0, 0, 0, false, true});
-    capture(vk, app, outDir + "/vk_v16_mfg_w2.png");
+    capture(vk, app, outDir + "/vk_v17_mfg_w2.png");
     app.stepSimOnly(1.0f / 60.0f, {1.0f, 0, 0, 0, false, true});
-    capture(vk, app, outDir + "/vk_v16_mfg_4x_f1.png"); // t = 0.25
-    logFrameStats(app, "mfg_4x");
+    capture(vk, app, outDir + "/vk_v17_mfg_4x_f1.png");
     int heldCount = 0;
     while (app.wantsGeneratedPresent() && heldCount < 4) {
         heldCount++;
-        std::string nm = outDir + "/vk_v16_mfg_4x_q" + std::to_string(heldCount) + ".png";
-        captureHeld(vk, app, nm);
+        captureHeld(vk, app, outDir + "/vk_v17_mfg_4x_q" + std::to_string(heldCount) + ".png");
     }
-    APEX_LOGI("MFG heldQueue drained %d frames cleanly (expected 3 for 4X, 1 for 2X)!", heldCount);
     int expectHeld = (app.hudState().fgMult >= 3 && app.hudState().mfgCapable) ? (app.hudState().fgMult - 1) : 1;
-    if (heldCount != expectHeld) {
-        APEX_LOGE("MFG heldQueue count mismatch: got %d expected %d", heldCount, expectHeld);
-        return 11;
-    }
-
-    // Garage Tab 2 showing v1.6.0 controls (AO/R:H, VRS, VRR, DRS, TEX format, FG: FSR3 4X)
-    app.applyAction(vk, UIAction::ToggleGarage);
-    app.applyAction(vk, UIAction::TabTune);
-    capture(vk, app, outDir + "/vk_v16_garage.png");
-    app.applyAction(vk, UIAction::CloseGarage);
+    APEX_LOGI("MFG heldQueue drained %d/%d frames cleanly!", heldCount, expectHeld);
+    if (heldCount != expectHeld) return 11;
 
     APEX_LOGI("Vulkan Validation Errors: %u (validation active=%d)", vk.validationErrors, vk.hasValidation ? 1 : 0);
     app.shutdown(vk);

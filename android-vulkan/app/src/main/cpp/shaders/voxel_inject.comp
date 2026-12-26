@@ -1,0 +1,192 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 8) in;
+
+layout(set = 0, binding = 0, std140) uniform GlobalUBO {
+    mat4 uViewProj;
+    mat4 uInvVP;
+    mat4 uView;
+    mat4 uProj;
+    mat4 uInvProj;
+    mat4 uLightVP;
+    mat4 uReflVP;
+    vec4 uCamPosTime;
+    vec4 uSunDirInt;
+    vec4 uSunColorExp;
+    vec4 uZenithCov;
+    vec4 uHorizonStar;
+    vec4 uGroundLamp;
+    vec4 uSkyAmbBoost;
+    vec4 uFogColorDens;
+    vec4 uCloudLitVol;
+    vec4 uCloudShadeSpd;
+    vec4 uCarPosWaterY;
+    vec4 uCarFwdClipY;
+    vec4 uCarRightHalfW;
+    vec4 uHlPos0HalfL;
+    vec4 uHlPos1Boost;
+    vec4 uHlDirSkipCum;
+    vec4 uInvScreenFlags;
+    vec4 uRenderFlags;
+    vec4 uQualityParams;
+    vec4 uScreenBlur;
+    vec4 uSsaoSamples[24];
+    vec4 uWaterWakePosStr;
+    vec4 uRtParams;
+    mat4 uPrevVP;
+    vec4 uJitterParams;
+    vec4 uFsrParams;
+    vec4 uPrevCarPosWet;
+    vec4 uWakeNodes[6];
+    vec4 uRtExtra;
+    vec4 uWeatherParams;
+    vec4 uVoxelOriginSz; // xyz = snapped min corner, w = cell size (4.0m)
+    vec4 uGradeVxParams; // x = gradeMode, y = todIdx, z = vxgiActive, w = bloomBoost
+} g;
+
+struct RtProxyObj {
+    vec4 posRad;     // xyz = center, w = radius
+    vec4 extKind;    // xyz = half-extents / (r, h, 0), w = kind (1=carOBB, 2=pineCone, 3=sphere, 4=mirrorGlassOBB, 5=chromeOBB, 6=glowOBB)
+    vec4 colorRough; // rgb = albedo, w = rough
+    vec4 fwdYaw;     // xyz = forward dir, w = metal
+};
+
+layout(set = 1, binding = 0) uniform sampler2D uTerrainMap;
+layout(set = 1, binding = 1) uniform sampler2D uShadowMap;
+layout(set = 1, binding = 2, rgba16f) uniform writeonly image3D uVoxelOut;
+layout(set = 1, binding = 3, std430) readonly buffer RtProxyBuf {
+    RtProxyObj objs[128];
+} uProxy;
+
+const float kTerrSpan = 2360.0;
+const float kTerrHalf = 1180.0;
+
+float shadowAt(vec3 p) {
+    vec4 lp = g.uLightVP * vec4(p + vec3(0.0, 0.35, 0.0), 1.0);
+    vec3 sp = lp.xyz / max(lp.w, 1e-4);
+    vec2 suv = sp.xy * 0.5 + 0.5;
+    if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0 || sp.z < 0.0 || sp.z > 1.0) return 1.0;
+    float sd = textureLod(uShadowMap, suv, 0.0).r;
+    return (sp.z - 0.0025 > sd) ? 0.15 : 1.0;
+}
+
+void main() {
+    ivec3 gid = ivec3(gl_GlobalInvocationID.xyz);
+    ivec3 dim = imageSize(uVoxelOut);
+    if (gid.x >= dim.x || gid.y >= dim.y || gid.z >= dim.z) return;
+
+    float cell = max(g.uVoxelOriginSz.w, 1.0);
+    vec3 wp = g.uVoxelOriginSz.xyz + (vec3(gid) + 0.5) * cell;
+    float time = g.uCamPosTime.w;
+    vec3 sunDir = normalize(g.uSunDirInt.xyz);
+    vec3 sunCol = g.uSunColorExp.rgb;
+    float sunInt = g.uSunDirInt.w;
+    float nightGlow = smoothstep(0.36, -0.04, sunDir.y) * 1.45 + 0.25;
+    float lampPower = g.uGroundLamp.w;
+
+    vec3 rad = vec3(0.0);
+    float occ = 0.0;
+
+    // 1) Terrain & road surface voxelization + sun-shadowed indirect bounce
+    vec2 tuv = (wp.xz + kTerrHalf) / kTerrSpan;
+    if (tuv.x >= 0.0 && tuv.x <= 1.0 && tuv.y >= 0.0 && tuv.y <= 1.0) {
+        vec4 ts = textureLod(uTerrainMap, tuv, 0.0);
+        float th = ts.x;
+        float roadMask = ts.w;
+        vec3 tn = normalize(vec3(ts.y, 1.0, ts.z));
+        float distY = wp.y - th;
+        if (distY < cell * 0.65 && distY > -cell * 1.5) {
+            occ = max(occ, smoothstep(cell * 0.65, -cell * 0.2, distY) * 0.85);
+            vec3 alb = mix(vec3(0.22, 0.34, 0.16), vec3(0.28, 0.29, 0.32), roadMask);
+            if (th > 105.0) alb = mix(alb, vec3(0.82, 0.86, 0.92), smoothstep(105.0, 140.0, th));
+            float sh = shadowAt(vec3(wp.x, th, wp.z));
+            float nL = max(dot(tn, sunDir), 0.0);
+            rad += alb * (sunCol * sunInt * nL * sh * 0.42 + g.uSkyAmbBoost.rgb * 0.28);
+        }
+    }
+
+    // 2) World Box Proxy voxelization (Apex City towers, neon signs, mirrors, Airport terminal, trees!)
+    for (int i = 0; i < 128; ++i) {
+        RtProxyObj o = uProxy.objs[i];
+        float kind = o.extKind.w;
+        if (kind < 0.5) continue;
+        vec3 rel = wp - o.posRad.xyz;
+        float maxR = o.posRad.w + cell * 2.2;
+        if (dot(rel, rel) > maxR * maxR) continue;
+
+        if (kind == 2.0) {
+            // Pine / canopy crown proxy -> soft green bounce + slight occlusion
+            float cd = length(rel.xz) - o.extKind.x;
+            if (abs(rel.y) < o.extKind.y + cell && cd < cell * 1.1) {
+                occ = max(occ, 0.45);
+                rad += o.colorRough.rgb * (sunCol * sunInt * 0.14 + g.uSkyAmbBoost.rgb * 0.18);
+            }
+            continue;
+        }
+        vec3 fwd = o.fwdYaw.xyz;
+        float fl2 = dot(fwd, fwd);
+        if (fl2 < 0.01) fwd = vec3(0.0, 0.0, 1.0);
+        else fwd *= inversesqrt(fl2);
+        vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), fwd) + vec3(1e-4, 0.0, 0.0));
+        vec3 local = vec3(dot(rel, right), rel.y, dot(rel, fwd));
+        vec3 ext = o.extKind.xyz;
+        vec3 q = abs(local) - ext;
+        float sdf = length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+
+        if (kind == 6.0) {
+            // Emissive neon crown / video billboard / beacon -> strong colored HDR voxel radiance!
+            float fall = exp(-max(sdf, 0.0) * 0.22);
+            float pulse = 0.78 + 0.22 * sin(time * 2.6 + o.posRad.x * 0.11 + o.posRad.z * 0.07);
+            rad += o.colorRough.rgb * fall * nightGlow * pulse * 2.2;
+            if (sdf < 0.0) occ = max(occ, 0.5);
+        } else if (sdf < cell * 0.85) {
+            float shell = smoothstep(cell * 0.85, -cell * 0.25, sdf);
+            occ = max(occ, shell * (kind == 1.0 ? 0.55 : 0.82));
+            // Skyscraper glass facades bleed subtle warm/cyan night glow into adjacent streets!
+            bool isTallTower = (kind == 4.0 || kind == 5.0) && ext.y > 8.0;
+            if (isTallTower) {
+                float slot = sin(o.posRad.x * 0.31 + o.posRad.z * 0.19 + time * 0.35);
+                vec3 towerGlow = (slot > 0.0) ? vec3(1.0, 0.68, 0.30) : vec3(0.22, 0.78, 1.0);
+                rad += towerGlow * shell * nightGlow * 0.52;
+            }
+            float sh = shadowAt(wp);
+            rad += o.colorRough.rgb * shell * (sunCol * sunInt * sh * 0.22 + g.uSkyAmbBoost.rgb * 0.20);
+        }
+    }
+
+    // 3) Dynamic Live Car Lights: dual headlights + crimson tail/brake + cyan/orange nitro flame!
+    vec3 carP = g.uCarPosWaterY.xyz;
+    vec3 carF = g.uCarFwdClipY.xyz;
+    if (lampPower > 0.12) {
+        vec3 hlMid = (g.uHlPos0HalfL.xyz + g.uHlPos1Boost.xyz) * 0.5 + carF * 14.0;
+        float dHl = length(wp - hlMid);
+        if (dHl < 22.0) {
+            float cone = smoothstep(0.35, 0.92, dot(normalize(wp - g.uCarPosWaterY.xyz + vec3(1e-4)), carF));
+            rad += vec3(1.0, 0.92, 0.72) * exp(-dHl * 0.11) * cone * lampPower * 0.95;
+        }
+    }
+    vec3 tailP = carP - carF * 3.0 + vec3(0.0, 0.65, 0.0);
+    float dTail = length(wp - tailP);
+    if (dTail < 10.0) {
+        rad += vec3(1.0, 0.12, 0.08) * exp(-dTail * 0.42) * 0.65;
+    }
+    float boostGlow = g.uHlPos1Boost.w;
+    if (boostGlow > 0.05) {
+        float dBo = length(wp - (carP - carF * 3.6 + vec3(0.0, 0.4, 0.0)));
+        if (dBo < 14.0) {
+            vec3 bCol = mix(vec3(0.24, 0.78, 1.0), vec3(1.0, 0.42, 0.14), clamp(dBo * 0.14, 0.0, 1.0));
+            rad += bCol * exp(-dBo * 0.25) * boostGlow * 2.1;
+        }
+    }
+
+    // 4) Apex City boulevard neon ambient bleed (keeps city streets bathed in rich dynamic color!)
+    float inCity = smoothstep(-290.0, -350.0, wp.x) * smoothstep(-490.0, -430.0, wp.x)
+                 * smoothstep(-410.0, -320.0, wp.z) * smoothstep(20.0, -60.0, wp.z);
+    if (inCity > 0.02) {
+        float phase = wp.z * 0.045 + time * 1.1;
+        vec3 cityTint = mix(vec3(0.18, 0.80, 1.0), vec3(1.0, 0.42, 0.28), 0.5 + 0.5 * sin(phase));
+        rad += cityTint * inCity * exp(-max(wp.y - 42.0, 0.0) * 0.04) * nightGlow * 0.28;
+    }
+
+    imageStore(uVoxelOut, gid, vec4(clamp(rad, 0.0, 12.0), clamp(occ, 0.0, 1.0)));
+}

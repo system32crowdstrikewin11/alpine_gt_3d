@@ -33,6 +33,10 @@ struct PlatformIO {
     void saveSetting(const std::string& key, const std::string& value) const;
     void requestOpenModelPicker() const; // Triggers Android SAF file picker on mobile
     void setVrrTarget(bool enabled, float targetHz) const; // Requests Android VRR / high-refresh display mode
+    void setMulticastLock(bool hold) const;
+    void startWifiDirect() const;
+    void copyText(const std::string& text) const;
+    std::string readClipboard() const;
 };
 
 } // namespace apex

@@ -400,9 +400,9 @@ void RtContext::updateProxyScene(const CarState& car, int paintIdx,
         pushProxy({tc.pos.x, tc.pos.y + 0.72f, tc.pos.z}, 2.6f, {0.96f, 0.68f, 2.15f}, 1.0f, tc.color, 0.24f, tf, 0.65f);
     }
 
-    // Nearest architectural Showcase Glass / Chrome / LED proxies (so CS-RT reflects Mirror Plaza & Gallery walls!)
+    // Nearest architectural Showcase Glass / Chrome / LED / City Billboard proxies (for CS-RT + VXGI!)
     for (const auto& sp : staticShowcaseProxies_) {
-        if (proxyCount_ >= 44) break;
+        if (proxyCount_ >= 72) break;
         float dx = sp.posRad.x - car.x, dz = sp.posRad.z - car.z;
         if (dx * dx + dz * dz < 165.0f * 165.0f) {
             proxyScratch_[proxyCount_++] = sp;

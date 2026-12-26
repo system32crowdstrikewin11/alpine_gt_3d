@@ -41,6 +41,8 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uWakeNodes[6];
     vec4 uRtExtra;
     vec4 uWeatherParams;
+    vec4 uVoxelOriginSz;
+    vec4 uGradeVxParams;
 } g;
 
 layout(push_constant) uniform DrawPush {
@@ -57,6 +59,7 @@ layout(set = 1, binding = 2) uniform sampler2D uRockNrmTex;
 layout(set = 1, binding = 3) uniform sampler2D uShadowMap;
 layout(set = 1, binding = 4) uniform sampler2D uSSAOMap;
 layout(set = 1, binding = 5) uniform sampler2D uNoiseTex;
+layout(set = 1, binding = 6) uniform sampler3D uVoxelTex;
 
 #ifdef USE_RAY_QUERY
 layout(set = 2, binding = 0) uniform accelerationStructureEXT uTLAS;
@@ -158,13 +161,15 @@ void main() {
     float ao = 1.0;
 
     if (isGrass == 1) {
-        vec3 rootCol = vec3(0.08, 0.14, 0.05);
-        vec3 tipCol  = mix(vec3(0.24, 0.44, 0.11), vec3(0.42, 0.50, 0.15), vTint);
-        baseCol = mix(rootCol, tipCol, vGrassH) * (0.85 + 0.30 * vTint);
-        if (vTint > 0.94 && vGrassH > 0.72) {
-            baseCol = mix(baseCol, vec3(0.95, 0.88, 0.42), 0.75);
+        vec3 rootCol = vec3(0.06, 0.13, 0.04);
+        vec3 tipCol  = mix(vec3(0.22, 0.44, 0.10), vec3(0.46, 0.54, 0.15), vTint);
+        baseCol = mix(rootCol, tipCol, vGrassH) * (0.84 + 0.34 * vTint);
+        if (vGrassH > 0.72) {
+            if (vTint > 0.94) baseCol = mix(baseCol, vec3(0.98, 0.90, 0.36), 0.80);      // golden buttercups
+            else if (vTint > 0.89) baseCol = mix(baseCol, vec3(0.95, 0.96, 0.98), 0.76); // white alpine daisies
+            else if (vTint > 0.85 && vTint <= 0.89) baseCol = mix(baseCol, vec3(0.62, 0.48, 0.96), 0.72); // violet lupines
         }
-        ao = mix(0.28, 1.0, vGrassH);
+        ao = mix(0.26, 1.0, vGrassH);
         N = normalize(mix(vec3(0.0, 1.0, 0.0), N, 0.45));
     } else {
         if (useAlphaTex == 1) {
@@ -187,7 +192,7 @@ void main() {
             float rFade = mix(0.9, 0.18, smoothstep(25.0, 140.0, distCam));
             N = normalize(N + rBump * rFade * 0.72);
         } else {
-            baseCol *= mix(vec3(0.86, 0.98, 0.88), vec3(1.12, 1.04, 0.78), vTint);
+            baseCol *= mix(vec3(0.84, 0.99, 0.86), vec3(1.16, 1.05, 0.76), vTint);
         }
         if (g.uInvScreenFlags.w > 0.5 && isCubePass < 0.5) {
             ao = mix(1.0, texture(uSSAOMap, gl_FragCoord.xy * g.uInvScreenFlags.xy).r, 0.65);
@@ -211,19 +216,37 @@ void main() {
 #endif
     vec3 sunRad = sunColor * sunInt * smoothstep(-0.04, 0.06, sunDir.y);
 
-    float wrapNdotL = clamp((dot(N, sunDir) + 0.38) / 1.38, 0.0, 1.0);
+    float wrapNdotL = clamp((dot(N, sunDir) + 0.42) / 1.42, 0.0, 1.0);
     float crownLum = clamp(dot(vCol, vec3(0.35, 0.55, 0.10)) * 2.2, 0.18, 1.0);
-    float thinness = (isGrass == 1) ? mix(0.18, 1.0, vGrassH * vGrassH) : ((useAlphaTex == 0) ? mix(0.22, 1.0, crownLum) : 0.0);
-    float backGlow = pow(max(dot(V, -sunDir), 1e-6), 3.0);
-    float sssAmt = backGlow * thinness * (isGrass == 1 ? 0.92 : 0.52) * mix(0.35, 1.0, shadow) * ao;
-    vec3 sssTint = vec3(0.55, 0.85, 0.22) * sunColor;
+    float thinness = (isGrass == 1) ? mix(0.20, 1.0, vGrassH * vGrassH) : ((useAlphaTex == 0) ? mix(0.24, 1.0, crownLum) : 0.0);
+    float backGlow = pow(max(dot(V, -sunDir), 1e-6), 2.8);
+    float sssAmt = backGlow * thinness * (isGrass == 1 ? 1.05 : 0.62) * mix(0.38, 1.0, shadow) * ao;
+    vec3 sssTint = vec3(0.58, 0.90, 0.24) * sunColor;
 
-    vec3 amb = mix(ground, skyAmb, N.y * 0.5 + 0.5) * ambBoost * ao * (isGrass == 0 && useAlphaTex == 0 ? 0.68 : 1.0);
+    // 3D Voxel GI bounce on foliage/boulders near city neon, headlights, and sunlit walls!
+    vec3 vxBounce = vec3(0.0);
+    if (g.uGradeVxParams.z > 0.5 && isCubePass < 0.5) {
+        vec3 vxExt = vec3(32.0, 16.0, 32.0) * max(g.uVoxelOriginSz.w, 1.0);
+        vec3 vxUv = (vWPos + N * 2.2 - g.uVoxelOriginSz.xyz) / vxExt;
+        if (all(greaterThan(vxUv, vec3(0.02))) && all(lessThan(vxUv, vec3(0.98)))) {
+            float fade = min(min(min(vxUv.x, 1.0 - vxUv.x), min(vxUv.z, 1.0 - vxUv.z)), min(vxUv.y, 1.0 - vxUv.y));
+            float w = smoothstep(0.02, 0.18, fade);
+            vxBounce = texture(uVoxelTex, vxUv).rgb * w * 0.58;
+        }
+    }
+
+    vec3 amb = (mix(ground, skyAmb, N.y * 0.5 + 0.5) * ambBoost + vxBounce) * ao * (isGrass == 0 && useAlphaTex == 0 ? 0.72 : 1.0);
     vec3 direct = sunRad * (wrapNdotL * 0.85 * mix(0.42, 1.0, shadow));
     if (useAlphaTex == 2 && vWPos.y < waterY + 0.18) {
         float depth = clamp(waterY - vWPos.y, 0.0, 8.0);
         float cMask = smoothstep(-0.18, 0.25, depth) * exp(-depth * 0.16);
         direct += sunColor * vec3(0.65, 0.95, 0.90) * evalCaustics(vWPos.xz, time) * cMask * max(N.y, 0.25) * 0.65;
+    }
+    // Rain-wet foliage sheen
+    if (g.uWeatherParams.x > 0.2 && useAlphaTex != 1) {
+        vec3 H = normalize(V + sunDir);
+        float wSpec = pow(max(dot(N, H), 0.0), 22.0) * g.uWeatherParams.x * 0.35 * shadow;
+        direct += sunRad * wSpec;
     }
     // Frosted winter snow caps on pine/broadleaf trees & boulders in SNOW weather mode
     if (isGrass == 0 && useAlphaTex != 1 && g.uWeatherParams.y > 0.05) {
@@ -231,7 +254,7 @@ void main() {
         baseCol = mix(baseCol, vec3(0.86, 0.90, 0.96), snCap * 0.85);
     }
 
-    vec3 col = baseCol * (direct + amb) + sssTint * sunInt * smoothstep(-0.04, 0.06, sunDir.y) * sssAmt * 0.48;
+    vec3 col = baseCol * (direct + amb) + sssTint * sunInt * smoothstep(-0.04, 0.06, sunDir.y) * sssAmt * 0.54;
 
     // Wet shoreline & riverbed boulder Fresnel water sheen
     if (useAlphaTex == 2 && vWPos.y < waterY + 1.15) {
@@ -242,9 +265,9 @@ void main() {
     }
 
     if (isGrass == 0 && useAlphaTex != 1) {
-        float fresRim = pow(max(1.0 - NdotV, 1e-6), 3.6);
+        float fresRim = pow(max(1.0 - NdotV, 1e-6), 3.4);
         float rimMask = smoothstep(-0.1, 0.58, N.y) * 0.6 + smoothstep(-0.1, 0.72, dot(N, sunDir)) * 0.4;
-        col += mix(horizon, sunColor, 0.55) * fresRim * rimMask * ao * (useAlphaTex == 2 ? 0.28 : 0.22) * (0.4 + 0.6 * sunInt * 0.28);
+        col += mix(horizon, sunColor, 0.55) * fresRim * rimMask * ao * (useAlphaTex == 2 ? 0.32 : 0.28) * (0.4 + 0.6 * sunInt * 0.28);
     }
 
     if (isCubePass < 0.5) {

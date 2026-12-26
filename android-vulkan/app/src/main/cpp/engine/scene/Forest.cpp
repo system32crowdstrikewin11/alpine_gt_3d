@@ -43,15 +43,18 @@ static void addPineTier(GeomBuilder& g, float y0, float h, float rBot, int seg, 
 ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
     ForestMeshes fm;
 
-    // 1) Lush dark alpine spruce (deep forest greens matching web 2o6ti1 reference — NOT washed-out lime!)
+    // 1) Lush dark alpine spruce (8 scalloped drooping whorls + flared trunk root!)
     GeomBuilder ptG, pcG;
-    ptG.addCyl(0, -0.4f, 0, 0.42f, 0.10f, 12.8f, 8, {0.68f,0.52f,0.38f}, {0.52f,0.39f,0.29f}, false, true);
-    addPineTier(pcG,  2.2f, 4.0f, 3.45f, 14, 0.00f, {0.025f,0.068f,0.028f}, {0.068f,0.165f,0.056f});
-    addPineTier(pcG,  4.5f, 3.8f, 2.95f, 14, 0.45f, {0.028f,0.075f,0.032f}, {0.076f,0.182f,0.062f});
-    addPineTier(pcG,  6.7f, 3.5f, 2.42f, 12, 0.22f, {0.032f,0.085f,0.036f}, {0.086f,0.200f,0.068f});
-    addPineTier(pcG,  8.7f, 3.2f, 1.94f, 12, 0.68f, {0.038f,0.095f,0.040f}, {0.098f,0.220f,0.074f});
-    addPineTier(pcG, 10.6f, 2.8f, 1.40f, 10, 0.15f, {0.044f,0.110f,0.046f}, {0.112f,0.242f,0.082f});
-    addPineTier(pcG, 12.2f, 2.5f, 0.90f, 10, 0.52f, {0.052f,0.125f,0.052f}, {0.128f,0.268f,0.092f});
+    ptG.addCyl(0, -0.45f, 0, 0.56f, 0.36f, 1.3f, 8, {0.60f,0.45f,0.34f}, {0.68f,0.52f,0.38f}, false, true);
+    ptG.addCyl(0,  0.65f, 0, 0.38f, 0.09f, 12.6f, 8, {0.68f,0.52f,0.38f}, {0.50f,0.38f,0.28f}, false, true);
+    addPineTier(pcG,  1.9f, 3.6f, 3.70f, 16, 0.00f, {0.022f,0.062f,0.025f}, {0.064f,0.158f,0.052f});
+    addPineTier(pcG,  3.7f, 3.5f, 3.25f, 16, 0.38f, {0.025f,0.068f,0.028f}, {0.072f,0.172f,0.058f});
+    addPineTier(pcG,  5.5f, 3.3f, 2.78f, 14, 0.19f, {0.028f,0.078f,0.032f}, {0.080f,0.190f,0.064f});
+    addPineTier(pcG,  7.2f, 3.1f, 2.30f, 14, 0.62f, {0.034f,0.088f,0.036f}, {0.092f,0.208f,0.070f});
+    addPineTier(pcG,  8.8f, 2.9f, 1.84f, 12, 0.12f, {0.040f,0.098f,0.042f}, {0.102f,0.226f,0.076f});
+    addPineTier(pcG, 10.3f, 2.7f, 1.38f, 12, 0.48f, {0.046f,0.112f,0.046f}, {0.116f,0.248f,0.084f});
+    addPineTier(pcG, 11.7f, 2.4f, 0.96f, 10, 0.28f, {0.054f,0.128f,0.054f}, {0.132f,0.272f,0.094f});
+    addPineTier(pcG, 13.0f, 2.2f, 0.56f, 10, 0.72f, {0.062f,0.144f,0.060f}, {0.148f,0.296f,0.106f});
 
     // 2) Organic Multi-Lobed Broadleaf / Aspen Tree (golden-olive sunlit crowns)
     GeomBuilder btG, bcG;
@@ -92,15 +95,15 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
     addLobe(bdG, 0.0f, 0.42f, 0.0f, 1.55f, 0.92f, 1.25f, {0.32f,0.31f,0.30f}, {0.58f,0.56f,0.52f}, 0.36f);
     bdG.computeSmoothNormals();
 
-    // 4) 5-blade arched meadow grass clump (UV.y = height for exact web root->tip AO & wildflower shader!)
+    // 4) 7-blade arched meadow grass clump (UV.y = height for root->tip AO, wind & wildflower shader!)
     GeomBuilder grG;
-    for (int bi = 0; bi < 5; ++bi) {
-        float ang = (float)bi / 5.0f * kTwoPi + (bi % 2) * 0.27f;
+    for (int bi = 0; bi < 7; ++bi) {
+        float ang = (float)bi / 7.0f * kTwoPi + (bi % 2) * 0.23f;
         float ca = std::cos(ang), sa = std::sin(ang);
-        float ox = (float)(bi % 3 - 1) * 0.14f * ca;
-        float oz = (float)(bi % 3 - 1) * 0.14f * sa;
-        float hw = 0.078f, gh = 0.52f + (bi % 3) * 0.15f;
-        float bend = 0.14f + (bi % 2) * 0.10f;
+        float ox = (float)(bi % 3 - 1) * 0.16f * ca;
+        float oz = (float)(bi % 3 - 1) * 0.16f * sa;
+        float hw = 0.082f, gh = 0.56f + (bi % 3) * 0.16f;
+        float bend = 0.16f + (bi % 2) * 0.11f;
         uint32_t b0 = (uint32_t)grG.data.verts.size();
         grG.addVert({ox - ca*hw, 0.0f, oz - sa*hw}, {-sa, 0.45f, ca}, {0,0}, {1,1,1});
         grG.addVert({ox + ca*hw, 0.0f, oz + sa*hw}, {-sa, 0.45f, ca}, {1,0}, {1,1,1});
@@ -195,6 +198,16 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
             float h = track.getTerrainHeight(wx, wz);
             if (h < kLakeY + 0.8f) continue;
             shrubs.push_back({wx, h - 0.05f, wz, 0.65f + seededRand(rng)*0.95f, seededRand(rng)*kTwoPi, seededRand(rng), 0, 0});
+        }
+    }
+    // Ornamental boulevard trees along Apex City sidewalk plaza planters!
+    for (int i = 0; i < kTrackN; i += 10) {
+        const auto& sp = track.samples[i];
+        if (!sp.isCity) continue;
+        for (float side : {-1.0f, 1.0f}) {
+            float d = kRoadHalfW + 7.2f;
+            float wx = sp.pos.x + sp.right.x * side * d, wz = sp.pos.z + sp.right.z * side * d;
+            broads.push_back({wx, sp.pos.y + 0.08f, wz, 0.72f + seededRand(rng) * 0.25f, seededRand(rng) * kTwoPi, seededRand(rng), 0, 0});
         }
     }
 

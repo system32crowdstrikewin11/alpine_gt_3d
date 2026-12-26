@@ -37,6 +37,8 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     hudSnap_.frameGenOn = (hudSnap_.fgMult >= 2);
     hudSnap_.vrsSupported = renderer_.vrsReady();
     if (!hudSnap_.vrsSupported) hudSnap_.vrsOn = false;
+    hudSnap_.vxgiReady = renderer_.vxgiReady();
+    if (!hudSnap_.vxgiReady) hudSnap_.vxgiOn = false;
     hudSnap_.vrrTimingSupported = vk.displayTimingSupported;
     hudSnap_.astcActive = vk.astcLdrSupported;
     hudSnap_.texFormatLabel = vk.texFormatLabel();
@@ -56,10 +58,11 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     syncVrrHint(&vk);
     if (enableAudio) audio_.init();
     updateCamera(1.0f);
-    APEX_LOGI("ApexEngine v1.6.0 initialized (%.0fm track, Vulkan %s [%s], TEX=%s R11=%d, HW-RT=%d PT=%d CS-RT=%d, FSR3=%d SGSR2=%d FG=%d MFG=%d, VRS=%d DT=%d)",
+    APEX_LOGI("ApexEngine v1.7.0 initialized (%.0fm track, Vulkan %s [%s], TEX=%s R11=%d, HW-RT=%d PT=%d CS-RT=%d VXGI=%d, FSR3=%d SGSR2=%d FG=%d MFG=%d, VRS=%d DT=%d)",
               track_.totalLen, vk.gpuName.c_str(), vk.isMali ? "Mali" : (vk.isAdreno ? "Adreno" : "Other"),
               hudSnap_.texFormatLabel.c_str(), vk.b10g11r11Supported ? 1 : 0,
               hudSnap_.rtSupported ? 1 : 0, hudSnap_.ptSupported ? 1 : 0, hudSnap_.computeSupported ? 1 : 0,
+              hudSnap_.vxgiReady ? 1 : 0,
               hudSnap_.fsr3Supported ? 1 : 0, hudSnap_.sgsr2Supported ? 1 : 0,
               hudSnap_.fgCapable ? 1 : 0, hudSnap_.mfgCapable ? 1 : 0,
               hudSnap_.vrsSupported ? 1 : 0, hudSnap_.vrrTimingSupported ? 1 : 0);
@@ -67,6 +70,8 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
 }
 
 void ApexApp::shutdown(VkContext& vk) {
+    net_.stop();
+    if (multicastHeld_) { io_.setMulticastLock(false); multicastHeld_ = false; }
     audio_.shutdown();
     if (customCar_) { customCar_->destroy(vk); customCar_.reset(); }
     renderer_.destroy(vk);
@@ -109,10 +114,11 @@ void ApexApp::loadTuning() {
 }
 
 void ApexApp::saveGfxSettings() {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%d %d %d %d %d",
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "%d %d %d %d %d %d %d",
                   hudSnap_.halfResAoRefl ? 1 : 0, hudSnap_.vrsOn ? 1 : 0, hudSnap_.vrrOn ? 1 : 0,
-                  hudSnap_.fgMult, hudSnap_.drsOn ? 1 : 0);
+                  hudSnap_.fgMult, hudSnap_.drsOn ? 1 : 0,
+                  hudSnap_.gradeMode, hudSnap_.vxgiOn ? 1 : 0);
     io_.saveSetting("apex_gfx_v1", buf);
 }
 
@@ -120,7 +126,7 @@ void ApexApp::loadGfxSettings() {
     std::string s = io_.loadSetting("apex_gfx_v1");
     if (s.empty()) return;
     std::istringstream iss(s);
-    int hr = 1, vrs = 0, vrr = 0, fgM = 1, drs = 0;
+    int hr = 1, vrs = 0, vrr = 0, fgM = 1, drs = 0, grd = 0, vx = 1;
     if (iss >> hr >> vrs >> vrr) {
         hudSnap_.halfResAoRefl = (hr != 0);
         hudSnap_.vrsOn = (vrs != 0);
@@ -129,9 +135,9 @@ void ApexApp::loadGfxSettings() {
             hudSnap_.fgMult = std::clamp(fgM, 1, 4);
             hudSnap_.frameGenOn = (hudSnap_.fgMult >= 2);
         }
-        if (iss >> drs) {
-            hudSnap_.drsOn = (drs != 0);
-        }
+        if (iss >> drs) hudSnap_.drsOn = (drs != 0);
+        if (iss >> grd) hudSnap_.gradeMode = std::clamp(grd, 0, 3);
+        if (iss >> vx)  hudSnap_.vxgiOn = (vx != 0);
     }
 }
 
@@ -245,6 +251,35 @@ void ApexApp::onModelPicked(const std::string& fileName, std::vector<uint8_t> by
     hasPendingModel_ = true;
 }
 
+void ApexApp::onP2pConnected(const std::string& ip, bool isGroupOwner) {
+    std::lock_guard<std::mutex> lk(netMtx_);
+    pendingP2pIp_ = ip;
+    pendingP2pHost_ = isGroupOwner;
+    hasPendingP2p_ = true;
+}
+
+void ApexApp::onP2pStatus(const std::string& msg) {
+    std::lock_guard<std::mutex> lk(netMtx_);
+    pendingP2pStatus_ = msg;
+    hasPendingP2pStatus_ = true;
+}
+
+void ApexApp::syncNetToHud() {
+    hudSnap_.netMode = (int)net_.mode();
+    hudSnap_.netPlayers = net_.totalPlayers();
+    hudSnap_.netStatus = net_.statusText();
+    hudSnap_.netInviteCode = net_.inviteCode();
+    hudSnap_.netRooms.clear();
+    for (const auto& r : net_.discoveredRooms()) {
+        hudSnap_.netRooms.push_back({r.name, r.ip, r.players});
+    }
+    hudSnap_.netPeers.clear();
+    for (const auto& p : net_.peers()) {
+        if (!p.active) continue;
+        hudSnap_.netPeers.push_back({p.name, p.rx, p.rz, p.boosting, p.lap});
+    }
+}
+
 void ApexApp::applyAction(VkContext& vk, UIAction act, int param) {
     dispatchUIAction(&vk, act, param);
 }
@@ -278,6 +313,19 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
             break;
         case UIAction::ToggleAO:
             hudSnap_.aoOn = !hudSnap_.aoOn; showToast(hudSnap_.aoOn ? "SSAO ON" : "SSAO OFF");
+            break;
+        case UIAction::CycleGrade: {
+            hudSnap_.gradeMode = (hudSnap_.gradeMode + 1) % 4;
+            saveGfxSettings();
+            const char* gn[] = {"GRADE: CINEMA", "GRADE: VIVID", "GRADE: NOIR", "GRADE: CLEAN"};
+            showToast(gn[hudSnap_.gradeMode]);
+            break;
+        }
+        case UIAction::ToggleVxgi:
+            if (!hudSnap_.vxgiReady) { showToast("VXGI UNAVAILABLE ON THIS GPU"); break; }
+            hudSnap_.vxgiOn = !hudSnap_.vxgiOn;
+            saveGfxSettings();
+            showToast(hudSnap_.vxgiOn ? "VXGI 3D LIGHTING: ON" : "VXGI: OFF");
             break;
         case UIAction::CycleCam:
             hudSnap_.camMode = (hudSnap_.camMode + 1) % 3;
@@ -448,6 +496,54 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
         case UIAction::CloseGarage:  hudSnap_.garageOpen = false; break;
         case UIAction::TabModel:     hudSnap_.garageTab = 0; break;
         case UIAction::TabTune:      hudSnap_.garageTab = 1; break;
+        case UIAction::TabMulti:     hudSnap_.garageTab = 2; break;
+        case UIAction::OpenMulti:    hudSnap_.garageOpen = true; hudSnap_.garageTab = 2; break;
+        case UIAction::HostLan:
+            io_.setMulticastLock(true); multicastHeld_ = true;
+            if (net_.startLanHost("APEX PASS ROOM")) showToast("LAN HOSTING (PORT 47211)");
+            else showToast("LAN HOST FAILED");
+            syncNetToHud();
+            break;
+        case UIAction::ScanLan:
+            io_.setMulticastLock(true); multicastHeld_ = true;
+            if (net_.startLanScan()) showToast("SCANNING LAN...");
+            else showToast("LAN SCAN FAILED");
+            syncNetToHud();
+            break;
+        case UIAction::JoinLanRoom:
+            if (param >= 0 && param < (int)net_.discoveredRooms().size()) {
+                if (net_.joinLanRoom(net_.discoveredRooms()[param])) showToast("JOINING LAN ROOM...");
+                else showToast("LAN JOIN FAILED");
+            }
+            syncNetToHud();
+            break;
+        case UIAction::HostP2p:
+            if (net_.startP2pHost()) {
+                io_.copyText(net_.inviteCode());
+                showToast("P2P CODE COPIED: " + net_.inviteCode(), 3.2f);
+            } else {
+                showToast("P2P HOST FAILED");
+            }
+            syncNetToHud();
+            break;
+        case UIAction::JoinP2pClip: {
+            std::string clip = io_.readClipboard();
+            if (clip.empty()) showToast("CLIPBOARD EMPTY - COPY APEX CODE");
+            else if (net_.joinP2pCode(clip)) showToast("PUNCHING UDP P2P...");
+            else showToast("INVALID P2P INVITE CODE");
+            syncNetToHud();
+            break;
+        }
+        case UIAction::StartWifiDirect:
+            io_.startWifiDirect();
+            showToast("OPENING WI-FI DIRECT...");
+            break;
+        case UIAction::NetDisconnect:
+            net_.stop();
+            if (multicastHeld_) { io_.setMulticastLock(false); multicastHeld_ = false; }
+            syncNetToHud();
+            showToast("MULTIPLAYER DISCONNECTED");
+            break;
         case UIAction::Respawn:      respawnCarOnTrack(car_, track_); camYaw_ = car_.yaw; showToast("RESET TO HIGHWAY"); break;
         case UIAction::PickModel:    io_.requestOpenModelPicker(); break;
         case UIAction::ToggleCorrMode:
@@ -637,6 +733,11 @@ void ApexApp::setWeatherForCapture(int weatherIdx, float lightningFlash) {
     renderer_.markCubeDirty();
 }
 
+void ApexApp::setGradeForCapture(int gradeMode, bool vxgiOn) {
+    hudSnap_.gradeMode = std::clamp(gradeMode, 0, 3);
+    hudSnap_.vxgiOn = vxgiOn && hudSnap_.vxgiReady;
+}
+
 void ApexApp::setStateForCapture(int gameState, int todIdx, bool corrMode, bool garageOpen,
                                  float sOffset, float orbitYaw, float orbitPitch, float orbitDist) {
     hudSnap_.gameState = gameState;
@@ -731,6 +832,28 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
     }
     if (pendingRebuild_ && rawModel_) rebuildCustomCar(vk);
 
+    // Consume any Wi-Fi Direct / P2P events from Android Java UI thread
+    {
+        std::string p2pIp, p2pMsg;
+        bool p2pHost = false, doConn = false, doMsg = false;
+        {
+            std::lock_guard<std::mutex> lk(netMtx_);
+            if (hasPendingP2p_) {
+                p2pIp = pendingP2pIp_; p2pHost = pendingP2pHost_;
+                hasPendingP2p_ = false; doConn = true;
+            }
+            if (hasPendingP2pStatus_) {
+                p2pMsg = pendingP2pStatus_;
+                hasPendingP2pStatus_ = false; doMsg = true;
+            }
+        }
+        if (doConn) {
+            net_.connectDirect(p2pIp, NetSession::kDefaultGamePort, 0, p2pHost);
+            showToast(p2pHost ? "WIFI DIRECT HOST READY" : ("WIFI DIRECT CONNECTED: " + p2pIp));
+        }
+        if (doMsg && !p2pMsg.empty()) showToast(p2pMsg, 2.5f);
+    }
+
     // Sync active multi-touch controls
     hudSnap_.leftPressed = hudSnap_.rightPressed = hudSnap_.brkPressed = hudSnap_.nosPressed = hudSnap_.gasPressed = false;
     for (const auto& kv : activeTouchBtns_) {
@@ -760,6 +883,9 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
                       car_.slip, hudSnap_.gameState == 1, tune_.enginePitch, splashSfx, rainAmb);
     }
 
+    net_.tick(dt, car_, hudSnap_.paintIdx, playerName_);
+    syncNetToHud();
+
     recordWallFrame(true);
     if (toastTimer_ > 0.0f) {
         toastTimer_ -= dt;
@@ -787,6 +913,8 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
     rs.frameGenOn = (hudSnap_.fgMult >= 2);
     rs.halfResAoRefl = hudSnap_.halfResAoRefl;
     rs.vrsOn = hudSnap_.vrsOn;
+    rs.gradeMode = hudSnap_.gradeMode;
+    rs.vxgiOn = hudSnap_.vxgiOn && hudSnap_.vxgiReady;
     rs.frameDtSec = lastRealDt_;
     rs.lightningFlash = lightningFlash_;
     rs.corrMode = hudSnap_.corrMode;
@@ -798,7 +926,7 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
     rs.camTarget = camTarget_;
 
     renderer_.renderFrame(vk, swapImgIdx, rs, car_, fit_, customCar_ ? &(*customCar_) : nullptr,
-                          traffic_, smoke_, world_, forest_, carMeshes_, tex_, hud_);
+                          traffic_, smoke_, world_, forest_, carMeshes_, tex_, hud_, &net_.peers());
     hudSnap_.renderW = renderer_.renderW();
     hudSnap_.renderH = renderer_.renderH();
 

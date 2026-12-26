@@ -101,7 +101,8 @@ struct WorldMeshes {
     GpuMesh showcaseGlassMesh;
     GpuMesh showcaseGlowMesh;
     GpuMesh cityFacadeMesh;    // Glass-curtain skyscrapers (cityAlb/cityNrm/cityRgh)
-    GpuMesh cityPlazaMesh;     // Skyscraper plinths, airport terminal masonry, hangars, airliner fuselage
+    GpuMesh cityPlazaMesh;     // Skyscraper plinths, sidewalks, skybridge, airport terminal masonry, hangars, airliners
+    GpuMesh cityBillboardMesh; // Animated LED video billboards & vertical neon blade signs (matMode 7)
     GpuMesh airportApronMesh;  // Flat painted airport apron & runway 09/27 slab beside road
     GpuMesh lakeMesh;
     GpuMesh riverMesh;

@@ -70,7 +70,7 @@ jobs:
       - name: Upload APK & source archive as GitHub Actions artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: apex-pass-vulkan-v1.5.0
+          name: apex-pass-vulkan-v1.7.0
           path: |
             android-vulkan/build/apk/apex-pass-vulkan-arm64.apk
             android-vulkan/build/apk/SHA256SUMS.txt
@@ -94,17 +94,19 @@ jobs:
               android-vulkan/build/apk/apex-pass-vulkan-arm64.apk \
               android-vulkan/build/apk/SHA256SUMS.txt \
               apex-pass-vulkan-source.zip \
-              --title "APEX PASS ${TAG} — Path Tracing, City/Jungle/Airport, BCn + B10G11R11 & MFG 2x/3x/4x" \
-              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.5.0, \`versionCode 8\`).
+              --title "APEX PASS ${TAG} — VXGI, Emissive Bloom, Grading, Alive City/GT/Foliage & Zero-Server LAN/P2P" \
+              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.6.0, \`versionCode 9\`).
 
           **What's New in ${TAG}:**
-          - **2-Bounce Temporal Hybrid Path Tracing (\`RT: PT\`, \`VK_KHR_ray_query\`)**: real-time GGX specular PT + cosine-weighted hemisphere diffuse GI color bleeding with Next-Event Estimation sun shadow rays, emissive skyscraper window lighting, motion-reprojected EMA temporal accumulation, zero-copy ping-ponged history, and dual à-trous bilateral denoise (toggleable in Title/HUD RT button: \`HW -> PT -> CS -> OFF\`).
-          - **3 New Districts & Upgraded Terrain**:
-            - **Apex City**: ~36 varied glass-curtain skyscrapers with sunset/night lit office windows, street-level mirror lobbies, neon trims, and overhead boulevard gantries.
-            - **Off-Road Jungle**: muddy rally trail overlay, mossy stone ruin arches, ringed curved tropical palm trees with arching fronds, denser shrubs, and tropical forest floor splatting.
-            - **Alpine Airport**: flat graded runway 09/27 & apron with taxiway lights, glass terminal, ATC control tower + beacon, steel hangar, and 2 parked twin-jet airliners.
-            - **Realistic Terrain & Toned-Down Asphalt**: domain-warped alpine ridges, erosion terraces, geological cliff strata, scree/talus cones, snow SSS, and reduced grazing asphalt glare.
-          - **Multi-Frame Gen (\`2x / 3x / 4x\`)**: keeps stock unmodified AMD FSR 3.1.4 \`ffx_fi_interpolate\` + inpainting at \`t=0.50\` (\`2x\` & center of \`4x\`), and adds fractional-timestamp \`mfg_interp.comp\` (\`t=1/3, 2/3, 1/4, 3/4\`) warping AMD's real Optical Flow v5 + Game MV field + disocclusion mask, drained chronologically with even \`VkPresentTimesInfoGOOGLE\` pacing when VRR is enabled.
-          - **BCn (\`BC1/BC5\`) Texture Compression Support (for Adreno / GPUs exposing \`textureCompressionBC\`)**: zero-dependency Khronos-spec BC1/BC3/BC5 encoder with automatic \`BC1/BC5 -> ASTC 4x4 -> RGBA8\` cascade (note: many mobile Android Adreno phones set \`textureCompressionBC=false\` and automatically use hardware ASTC 4x4; GPUs exposing BCn select BC1/BC5 automatically).
-          - **Mobile Bandwidth & CPU Optimizations**: disk-persisted \`VkPipelineCache\`, \`B10G11R11_UFLOAT_PACK32\` packed HDR targets (50% lower BW), TBDR \`VK_ATTACHMENT_STORE_OP_DONT_CARE\` on transient planar/cubemap depth, optional Adaptive Dynamic Resolution Scaling (\`DRS: ON/0\`), and \`mediump\` relaxed-precision hints in bloom/blur post shaders."
+          - **Real-Time Voxel Lighting (\`VXGI\`, 32×16×32 \`RGBA16F\` 3D Clipmap)**: compute voxel injection (\`voxel_inject.comp\`) + 6-axis neighbor radiance diffusion (\`voxel_diffuse.comp\`) centered on the car, sampling terrain bounce, city towers/neon/billboards, trees, headlights, taillights, and nitro glow (toggleable via \`VXGI:1/0\`).
+          - **Dual-Tier Emissive Bloom & Volumetric Light**: dual-knee chromatic emissive threshold with tight + wide bloom halos, stronger sunbeams, analytical car headlight volumetric shafts, Apex City neon haze halos, and boost plasma glow.
+          - **Color Grading**: per-Time-of-Day/weather split-toning, lift/gamma/gain, S-curve + 4 presets (\`CINEMA / VIVID / NOIR / CLEAN\`, toggleable via \`GRD\`).
+          - **Alive Apex City**: interior 1-step parallax rooms, animated office lights, scrolling ticker ribbons, animated neon video billboards & vertical blade signs (\`matMode 7\`), raised granite sidewalks, glowing bollards, glass bus shelters, rooftop HVAC/helipads, overhead traffic-signal gantries, and elevated glass skybridges.
+          - **Upgraded GT Supercar & Deeper PBR**: 16-station lofted bodywork, V12 engine bay + louvers under rear glass, roof scoop, front canards, brake ducts, horizontal grille slats, twin-projector LED headlights, twin-blade tail bar, 7-fin diffuser + F1 rain light, heat-blued 12-sided titanium quad exhausts, concave twin-spoke wheels + center-lock nut + 6-piston Brembo calipers, Fdez-Aguera multi-scattering GGX energy compensation, dual-lobe clearcoat, metallic flake glint, orange-peel micro-normal, and anisotropic brushed metal.
+          - **Alive Vegetation**: 2-octave traveling wind gusts, storm bend, leaf/frond flutter, 8-tier spruce with root flare, 7-blade grass tufts + buttercups/daisies/lupines wildflowers, city boulevard trees, rain-wet leaf sheen, and ambient drifting pollen/fireflies.
+          - **Zero-Server LAN & Serverless P2P Multiplayer (up to 8 players)**:
+            - **LAN**: offline UDP multicast (\`239.255.42.99:47210\`) + broadcast discovery with Android \`WifiManager.MulticastLock\`, room list, 30 Hz state sync + dead reckoning, host relay.
+            - **Wi-Fi Direct**: Android \`WifiP2pManager\` bridge for zero-router direct phone-to-phone racing.
+            - **P2P Invite Code (\`APEX-XXXX-XXXX-XXXX-XXXX\`)**: direct UDP hole-punching (note: works on LAN/hotspot/full-cone NATs; cannot traverse strict symmetric NAT/CGNAT without a STUN/relay server).
+          - Built on the existing custom C++20/Vulkan engine with \`VK_KHR_ray_query\` HW-RT/2-bounce PT, CS-RT fallback, vendored AMD FSR 3.1.4 (MIT) + MFG 2x/3x/4x, vendored Qualcomm SGSR2 (BSD-3-Clause), ASTC 4x4 + BC1/BC3/BC5, VRS, VRR, and DRS."
           fi

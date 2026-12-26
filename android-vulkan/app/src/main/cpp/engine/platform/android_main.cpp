@@ -35,6 +35,63 @@ void PlatformIO::setVrrTarget(bool enabled, float targetHz) const {
     env->DeleteLocalRef(cls);
     vm->DetachCurrentThread();
 }
+void PlatformIO::setMulticastLock(bool hold) const {
+    if (!gNativeApp || !gNativeApp->activity) return;
+    JavaVM* vm = gNativeApp->activity->vm;
+    JNIEnv* env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+    jclass cls = env->GetObjectClass(gNativeApp->activity->clazz);
+    jmethodID mid = env->GetStaticMethodID(cls, "setMulticastLockFromNative", "(Z)V");
+    if (mid) env->CallStaticVoidMethod(cls, mid, hold ? JNI_TRUE : JNI_FALSE);
+    env->DeleteLocalRef(cls);
+    vm->DetachCurrentThread();
+}
+void PlatformIO::startWifiDirect() const {
+    if (!gNativeApp || !gNativeApp->activity) return;
+    JavaVM* vm = gNativeApp->activity->vm;
+    JNIEnv* env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+    jclass cls = env->GetObjectClass(gNativeApp->activity->clazz);
+    jmethodID mid = env->GetStaticMethodID(cls, "startWifiDirectFromNative", "()V");
+    if (mid) env->CallStaticVoidMethod(cls, mid);
+    env->DeleteLocalRef(cls);
+    vm->DetachCurrentThread();
+}
+void PlatformIO::copyText(const std::string& text) const {
+    if (!gNativeApp || !gNativeApp->activity) return;
+    JavaVM* vm = gNativeApp->activity->vm;
+    JNIEnv* env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+    jclass cls = env->GetObjectClass(gNativeApp->activity->clazz);
+    jmethodID mid = env->GetStaticMethodID(cls, "copyTextFromNative", "(Ljava/lang/String;)V");
+    if (mid) {
+        jstring js = env->NewStringUTF(text.c_str());
+        env->CallStaticVoidMethod(cls, mid, js);
+        env->DeleteLocalRef(js);
+    }
+    env->DeleteLocalRef(cls);
+    vm->DetachCurrentThread();
+}
+std::string PlatformIO::readClipboard() const {
+    if (!gNativeApp || !gNativeApp->activity) return "";
+    JavaVM* vm = gNativeApp->activity->vm;
+    JNIEnv* env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return "";
+    std::string out;
+    jclass cls = env->GetObjectClass(gNativeApp->activity->clazz);
+    jmethodID mid = env->GetStaticMethodID(cls, "readClipboardFromNative", "()Ljava/lang/String;");
+    if (mid) {
+        jstring js = (jstring)env->CallStaticObjectMethod(cls, mid);
+        if (js) {
+            const char* cs = env->GetStringUTFChars(js, nullptr);
+            if (cs) { out = cs; env->ReleaseStringUTFChars(js, cs); }
+            env->DeleteLocalRef(js);
+        }
+    }
+    env->DeleteLocalRef(cls);
+    vm->DetachCurrentThread();
+    return out;
+}
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -47,6 +104,24 @@ Java_com_apexpass_engine_ApexActivity_nativeOnModelPicked(JNIEnv* env, jclass, j
     std::string nm = nameChars ? nameChars : "car.obj";
     if (nameChars) env->ReleaseStringUTFChars(jName, nameChars);
     gApp->onModelPicked(nm, std::move(buf));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_apexpass_engine_ApexActivity_nativeOnP2pConnected(JNIEnv* env, jclass, jstring jIp, jboolean isGroupOwner) {
+    if (!gApp || !jIp) return;
+    const char* cs = env->GetStringUTFChars(jIp, nullptr);
+    std::string ip = cs ? cs : "192.168.49.1";
+    if (cs) env->ReleaseStringUTFChars(jIp, cs);
+    gApp->onP2pConnected(ip, isGroupOwner == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_apexpass_engine_ApexActivity_nativeOnP2pStatus(JNIEnv* env, jclass, jstring jMsg) {
+    if (!gApp || !jMsg) return;
+    const char* cs = env->GetStringUTFChars(jMsg, nullptr);
+    std::string msg = cs ? cs : "";
+    if (cs) env->ReleaseStringUTFChars(jMsg, cs);
+    gApp->onP2pStatus(msg);
 }
 
 static bool initEngineForWindow(android_app* app) {
