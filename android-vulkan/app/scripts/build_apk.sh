@@ -41,10 +41,10 @@ echo "[3/6] Compiling Android resources with aapt2..."
   -o "${WORK}/base.apk" \
   "${WORK}/res_compiled.zip"
 
-echo "[4/6] Compiling ApexActivity.java -> classes.dex..."
+echo "[4/6] Compiling Java sources -> classes.dex..."
 javac -source 11 -target 11 -cp "${PLATFORM_JAR}" \
   -d "${WORK}/classes" \
-  "${APP_DIR}/src/main/java/com/apexpass/engine/ApexActivity.java" \
+  "${APP_DIR}/src/main/java/com/apexpass/engine/"*.java \
   "${WORK}/gen/com/apexpass/engine/R.java"
 "${BUILD_TOOLS}/d8" --lib "${PLATFORM_JAR}" --min-api 26 --output "${WORK}/dex" \
   "${WORK}/classes/com/apexpass/engine/"*.class

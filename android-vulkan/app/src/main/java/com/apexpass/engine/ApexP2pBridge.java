@@ -1,7 +1,6 @@
 package com.apexpass.engine;
 
 import android.Manifest;
-import android.annotation.SuppressLint;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -38,7 +37,6 @@ public class ApexP2pBridge {
     private final PeerCallback callback;
 
     private final BroadcastReceiver p2pReceiver = new BroadcastReceiver() {
-        @SuppressLint("MissingPermission")
         @Override
         public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
@@ -105,7 +103,6 @@ public class ApexP2pBridge {
         return activity.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
-    @SuppressLint("MissingPermission")
     public void startWifiDirectDiscovery() {
         connectIssued = false;
         if (!hasWifiDirectPerm()) {
