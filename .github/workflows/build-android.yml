@@ -70,7 +70,7 @@ jobs:
       - name: Upload APK & source archive as GitHub Actions artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: apex-pass-vulkan-v1.4.0
+          name: apex-pass-vulkan-v1.5.0
           path: |
             android-vulkan/build/apk/apex-pass-vulkan-arm64.apk
             android-vulkan/build/apk/SHA256SUMS.txt
@@ -94,15 +94,14 @@ jobs:
               android-vulkan/build/apk/apex-pass-vulkan-arm64.apk \
               android-vulkan/build/apk/SHA256SUMS.txt \
               apex-pass-vulkan-source.zip \
-              --title "APEX PASS ${TAG} — Real FSR 3.1.4 + SGSR2 + Pure World-Space RT + Weather & Showcase" \
-              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.3.0, \`versionCode 6\`).
+              --title "APEX PASS ${TAG} — Hardware ASTC Mipmaps, Foveated VRS, VRR/FG Pacing & Fixed RT Mirrors" \
+              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.4.0, \`versionCode 7\`).
 
           **What's New in ${TAG}:**
-          - **Real Official AMD FidelityFX FSR 3.1.4 + Optical Flow v5 + Frame Interpolation (MIT)**: vendored straight from \`GPUOpen-LibrariesAndSDKs/FidelityFX-SDK\` v1.1.4 (25 official GLSL shaders compiled to SPIR-V) — full 8-pass temporal upscaler with 128×1 Lanczos2 LUT & RCAS sharpening, plus 7-pass Optical Flow v5 + 10-pass Frame Interpolation with frame-2 OF history warmup and opaque swapchain blit (\`copy_opaque.frag\`).
-          - **Real Official Qualcomm Snapdragon GSR 2 (BSD-3-Clause)**: vendored straight from \`SnapdragonGameStudios/snapdragon-gsr\` (3-pass CS: convert, activate, upscale). *Note: Qualcomm does not publish an official SGSR2 frame-generation shader, so Frame Gen uses real AMD FSR 3.1.4 OF v5 + FI (usable with Native, FSR 3.1.4, or SGSR2 upscaling).*
-          - **Independent Resolution Scaler (\`50%–100%\`)**: quick \`RES\` HUD pill + live Garage slider showing \`renderW×renderH -> outW×outH\`.
-          - **True World-Space Ray Tracing (ZERO SSR Cheating)**: rewrote \`rt_refl_cs.comp\` to remove screen-space SSR completely, replacing it with a \`256×256\` \`RGBA32F\` terrain heightfield raymarch + 128 analytical OBB/cone/sphere proxies + secondary sun shadow & 2nd bounces. Upgraded \`rt_refl_hw.comp\` (15 BLASes) with barycentric normal/UV/vcol interpolation, unified geometry SSBOs, and real surface textures.
-          - **Upgraded Procedural Textures**: \`1024×1024\` tar-cracked asphalt + quartz/basalt flecks + chipped markings, formwork concrete with tie-rod holes/drips, galvanized guardrail spangle, meadow grass clover/tufts, fractured mossy granite, and deep conifer bark.
-          - **Base-Game Performance Optimizations**: \`4×4\` frustum-culled terrain chunks, \`8×8\` spatial forest/shrub/boulder chunks with widened guard-band culling (~81–84% culled cleanly), \`LOD1\` distant trees, planar reflection facing/distance culling, and \`envCube_\` update stride.
-          - **5 RT Showcase Locations & 5 Dynamic Weather Presets**: teleportable \`START\`, \`PLAZA\` (Mirror Plaza glass/chrome walls + arches), \`FORD\` (River Ford), \`GALLERY\` (Rock Gallery cyan/amber LED strips), and \`OVERLOOK\` (Glass Overlook skywalk), plus \`CLEAR\`, \`RAIN\`, \`STORM\` (lightning + stereo rain/thunder SFX), \`FOG\`, and \`SNOW\` with wet puddles/raindrop ripples (horizontal road surfaces only), snow blanket, weather grip scaling, and falling rain/snow particles."
+          - **Fixed FPS Counter & Accurate FG Readout**: removed the broken \`[0.001, 0.05]\` \`dt\` clamp (which floored FPS at 20 and inflated FG spikes), switched to true unclamped \`steady_clock\` wall-clock measurement, and now displays both total presented FPS and real rendered base FPS (\`FPS/BASE\`) when Frame Gen is active.
+          - **Improved Frame Generation Effectiveness & VRR Support (Optional, Mali & Snapdragon)**: passes true elapsed frame delta (\`frameDtSec\`) to AMD FSR 3.1.4 Upscaler & Optical Flow v5 + Frame Interpolation (instead of hardcoded \`0.016f\`), requests high-refresh \`Display.Mode\` (\`120 Hz\`) via \`ApexActivity.setVrrTargetFromNative\` when VRR or FG is active, and schedules even half-frame \`N-0.5 -> N\` cadence via \`VK_GOOGLE_display_timing\` (\`VkPresentTimesInfoGOOGLE\`) when VRR is enabled.
+          - **Fixed Ray-Traced Reflections & Halos**: upgraded G-buffer normals from 8-bit \`RGBA8_UNORM\` to \`RGBA16F\`, fixed \`showcaseGlassMesh\` vertex color (\`{0.10,0.14,0.20}\` -> \`{0.84,0.90,0.96}\`), switched \`rt_refl_hw.comp\` / \`rt_refl_cs.comp\` / \`rt_denoise.comp\` (3x3 bilateral) to premultiplied radiance + un-premultiply in \`pbr.frag\` (eliminating black border halos), fixed player-car self-mask to exact OBB, applied \`ambBoost\` + warm foliage bounce, stopped crushing vertical mirror reflections (\`rimGlow\`), removed un-denoised RT AO/shadow \`ignHash\` stipple on pure mirrors, and clamped dry asphalt roughness against grazing sparkles.
+          - **Hardware ASTC 4x4 LDR Mipmaps (ARM Mali & Qualcomm Snapdragon)**: zero-dependency Khronos-spec \`AstcEncoder\` (\`block_mode=0x053\`, \`CEM 8\`, PCA + least-squares endpoints, blue-contraction guard, CPU gamma/normal-aware mip chains) automatically enabled whenever \`textureCompressionASTC_LDR\` is supported (4:1 VRAM & bandwidth reduction, plus \`VK_EXT_astc_decode_mode\` \`UNORM8\` hint on linear ASTC views), with automatic \`RGBA8\` mipmap fallback when unavailable.
+          - **Optional Foveated VRS (\`VK_KHR_fragment_shading_rate\`)**: runtime-probed RenderPass2 shading-rate attachment (\`1x1\` center car/road/horizon, \`2x1\`/\`1x2\` mid-periphery, \`2x2\` outer corners) supported on both ARM Mali-G615+ and Snapdragon Adreno 7xx/8xx. Toggleable in Title top-right strip or Garage Tab 2 (default OFF).
+          - **Optional Half-Resolution AO & Reflection Passes (Enabled by Default)**: toggleable \`AO/R: HALF\` (default ON, 4x lower AO/reflection cost) vs \`AO/R: FULL\` in both Title screen and Garage Tab 2, persisted in \`apex_gfx_v1\`."
           fi

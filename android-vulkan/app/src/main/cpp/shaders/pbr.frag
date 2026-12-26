@@ -164,21 +164,23 @@ float rtTraceShadow(vec3 origin, vec3 dir, float tMin, float tMax, uint mask) {
 
 float rtTraceSoftSunShadow(vec3 wPos, vec3 N, vec3 sunDir, bool selfIgnoreCar) {
     uint mask = selfIgnoreCar ? 0xFDu : 0xFFu;
-    vec3 orig = wPos + N * 0.14;
+    vec3 orig = wPos + N * 0.18;
     vec3 up = abs(sunDir.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 T = normalize(cross(up, sunDir));
     vec3 B = cross(sunDir, T);
-    // Optimized: 1 jittered ray on Balanced/High, 2 on Ultra!
+    // Clean single ray on BAL/HIGH (zero screen-door ignHash hatching!), 2 soft rays on ULT
     int samples = (g.uRtParams.z > 1.5) ? 2 : 1;
+    if (samples == 1) {
+        return rtTraceShadow(orig, sunDir, 0.08, 200.0, mask);
+    }
     float ang = ignHash(gl_FragCoord.xy) * 6.2831853;
     float sum = 0.0;
     for (int i = 0; i < 2; ++i) {
-        if (i >= samples) break;
         float a = ang + float(i) * 3.14159;
-        vec3 jDir = normalize(sunDir + (T * cos(a) + B * sin(a)) * (samples > 1 ? 0.012 : 0.004));
-        sum += rtTraceShadow(orig, jDir, 0.06, 200.0, mask);
+        vec3 jDir = normalize(sunDir + (T * cos(a) + B * sin(a)) * 0.008);
+        sum += rtTraceShadow(orig, jDir, 0.08, 200.0, mask);
     }
-    return sum / float(samples);
+    return sum * 0.5;
 }
 
 float rtTraceAO(vec3 wPos, vec3 N, bool selfIgnoreCar) {
@@ -238,12 +240,14 @@ vec3 rtTraceReflection(vec3 origin, vec3 dir, float rough, bool includePlayerCar
         float wSnow = g.uWeatherParams.y;
         base = mix(base, vec3(0.92, 0.95, 0.99), smoothstep(72.0 - wSnow * 78.0, 118.0 - wSnow * 72.0, hitPos.y) * smoothstep(0.32, 0.76, hitN.y));
     }
-    vec3 amb = mix(ground, skyAmb, hitN.y * 0.5 + 0.5);
-    vec3 sun = sunCol * sunInt * NdotL * lit * ((kind == 6.0 || kind == 7.0) ? 0.78 : 0.58);
+    float ambBoost = max(g.uSkyAmbBoost.w, 0.85);
+    vec3 amb = mix(ground, skyAmb, hitN.y * 0.5 + 0.5) * ambBoost * (kind == 4.0 ? 1.18 : 0.98);
+    float sss = (kind == 4.0) ? (0.14 + pow(max(dot(-dir, -sunDir), 0.0), 2.5) * 0.36) : 0.0;
+    vec3 sun = sunCol * sunInt * (NdotL * lit * ((kind == 6.0 || kind == 7.0) ? 0.82 : 0.72) + sss);
     vec3 col = base * (amb + sun);
     if (kind == 6.0 || kind == 7.0 || m.roughMetal.w >= 1.0) {
         vec3 R2 = reflect(dir, hitN);
-        col += sampleEnvLod(R2, m.roughMetal.x, isCubePass, zenith, horizon, ground) * 0.52;
+        col += sampleEnvLod(R2, m.roughMetal.x, isCubePass, zenith, horizon, ground) * 0.72;
     }
     return applyAerialFog(col, hitPos, origin, sunDir, sunCol, fogCol, fogDens);
 }
@@ -340,7 +344,7 @@ void main() {
         vec4 tCol = texture(uAlbedoTex, vUv);
         albedo = tCol.rgb * vCol;
         float rm = texture(uRoughTex, vUv).r;
-        rough = clamp(rm * pc.uFlakeRough.w, 0.06, 0.98);
+        rough = clamp(rm * pc.uFlakeRough.w, 0.36, 0.98);
         vec3 nSample = texture(uNormalTex, vUv).xyz * 2.0 - 1.0;
         vec3 dPdx = dFdx(vWPos), dPdy = dFdy(vWPos);
         vec2 dUdx = dFdx(vUv), dUdy = dFdy(vUv);
@@ -665,20 +669,22 @@ void main() {
 
     float rtAo = 1.0;
 #ifdef USE_RAY_QUERY
-    if (rtActive > 0.5 && isCubePass < 0.5 && distCam < 34.0 && matMode != 2) {
+    bool isMirrorSurf = (matMode == 3 && metal > 0.85 && rough < 0.09);
+    if (rtActive > 0.5 && isCubePass < 0.5 && distCam < 34.0 && matMode != 2 && !isMirrorSurf) {
         rtAo = rtTraceAO(vWPos, N, matMode == 3);
     }
 #endif
-    // Single-tap denoised full-coverage true world-space HW-RT OR Compute-RT reflections everywhere!
+    // Single-tap denoised full-coverage true world-space HW-RT OR Compute-RT reflections (un-premultiplied = ZERO black halos!)
     if (g.uRtExtra.x > 0.5 && isCubePass < 0.5 && matMode != 1) {
         vec4 rtR = texture(uRtReflTex, suv);
-        if (rtR.a > 0.02) {
+        if (rtR.a > 0.03) {
+            vec3 rtRgb = rtR.rgb / max(rtR.a, 0.04);
             float isCarOrMetal = (matMode == 2 || matMode == 3 || metal > 0.45) ? 1.0 : 0.0;
-            float wetBoost = (matMode == 0) ? clamp(g.uWeatherParams.x * 0.85, 0.0, 0.85) : 0.0;
-            float roadW = max(smoothstep(0.68, 0.12, rough) * 0.78, wetBoost * smoothstep(0.50, 0.08, rough));
-            float reflWeight = mix(roadW, 0.94, isCarOrMetal) * clamp(rtR.a * 1.15, 0.0, 1.0);
-            envSpec = mix(envSpec, rtR.rgb, reflWeight);
-            if (clearcoat > 0.01) ccEnv = mix(ccEnv, rtR.rgb, clamp(rtR.a * 1.08, 0.0, 0.94));
+            float wetBoost = (matMode == 0) ? clamp(g.uWeatherParams.x * 0.90, 0.0, 0.90) : 0.0;
+            float roadW = max(smoothstep(0.45, 0.10, rough) * 0.35, wetBoost * smoothstep(0.55, 0.08, rough));
+            float reflWeight = mix(roadW, 0.96, isCarOrMetal) * smoothstep(0.03, 0.25, rtR.a);
+            envSpec = mix(envSpec, rtRgb, reflWeight);
+            if (clearcoat > 0.01) ccEnv = mix(ccEnv, rtRgb, clamp(smoothstep(0.03, 0.25, rtR.a) * 0.98, 0.0, 0.98));
         }
     } else if (ssrActive > 0.5 && isCubePass < 0.5 && (matMode == 2 || matMode == 3 || (matMode == 0 && (rough < 0.55 || metal > 0.4)))) {
         vec4 ssr = texture(uRtReflTex, suv);
@@ -696,11 +702,16 @@ void main() {
     float totalAO = clamp(ssao * rtAo * contactAO * vAo, 0.05, 1.0);
     float specAO = clamp(pow(max(totalAO + NdotV, 1e-5), exp2(-16.0 * rough - 1.0)) - 1.0 + totalAO, 0.08, 1.0);
 
-    vec3 ambient = kDenv * albedo * envDiff * totalAO + envSpec * Fenv * specAO * (matMode == 2 ? 0.65 : 0.72);
+    bool isPureMirror = (matMode == 3 && metal > 0.85 && rough < 0.09);
+    float specScale = isPureMirror ? 1.06 : (matMode == 2 ? 0.78 : 0.76);
+    vec3 ambient = kDenv * albedo * envDiff * totalAO + envSpec * Fenv * specAO * specScale;
     if (clearcoat > 0.01) {
-        float ccFres = 0.04 + 0.88 * pow(max(1.0 - NdotV, 1e-6), 4.4);
-        float rimGlow = 0.28 + 0.72 * smoothstep(-0.2, 0.6, R.y);
-        ambient = ambient * (1.0 - ccFres * clearcoat * 0.44) + ccEnv * ccFres * clearcoat * specAO * 0.92 * rimGlow;
+        float ccFres = isPureMirror ? (0.45 + 0.55 * pow(max(1.0 - NdotV, 1e-6), 3.2))
+                                    : (0.04 + 0.88 * pow(max(1.0 - NdotV, 1e-6), 4.2));
+        // Do NOT crush horizontal reflections (R.y <= 0) on vertical Mirror Plaza walls & chrome!
+        float rimGlow = mix(0.68 + 0.32 * smoothstep(-0.2, 0.5, R.y), 1.0, step(0.65, metal));
+        ambient = ambient * (1.0 - ccFres * clearcoat * (isPureMirror ? 0.18 : 0.38))
+                + ccEnv * ccFres * clearcoat * specAO * (isPureMirror ? 1.02 : 0.94) * rimGlow;
     }
 
     // Exact Web atmospheric grazing-angle Fresnel rim light

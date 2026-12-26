@@ -10,6 +10,7 @@ set(ENGINE_SOURCES
     engine/vk/VkContext.cpp
     engine/vk/RtContext.cpp
     engine/assets/ProceduralTextures.cpp
+    engine/assets/AstcEncoder.cpp
     engine/assets/ModelImporter.cpp
     engine/scene/Track.cpp
     engine/scene/Forest.cpp

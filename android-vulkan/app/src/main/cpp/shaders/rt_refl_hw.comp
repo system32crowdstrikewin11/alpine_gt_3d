@@ -173,12 +173,12 @@ vec3 shadeHit(int instId, int primId, vec2 bary, mat4x3 o2w, mat4x3 w2o, vec3 hi
             rough = 0.04; metal = 0.98;
             outMirrorFlag = 1.0;
         } else if (flags >= 1.5 && flags < 2.5) {
-            albedo = vec3(0.14, 0.22, 0.30);
-            rough = 0.03; metal = 0.88;
+            albedo = vec3(0.68, 0.80, 0.90);
+            rough = 0.02; metal = 0.96;
             outMirrorFlag = 1.0;
-            // Subtle architectural cyan/amber edge strip glow reflected in car paint & water!
-            float strip = smoothstep(0.06, 0.0, abs(uv.y - 0.08));
-            emissive += vec3(0.18, 0.85, 1.0) * strip * 1.4;
+            // Crisp architectural cyan/amber edge strip glow reflected in car paint & water!
+            float strip = smoothstep(0.08, 0.0, abs(uv.y - 0.08));
+            emissive += vec3(0.24, 0.92, 1.0) * strip * 2.2;
         } else {
             albedo = textureLod(uRailAlb, uv, 0.0).rgb * vcol;
         }
@@ -195,32 +195,34 @@ vec3 shadeHit(int instId, int primId, vec2 bary, mat4x3 o2w, mat4x3 w2o, vec3 hi
         // Player GT or AI Traffic car! Authentic curved silhouette + paint + lamps!
         albedo = m.baseKind.rgb * (0.35 + 0.65 * vcol);
         if (flags >= 2.5 && flags < 3.5) {
-            albedo = vec3(0.04, 0.07, 0.11);
+            albedo = vec3(0.06, 0.10, 0.16);
             outMirrorFlag = 1.0; // car glass gets 2nd bounce!
         } else if (flags >= 3.5 && flags < 4.5) {
             // Subtle real headlights/taillights glow on front/rear faces of reflected cars!
             if (objPos.z > 1.85 && objPos.y > 0.35 && objPos.y < 0.75 && abs(objPos.x) > 0.45) {
-                emissive += vec3(1.8, 1.7, 1.4);
+                emissive += vec3(2.2, 2.0, 1.6);
             } else if (objPos.z < -1.85 && objPos.y > 0.42 && objPos.y < 0.82 && abs(objPos.x) > 0.42) {
-                emissive += vec3(2.2, 0.16, 0.12);
+                emissive += vec3(2.6, 0.18, 0.12);
             }
-            if (hitT < 60.0) outMirrorFlag = 0.65;
+            if (hitT < 75.0) outMirrorFlag = 0.72;
         }
     }
 
     float NdotL = max(dot(N, sunDir), 0.0);
     float lit = 1.0;
-    if (allowShadow && NdotL > 0.01 && hitT < 110.0) {
-        lit = rtTraceShadow(hitPos + N * 0.08, sunDir, 150.0, mask);
+    if (allowShadow && NdotL > 0.01 && hitT < 130.0) {
+        lit = rtTraceShadow(hitPos + N * 0.08, sunDir, 160.0, mask);
     } else if (NdotL <= 0.01) {
         lit = 0.0;
     } else {
-        lit = 0.72;
+        lit = 0.78;
     }
 
-    vec3 amb = mix(ground, skyAmb, N.y * 0.5 + 0.5) * (kind > 3.5 && kind < 4.5 ? 0.92 : 0.78);
-    float sss = (kind > 3.5 && kind < 4.5) ? pow(max(dot(V, -sunDir), 0.0), 3.0) * 0.35 : 0.0;
-    vec3 direct = albedo * sunCol * sunInt * (NdotL * lit * 0.72 + sss);
+    float ambBoost = max(g.uSkyAmbBoost.w, 0.85);
+    bool isFoliage = (kind > 3.5 && kind < 4.5);
+    vec3 amb = mix(ground, skyAmb, N.y * 0.5 + 0.5) * ambBoost * (isFoliage ? 1.18 : 0.96);
+    float sss = isFoliage ? (0.14 + pow(max(dot(V, -sunDir), 0.0), 2.5) * 0.42) : 0.0;
+    vec3 direct = albedo * sunCol * sunInt * (NdotL * lit * 0.78 + sss);
     // Crisp specular sun highlight on reflected cars, guardrails & wet roads
     vec3 H = normalize(V + sunDir);
     float specPow = mix(140.0, 12.0, clamp(rough, 0.02, 0.9));
@@ -279,8 +281,10 @@ void main() {
         R = normalize(R + (T * cos(a) + B * sin(a)) * (sqrt(h2) * jitStr));
     }
 
-    float distCar = length(wPos - g.uCarPosWaterY.xyz);
-    bool isPlayerCarPx = (distCar < 3.2 && reflMask > 0.65);
+    vec3 relCar = wPos - g.uCarPosWaterY.xyz;
+    float carLx = abs(dot(relCar.xz, g.uCarRightHalfW.xz));
+    float carLz = abs(dot(relCar.xz, g.uCarFwdClipY.xz));
+    bool isPlayerCarPx = (carLx < g.uCarRightHalfW.w + 0.14 && carLz < g.uHlPos0HalfL.w + 0.16 && relCar.y > -0.10 && relCar.y < 1.90);
     uint mask = isPlayerCarPx ? 0xFDu : 0xFFu;
     float maxDist = (reflMask > 0.55) ? 460.0 : 185.0;
 
@@ -299,7 +303,7 @@ void main() {
     float hitConf = clamp(reflMask, 0.22, 1.0);
     if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
         reflCol = sampleSkyEnv(R, roughApprox, sunDir, sunCol, sunInt);
-        hitConf = clamp(reflMask * 0.94, 0.18, 0.94);
+        hitConf = clamp(reflMask * 0.96, 0.20, 0.96);
     } else {
         float hitT = rayQueryGetIntersectionTEXT(rq, true);
         int instId = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
@@ -313,15 +317,15 @@ void main() {
         reflCol = shadeHit(instId, primId, bary, o2w, w2o, hitPos, R, hitT, mask, reflMask > 0.35, hitN, mirrorFlag);
 
         // TRUE 2ND BOUNCE on Mirror Plaza chrome/glass, car glass, and close glossy vehicles!
-        if (mirrorFlag > 0.5 && reflMask > 0.55 && hitT < 110.0) {
+        if (mirrorFlag > 0.5 && reflMask > 0.55 && hitT < 120.0) {
             vec3 R2 = normalize(reflect(R, hitN));
             vec3 o2 = hitPos + hitN * 0.10;
             rayQueryEXT rq2;
-            rayQueryInitializeEXT(rq2, uTLAS, gl_RayFlagsOpaqueEXT, mask, o2, 0.09, R2, 240.0);
+            rayQueryInitializeEXT(rq2, uTLAS, gl_RayFlagsOpaqueEXT, mask, o2, 0.09, R2, 260.0);
             while (rayQueryProceedEXT(rq2)) {}
             vec3 b2Col;
             if (rayQueryGetIntersectionTypeEXT(rq2, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-                b2Col = sampleSkyEnv(R2, 0.05, sunDir, sunCol, sunInt);
+                b2Col = sampleSkyEnv(R2, 0.04, sunDir, sunCol, sunInt);
             } else {
                 float t2 = rayQueryGetIntersectionTEXT(rq2, true);
                 int id2 = rayQueryGetIntersectionInstanceCustomIndexEXT(rq2, true);
@@ -333,10 +337,12 @@ void main() {
                 b2Col = shadeHit(id2, pr2, ba2, o2w2, w2o2, o2 + R2 * t2, R2, t2, mask, false, hN2, mf2);
                 b2Col = applyAerialFog(b2Col, o2 + R2 * t2, o2, sunDir, sunCol, fogCol, fogDens);
             }
-            reflCol = mix(reflCol, b2Col, mirrorFlag * 0.72);
+            reflCol = mix(reflCol, b2Col, mirrorFlag * 0.78);
         }
         reflCol = applyAerialFog(reflCol, hitPos, origin, sunDir, sunCol, fogCol, fogDens);
     }
 
-    imageStore(uOutImg, px, vec4(clamp(reflCol, 0.0, 3.5), hitConf));
+    // Store premultiplied radiance so bilinear filtering & edge denoise never introduce black border halos!
+    vec3 clamped = clamp(reflCol, 0.0, 4.0);
+    imageStore(uOutImg, px, vec4(clamped * hitConf, hitConf));
 }

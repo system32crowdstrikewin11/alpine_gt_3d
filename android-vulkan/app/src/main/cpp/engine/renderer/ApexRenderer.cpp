@@ -41,8 +41,11 @@ bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& tr
                         WorldMeshes& world, ForestMeshes& forest, CarMeshes& carMeshes,
                         const TextureSet& tex) {
     hdrFmt_ = vk.hdrSupported ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
+    gbufNormFmt_ = vk.hdrSupported ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
     cubeMips_ = vk.hdrMipSupported ? 6u : 1u;
     computeReady_ = vk.hdrSupported && vk.storageHdrSupported;
+    vrsSupported_ = vk.vrsSupported;
+    vrsAttSupported_ = vk.vrsAttachmentSupported;
 
     uint32_t rng = 987654u;
     auto rnd = [&]() { rng = rng * 1664525u + 1013904223u; return (float)(rng & 0xFFFFFFu) / (float)0x1000000u; };
@@ -218,11 +221,12 @@ bool ApexRenderer::createRenderPasses(VkContext& vk) {
                                   vk.depthFormat, true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, true, true);
     rpPost_ = vk.createRenderPass(hdrFmt_, true, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                   VK_FORMAT_UNDEFINED, false, VK_IMAGE_LAYOUT_UNDEFINED, true, false);
-    rpHdrClear_ = vk.createRenderPass(hdrFmt_, true, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                      vk.depthFormat, true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, true, true);
-    rpHdrLoad_ = vk.createRenderPass(hdrFmt_, true, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                     vk.depthFormat, true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, false, false,
-                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    rpHdrClear_ = vk.createRenderPassWithVrs(hdrFmt_, vk.depthFormat, true, true,
+                                             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_UNDEFINED);
+    rpHdrLoad_ = vk.createRenderPassWithVrs(hdrFmt_, vk.depthFormat, false, false,
+                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    // Keep vrsAttSupported_ synced in case RenderPass2 fell back
+    vrsAttSupported_ = vk.vrsAttachmentSupported;
     rpRefl_ = vk.createRenderPass(hdrFmt_, true, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                   vk.depthFormat, true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, true, true);
     rpCube_ = vk.createRenderPass(hdrFmt_, true, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -308,7 +312,7 @@ static VkFramebuffer mkFb(VkDevice dev, VkRenderPass rp, const std::vector<VkIma
     return fb;
 }
 
-void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode) {
+void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode, bool halfResAoRefl) {
     outW_ = std::max(outW, 64u);
     outH_ = std::max(outH, 64u);
     float fScale = clampf(resScale, 0.50f, 1.00f);
@@ -317,8 +321,9 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     }
     W_ = std::max((uint32_t)std::round(outW_ * fScale), 64u);
     H_ = std::max((uint32_t)std::round(outH_ * fScale), 64u);
-    aoW_ = std::max(W_ / 2, 32u); aoH_ = std::max(H_ / 2, 32u);
-    reflW_ = std::max(W_ / 2, 32u); reflH_ = std::max(H_ / 2, 32u);
+    uint32_t arDiv = halfResAoRefl ? 2u : 1u;
+    aoW_ = std::max(W_ / arDiv, 32u); aoH_ = std::max(H_ / arDiv, 32u);
+    reflW_ = std::max(W_ / arDiv, 32u); reflH_ = std::max(H_ / arDiv, 32u);
     cloudW_ = std::max(W_ / (quality >= 2 ? 2u : 3u), 32u);
     cloudH_ = std::max(H_ / (quality >= 2 ? 2u : 3u), 32u);
     bW_ = std::max(outW_ / 4, 32u); bH_ = std::max(outH_ / 4, 32u);
@@ -335,6 +340,13 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     ssrCol_    = vk.createImage(reflW_, reflH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     hdrCol_    = vk.createImage(W_, H_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     hdrDepth_  = vk.createImage(W_, H_, vk.depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+    if (vrsAttSupported_) {
+        uint32_t vw = (W_ + vk.vrsTexelSize.width - 1u) / vk.vrsTexelSize.width;
+        uint32_t vh = (H_ + vk.vrsTexelSize.height - 1u) / vk.vrsTexelSize.height;
+        vrsImg_ = vk.createImage(std::max(1u, vw), std::max(1u, vh), VK_FORMAT_R8_UINT,
+            VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+    }
     cloudCol_  = vk.createImage(cloudW_, cloudH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     volCol_    = vk.createImage(cloudW_, cloudH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     brightCol_ = vk.createImage(bW_, bH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -368,7 +380,16 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     vk.transitionImage(cmd, volCol_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     clearToRead(ssrCol_); clearToRead(hdrCol_); clearToRead(rtReflRaw_); clearToRead(rtReflCol_);
     clearToRead(fgImg_[0]); clearToRead(fgImg_[1]); clearToRead(fgMid_);
+    if (vrsAttSupported_ && vrsImg_.image) {
+        vk.transitionImage(cmd, vrsImg_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                           VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR);
+        vrsImg_.layout = VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR;
+    }
     vk.endOneShot(cmd);
+
+    if (vrsAttSupported_ && vrsImg_.image) {
+        updateVrsMap(vk, vrsAppliedOn_);
+    }
 
     fbShadow_ = mkFb(vk.device, rpShadow_, {shadowImg_.view}, smapSz_, smapSz_);
     fbGbuf_   = mkFb(vk.device, rpGbuf_, {gbufNorm_.view, gbufDepth_.view}, W_, H_);
@@ -377,7 +398,11 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     fbBlurV_  = mkFb(vk.device, rpPost_, {blurV_.view}, aoW_, aoH_);
     fbRefl_   = mkFb(vk.device, rpRefl_, {reflCol_.view, reflDepth_.view}, reflW_, reflH_);
     fbSsr_    = mkFb(vk.device, rpPost_, {ssrCol_.view}, reflW_, reflH_);
-    fbHdr_    = mkFb(vk.device, rpHdrClear_, {hdrCol_.view, hdrDepth_.view}, W_, H_);
+    if (vrsAttSupported_ && vrsImg_.view) {
+        fbHdr_ = mkFb(vk.device, rpHdrClear_, {hdrCol_.view, hdrDepth_.view, vrsImg_.view}, W_, H_);
+    } else {
+        fbHdr_ = mkFb(vk.device, rpHdrClear_, {hdrCol_.view, hdrDepth_.view}, W_, H_);
+    }
     fbCloud_  = mkFb(vk.device, rpPost_, {cloudCol_.view}, cloudW_, cloudH_);
     fbVol_    = mkFb(vk.device, rpPost_, {volCol_.view}, cloudW_, cloudH_);
     fbBright_ = mkFb(vk.device, rpPost_, {brightCol_.view}, bW_, bH_);
@@ -390,6 +415,44 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     descriptorsInitialized_ = false;
 }
 
+void ApexRenderer::updateVrsMap(VkContext& vk, bool enableFoveated) {
+    vrsAppliedOn_ = enableFoveated;
+    if (!vrsAttSupported_ || !vrsImg_.image) return;
+    uint32_t vw = vrsImg_.width, vh = vrsImg_.height;
+    std::vector<uint8_t> map((size_t)vw * vh, 0x00);
+    if (enableFoveated) {
+        for (uint32_t y = 0; y < vh; ++y) {
+            float ny = ((float)y + 0.5f) / (float)vh - 0.54f;
+            for (uint32_t x = 0; x < vw; ++x) {
+                float nx = ((float)x + 0.5f) / (float)vw - 0.50f;
+                float r2 = (nx * nx) / (0.28f * 0.28f) + (ny * ny) / (0.28f * 0.28f);
+                uint8_t rate = 0x00;
+                if (r2 > 2.25f) {
+                    rate = 0x05; // 2x2 outer sky/grass/HUD corners
+                } else if (r2 > 1.0f) {
+                    rate = (std::fabs(nx) > std::fabs(ny)) ? 0x04 : 0x01; // 2x1 / 1x2 mid-periphery
+                }
+                map[(size_t)y * vw + x] = rate;
+            }
+        }
+    }
+    GpuBuffer st = vk.createBuffer(map.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+    std::memcpy(st.mapped, map.data(), map.size());
+    VkCommandBuffer cmd = vk.beginOneShot();
+    vk.transitionImage(cmd, vrsImg_.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                       vrsImg_.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy rg{};
+    rg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    rg.imageExtent = {vw, vh, 1};
+    vkCmdCopyBufferToImage(cmd, st.buffer, vrsImg_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+    vk.transitionImage(cmd, vrsImg_.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR);
+    vrsImg_.layout = VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR;
+    vk.endOneShot(cmd);
+    vk.destroyBuffer(st);
+}
+
 void ApexRenderer::destroyTargets(VkContext& vk) {
     auto dfb = [&](VkFramebuffer& f) { if (f) { vkDestroyFramebuffer(vk.device, f, nullptr); f = VK_NULL_HANDLE; } };
     dfb(fbShadow_); dfb(fbGbuf_); dfb(fbSsao_); dfb(fbBlurH_); dfb(fbBlurV_);
@@ -399,16 +462,16 @@ void ApexRenderer::destroyTargets(VkContext& vk) {
     vk.destroyImage(ssaoRaw_); vk.destroyImage(blurH_); vk.destroyImage(blurV_);
     vk.destroyImage(reflCol_); vk.destroyImage(reflDepth_); vk.destroyImage(ssrCol_);
     vk.destroyImage(rtReflRaw_); vk.destroyImage(rtReflCol_);
-    vk.destroyImage(hdrCol_); vk.destroyImage(hdrDepth_);
+    vk.destroyImage(hdrCol_); vk.destroyImage(hdrDepth_); vk.destroyImage(vrsImg_);
     vk.destroyImage(cloudCol_); vk.destroyImage(volCol_);
     vk.destroyImage(brightCol_); vk.destroyImage(bloomH_); vk.destroyImage(bloomV_);
     vk.destroyImage(fgImg_[0]); vk.destroyImage(fgImg_[1]); vk.destroyImage(fgMid_);
 }
 
-void ApexRenderer::resizeTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode) {
+void ApexRenderer::resizeTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode, bool halfResAoRefl) {
     vkDeviceWaitIdle(vk.device);
     destroyTargets(vk);
-    createTargets(vk, outW, outH, quality, resScale, upMode);
+    createTargets(vk, outW, outH, quality, resScale, upMode, halfResAoRefl);
 }
 
 void ApexRenderer::writeDescriptorSets(VkContext& vk, const TextureSet& tex, const WorldMeshes& world) {
@@ -774,8 +837,8 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
     pushPbr(id, 0, 0.74f, 0.32f); bindAndDrawMesh(cmd, world.lampPostMesh);
 
     // RT Showcase Architectural Landmarks (Mirror Plaza chrome arches + curtain walls + LEDs, Gallery ribs, Glass Overlook!)
-    pushPbr(id, 3, 0.98f, 0.03f, {0,0,0}, 0.95f, {0.94f, 0.96f, 0.99f}); bindAndDrawMesh(cmd, world.showcaseChromeMesh);
-    pushPbr(id, 3, 0.96f, 0.025f, {0,0,0}, 1.00f, {0.48f, 0.62f, 0.76f}); bindAndDrawMesh(cmd, world.showcaseGlassMesh);
+    pushPbr(id, 3, 0.98f, 0.02f, {0,0,0}, 1.00f, {0.95f, 0.97f, 1.00f}); bindAndDrawMesh(cmd, world.showcaseChromeMesh);
+    pushPbr(id, 3, 0.98f, 0.02f, {0,0,0}, 1.00f, {0.80f, 0.88f, 0.96f}); bindAndDrawMesh(cmd, world.showcaseGlassMesh);
     pushPbr(id, 5, 0.0f,  0.10f, {1.4f, 1.5f, 1.6f}, 0.0f, {0.2f, 0.2f, 0.2f}); bindAndDrawMesh(cmd, world.showcaseGlowMesh);
 
     float lp = 0.65f + std::max(kTodPresets[rs.todIdx].lampPower, kWeatherPresets[rs.weatherIdx].rainMode > 0 ? 1.15f : 0.0f) * 2.2f;
@@ -872,6 +935,9 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
                                const TextureSet& tex,
                                const HudRenderer& hud) {
     if (!descriptorsInitialized_) writeDescriptorSets(vk, tex, world);
+    if (vrsAttSupported_ && rs.vrsOn != vrsAppliedOn_) {
+        updateVrsMap(vk, rs.vrsOn);
+    }
     frameCount_++;
     culledChunks_ = 0;
     drawnChunks_ = 0;
@@ -1029,22 +1095,22 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         if (!cullFrustum.intersectsAABB(world.terrainChunks[c].aabbMin, world.terrainChunks[c].aabbMax, 28.0f)) continue;
         bindAndDrawMesh(cmd, world.terrainChunks[c].mesh);
     }
-    shPc.uEmissiveCC.w = (wth.roadWetness > 0.1f) ? 0.72f : 0.38f;
+    shPc.uEmissiveCC.w = (wth.roadWetness > 0.1f) ? 0.78f : 0.10f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.roadMesh);
     shPc.uEmissiveCC.w = 0.0f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.concMesh);
-    shPc.uEmissiveCC.w = 0.68f;
+    shPc.uEmissiveCC.w = 0.72f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.railMesh);
-    shPc.uEmissiveCC.w = 0.62f;
+    shPc.uEmissiveCC.w = 0.64f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.lampPostMesh);
-    shPc.uEmissiveCC.w = 0.97f; // Mirror Plaza / Gallery / Overlook polished chrome!
+    shPc.uEmissiveCC.w = 0.99f; // Mirror Plaza / Gallery / Overlook polished chrome!
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.showcaseChromeMesh);
-    shPc.uEmissiveCC.w = 0.96f; // Mirror Plaza / Glass Overlook curtain-wall glass!
+    shPc.uEmissiveCC.w = 0.98f; // Mirror Plaza / Glass Overlook curtain-wall glass!
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.showcaseGlassMesh);
     recordDrawCar(cmd, plGbuf_, cm, customCar, fit, car, rs, rs.paintIdx, matCar, true);
@@ -1280,7 +1346,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     }
     if (useFsr3) {
         ffx_.recordFsr3Upscale(cmd, vk, hdrCol_, gbufDepth_, W_, H_, outW_, outH_,
-                               jitPx, rs.camFov, 0.25f, 1600.0f, 0.016f, 0.80f, !prevValid_);
+                               jitPx, rs.camFov, 0.25f, 1600.0f, rs.frameDtSec, 0.80f, !prevValid_);
     } else if (useSgsr2) {
         Mat4 invCurrUnjit;
         Mat4::invert(vpUnjit, invCurrUnjit);
@@ -1334,7 +1400,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         fgValid_ = (fgFrames_ >= 3);
         if (fgFrames_ >= 2) {
             ffx_.recordFsr3FrameGen(cmd, vk, fgImg_[prevFg], fgImg_[fgCur_], gbufDepth_, fgMid_,
-                                    W_, H_, outW_, outH_, jitPx, rs.camFov, 0.25f, 1600.0f, 0.016f, fgFrames_ == 2);
+                                    W_, H_, outW_, outH_, jitPx, rs.camFov, 0.25f, 1600.0f, rs.frameDtSec, fgFrames_ == 2);
         }
         if (fgValid_) {
             presentImageWithUI(cmd, vk, swapImgIdx, dsBlitMid_, hud);

@@ -24,7 +24,7 @@ enum class UIAction {
     PresetStock, PresetDrift, PresetHyper, PresetRally, PresetCruiser,
     TabModel, TabTune, ToggleInvSpin, ToggleSwapSteer, CycleWheelMode, ToggleSwatchPaint,
     RetryRace, FreeCruise, ToggleRT, ToggleSSR, CycleUpscaler, CycleResScale, ToggleFG,
-    CycleWeather, CycleLocation
+    CycleWeather, CycleLocation, ToggleHalfResAoRefl, ToggleVrs, ToggleVrr
 };
 
 struct UIHitRect {
@@ -62,7 +62,14 @@ struct HudSnapshot {
     int upMode = 0;      // 0=OFF, 1=FSR3.1.4, 2=SGSR2
     float resScale = 1.0f;
     uint32_t renderW = 1280, renderH = 720, outW = 1280, outH = 720;
+    uint32_t aoW = 640, aoH = 360, reflW = 640, reflH = 360;
     bool frameGenOn = false;
+    bool halfResAoRefl = true; // Optional, enabled by default!
+    bool vrsSupported = false;
+    bool vrsOn = false;        // Optional
+    bool vrrTimingSupported = false;
+    bool vrrOn = false;        // Optional
+    bool astcActive = false;
     bool paused = false;
     bool sfxMuted = false;
     bool bgmMuted = false;
@@ -70,6 +77,7 @@ struct HudSnapshot {
     int garageTab = 0; // 0 model, 1 tune
     bool corrMode = false;
     float fps = 60.0f;
+    float baseFps = 60.0f;
     std::string toast;
     float toastAlpha = 0.0f;
     std::string modelName = "STOCK APEX GT";

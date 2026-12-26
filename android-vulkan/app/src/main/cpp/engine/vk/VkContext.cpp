@@ -1,4 +1,5 @@
 #include "VkContext.h"
+#include "../assets/AstcEncoder.h"
 #if defined(__ANDROID__)
 #include <vulkan/vulkan_android.h>
 #include <android/native_window.h>
@@ -204,6 +205,9 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
 
     VkPhysicalDeviceProperties devProps{};
     vkGetPhysicalDeviceProperties(physicalDevice, &devProps);
+    vendorID = devProps.vendorID;
+    isMali = (vendorID == 0x13B5u);
+    isAdreno = (vendorID == 0x5143u);
     VkPhysicalDeviceFeatures availFeats{};
     vkGetPhysicalDeviceFeatures(physicalDevice, &availFeats);
     VkPhysicalDeviceFeatures feats{};
@@ -229,8 +233,22 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
     if (availFeats.shaderInt16) {
         feats.shaderInt16 = VK_TRUE;
     }
+    if (availFeats.textureCompressionETC2) {
+        feats.textureCompressionETC2 = VK_TRUE;
+        etc2Supported = true;
+    }
+    if (availFeats.textureCompressionASTC_LDR) {
+        VkFormatProperties apSrgb{}, apUnorm{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_ASTC_4x4_SRGB_BLOCK, &apSrgb);
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_ASTC_4x4_UNORM_BLOCK, &apUnorm);
+        const VkFormatFeatureFlags aReq = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        if ((apSrgb.optimalTilingFeatures & aReq) == aReq && (apUnorm.optimalTilingFeatures & aReq) == aReq) {
+            feats.textureCompressionASTC_LDR = VK_TRUE;
+            astcLdrSupported = true;
+        }
+    }
 
-    // Runtime probe for hardware Ray Query RT & Vulkan 1.1+ subgroup support
+    // Runtime probe for hardware Ray Query RT, VRS, ASTC decode mode, Display Timing & Vulkan 1.1+ subgroups
     auto fnGetFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
         vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2"));
     if (!fnGetFeats2) {
@@ -287,11 +305,45 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
         }
     }
 
-    APEX_LOGI("depthFmt=%d hdr=%d mip=%d r32ui=%d gather=%d noFmtRW=%d/%d sg=%d aniso=%.1f rt=%d align=%u",
+    // Probe ASTC decode mode (faster UNORM8 decode on Mali & Snapdragon!)
+    astcDecodeModeExt = astcLdrSupported && hasExt(VK_EXT_ASTC_DECODE_MODE_EXTENSION_NAME);
+
+    // Probe VRS (VK_KHR_fragment_shading_rate — works on both ARM Mali-G615+ and Snapdragon Adreno 7xx/8xx!)
+    const bool hasRp2 = (apiVersionUsed >= VK_API_VERSION_1_2) ||
+                        (hasExt(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME) && hasExt(VK_KHR_MULTIVIEW_EXTENSION_NAME) && hasExt(VK_KHR_MAINTENANCE2_EXTENSION_NAME));
+    VkPhysicalDeviceFragmentShadingRateFeaturesKHR availVrs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+    if (hasExt(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) && hasRp2 && fnGetFeats2 && fnGetProps2) {
+        VkPhysicalDeviceFeatures2 qVrs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        qVrs.pNext = &availVrs;
+        fnGetFeats2(physicalDevice, &qVrs);
+        if (availVrs.pipelineFragmentShadingRate || availVrs.attachmentFragmentShadingRate) {
+            vrsSupported = (availVrs.pipelineFragmentShadingRate == VK_TRUE);
+            vrsAttachmentSupported = (availVrs.attachmentFragmentShadingRate == VK_TRUE);
+            VkPhysicalDeviceFragmentShadingRatePropertiesKHR vrsProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR};
+            VkPhysicalDeviceProperties2 qVp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            qVp.pNext = &vrsProps;
+            fnGetProps2(physicalDevice, &qVp);
+            vrsNonTrivialOps = (vrsProps.fragmentShadingRateNonTrivialCombinerOps == VK_TRUE);
+            uint32_t txW = std::clamp(16u, std::max(1u, vrsProps.minFragmentShadingRateAttachmentTexelSize.width),
+                                           std::max(1u, vrsProps.maxFragmentShadingRateAttachmentTexelSize.width));
+            uint32_t txH = std::clamp(16u, std::max(1u, vrsProps.minFragmentShadingRateAttachmentTexelSize.height),
+                                           std::max(1u, vrsProps.maxFragmentShadingRateAttachmentTexelSize.height));
+            vrsTexelSize = {txW, txH};
+        }
+    }
+
+    // Probe Android Display Timing (VK_GOOGLE_display_timing — tear-free VRR & even FG half-frame spacing!)
+    displayTimingSupported = needSurface && hasExt(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+
+    APEX_LOGI("GPU vendor=0x%04x (%s) depthFmt=%d hdr=%d mip=%d r32ui=%d gather=%d noFmtRW=%d/%d sg=%d aniso=%.1f rt=%d align=%u astc=%d(dec=%d) etc2=%d vrs=%d(att=%d,%ux%u) dt=%d",
+              vendorID, isMali ? "Mali" : (isAdreno ? "Adreno" : "Other"),
               (int)depthFormat, hdrSupported ? 1 : 0, hdrMipSupported ? 1 : 0,
               storageR32uiSupported ? 1 : 0, imageGatherExtended ? 1 : 0,
               storageReadNoFmt ? 1 : 0, storageWriteNoFmt ? 1 : 0, subgroupComputeOk ? 1 : 0,
-              maxAnisotropy, rtSupported ? 1 : 0, asScratchAlign);
+              maxAnisotropy, rtSupported ? 1 : 0, asScratchAlign,
+              astcLdrSupported ? 1 : 0, astcDecodeModeExt ? 1 : 0, etc2Supported ? 1 : 0,
+              vrsSupported ? 1 : 0, vrsAttachmentSupported ? 1 : 0, vrsTexelSize.width, vrsTexelSize.height,
+              displayTimingSupported ? 1 : 0);
 
     float qPrio = 1.0f;
     VkDeviceQueueCreateInfo qci{};
@@ -302,11 +354,16 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
 
     std::vector<const char*> devExts;
     if (needSurface) devExts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    if (astcDecodeModeExt) devExts.push_back(VK_EXT_ASTC_DECODE_MODE_EXTENSION_NAME);
+    if (displayTimingSupported) devExts.push_back(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
 
     VkPhysicalDeviceBufferDeviceAddressFeatures enBda{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
     VkPhysicalDeviceAccelerationStructureFeaturesKHR enAs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
     VkPhysicalDeviceRayQueryFeaturesKHR enRq{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    VkPhysicalDeviceFragmentShadingRateFeaturesKHR enVrs{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
     VkPhysicalDeviceFeatures2 enFeats2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    void** pNextTail = &enFeats2.pNext;
+    bool useFeats2 = false;
 
     VkDeviceCreateInfo dci{};
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -323,10 +380,25 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
         enBda.bufferDeviceAddress = VK_TRUE;
         enAs.accelerationStructure = VK_TRUE;
         enRq.rayQuery = VK_TRUE;
+        *pNextTail = &enBda; pNextTail = &enBda.pNext;
+        *pNextTail = &enAs;  pNextTail = &enAs.pNext;
+        *pNextTail = &enRq;  pNextTail = &enRq.pNext;
+        useFeats2 = true;
+    }
+    if (vrsSupported || vrsAttachmentSupported) {
+        devExts.push_back(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+        if (apiVersionUsed < VK_API_VERSION_1_2) {
+            devExts.push_back(VK_KHR_MAINTENANCE2_EXTENSION_NAME);
+            devExts.push_back(VK_KHR_MULTIVIEW_EXTENSION_NAME);
+            devExts.push_back(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME);
+        }
+        enVrs.pipelineFragmentShadingRate = vrsSupported ? VK_TRUE : VK_FALSE;
+        enVrs.attachmentFragmentShadingRate = vrsAttachmentSupported ? VK_TRUE : VK_FALSE;
+        *pNextTail = &enVrs; pNextTail = &enVrs.pNext;
+        useFeats2 = true;
+    }
+    if (useFeats2) {
         enFeats2.features = feats;
-        enFeats2.pNext = &enBda;
-        enBda.pNext = &enAs;
-        enAs.pNext = &enRq;
         dci.pNext = &enFeats2;
         dci.pEnabledFeatures = nullptr;
     } else {
@@ -350,6 +422,31 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
         if (!fnGetBufDevAddr) {
             APEX_LOGW("vkGetBufferDeviceAddress missing; disabling RT");
             rtSupported = false;
+        }
+    }
+    if (vrsSupported || vrsAttachmentSupported) {
+        fnCmdSetVrs = reinterpret_cast<PFN_vkCmdSetFragmentShadingRateKHR>(
+            vkGetDeviceProcAddr(device, "vkCmdSetFragmentShadingRateKHR"));
+        fnCreateRenderPass2 = reinterpret_cast<PFN_vkCreateRenderPass2>(
+            vkGetDeviceProcAddr(device, "vkCreateRenderPass2"));
+        if (!fnCreateRenderPass2) {
+            fnCreateRenderPass2 = reinterpret_cast<PFN_vkCreateRenderPass2>(
+                vkGetDeviceProcAddr(device, "vkCreateRenderPass2KHR"));
+        }
+        if (!fnCreateRenderPass2) {
+            vrsAttachmentSupported = false;
+        }
+        if (!fnCmdSetVrs) {
+            vrsSupported = false;
+        }
+    }
+    if (displayTimingSupported) {
+        fnGetRefreshCycle = reinterpret_cast<PFN_vkGetRefreshCycleDurationGOOGLE>(
+            vkGetDeviceProcAddr(device, "vkGetRefreshCycleDurationGOOGLE"));
+        fnGetPastTiming = reinterpret_cast<PFN_vkGetPastPresentationTimingGOOGLE>(
+            vkGetDeviceProcAddr(device, "vkGetPastPresentationTimingGOOGLE"));
+        if (!fnGetRefreshCycle || !fnGetPastTiming) {
+            displayTimingSupported = false;
         }
     }
     vkGetDeviceQueue(device, queueFamily, 0, &graphicsQueue);
@@ -742,6 +839,12 @@ VkImageView VkContext::createImageView(VkImage img, VkFormat fmt, VkImageAspectF
     vci.subresourceRange.levelCount = mipCount;
     vci.subresourceRange.baseArrayLayer = baseLayer;
     vci.subresourceRange.layerCount = layerCount;
+    VkImageViewASTCDecodeModeEXT astcMode{VK_STRUCTURE_TYPE_IMAGE_VIEW_ASTC_DECODE_MODE_EXT};
+    if (astcDecodeModeExt && fmt == VK_FORMAT_ASTC_4x4_UNORM_BLOCK) {
+        // Note: only non-sRGB ASTC formats take VkImageViewASTCDecodeModeEXT (faster UNORM8 decode on Mali/Adreno)
+        astcMode.decodeMode = VK_FORMAT_R8G8B8A8_UNORM;
+        vci.pNext = &astcMode;
+    }
     VkImageView view = VK_NULL_HANDLE;
     VkResult r = vkCreateImageView(device, &vci, nullptr, &view);
     if (r != VK_SUCCESS) APEX_LOGE("vkCreateImageView failed: %d (fmt=%d cube=%d)", (int)r, (int)fmt, isCube ? 1 : 0);
@@ -922,6 +1025,55 @@ GpuImage VkContext::uploadTextureRGBA8(const uint8_t* pixels, uint32_t w, uint32
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 1, 0, 1);
         img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
+    endOneShot(cmd);
+    destroyBuffer(stage);
+    return img;
+}
+
+GpuImage VkContext::uploadTextureAutoASTC(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps) {
+    if (!astcLdrSupported) {
+        return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
+    }
+    std::vector<AstcMipLevel> chain = encodeAstc4x4MipChain(pixels, w, h, srgb, isNormalMap, mipmaps);
+    if (chain.empty()) return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
+
+    uint32_t mips = (uint32_t)chain.size();
+    VkFormat fmt = srgb ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+    GpuImage img = createImage(w, h, fmt,
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        VK_IMAGE_ASPECT_COLOR_BIT, mips, 1, false);
+    if (!img.image) return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
+
+    VkDeviceSize totalBytes = 0;
+    for (const auto& lv : chain) totalBytes += lv.data.size();
+    GpuBuffer stage = createBuffer(totalBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+    uint8_t* dst = static_cast<uint8_t*>(stage.mapped);
+    std::vector<VkBufferImageCopy> regions;
+    regions.reserve(mips);
+    VkDeviceSize off = 0;
+    for (uint32_t m = 0; m < mips; ++m) {
+        const auto& lv = chain[m];
+        std::memcpy(dst + off, lv.data.data(), lv.data.size());
+        VkBufferImageCopy rg{};
+        rg.bufferOffset = off;
+        rg.bufferRowLength = 0;   // tightly packed blocks
+        rg.bufferImageHeight = 0;
+        rg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
+        rg.imageOffset = {0, 0, 0};
+        rg.imageExtent = {lv.width, lv.height, 1};
+        regions.push_back(rg);
+        off += lv.data.size();
+    }
+
+    VkCommandBuffer cmd = beginOneShot();
+    transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, mips, 0, 1);
+    vkCmdCopyBufferToImage(cmd, stage.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           (uint32_t)regions.size(), regions.data());
+    transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, mips, 0, 1);
+    img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     endOneShot(cmd);
     destroyBuffer(stage);
     return img;
@@ -1114,6 +1266,95 @@ VkRenderPass VkContext::createRenderPass(VkFormat colorFmt, bool hasColor, VkIma
     return rp;
 }
 
+VkRenderPass VkContext::createRenderPassWithVrs(VkFormat colorFmt, VkFormat depthF, bool clearColor, bool clearDepth,
+                                                VkImageLayout colorInit, VkImageLayout depthInit) {
+    if (!vrsAttachmentSupported || !fnCreateRenderPass2) {
+        return createRenderPass(colorFmt, true, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                depthF, true,
+                                clearDepth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                                clearColor, clearDepth, colorInit, depthInit);
+    }
+    VkAttachmentDescription2 atts[3]{};
+    // 0: HDR Color
+    atts[0].sType = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2;
+    atts[0].format = colorFmt;
+    atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
+    atts[0].loadOp = clearColor ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    atts[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    atts[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    atts[0].initialLayout = (colorInit != VK_IMAGE_LAYOUT_UNDEFINED) ? colorInit : (clearColor ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    atts[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    // 1: Depth
+    atts[1].sType = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2;
+    atts[1].format = depthF;
+    atts[1].samples = VK_SAMPLE_COUNT_1_BIT;
+    atts[1].loadOp = clearDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    atts[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    atts[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    atts[1].initialLayout = (depthInit != VK_IMAGE_LAYOUT_UNDEFINED) ? depthInit : (clearDepth ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    atts[1].finalLayout = clearDepth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    // 2: Foveated Fragment Shading Rate Attachment (R8_UINT)
+    atts[2].sType = VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2;
+    atts[2].format = VK_FORMAT_R8_UINT;
+    atts[2].samples = VK_SAMPLE_COUNT_1_BIT;
+    atts[2].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    atts[2].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    atts[2].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    atts[2].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    atts[2].initialLayout = VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR;
+    atts[2].finalLayout = VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR;
+
+    VkAttachmentReference2 colorRef{VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2};
+    colorRef.attachment = 0; colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; colorRef.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    VkAttachmentReference2 depthRef{VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2};
+    depthRef.attachment = 1; depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; depthRef.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    VkAttachmentReference2 vrsRef{VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2};
+    vrsRef.attachment = 2; vrsRef.layout = VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR; vrsRef.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+
+    VkFragmentShadingRateAttachmentInfoKHR vrsInfo{VK_STRUCTURE_TYPE_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR};
+    vrsInfo.pFragmentShadingRateAttachment = &vrsRef;
+    vrsInfo.shadingRateAttachmentTexelSize = vrsTexelSize;
+
+    VkSubpassDescription2 sub{VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2};
+    sub.pNext = &vrsInfo;
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 1; sub.pColorAttachments = &colorRef;
+    sub.pDepthStencilAttachment = &depthRef;
+
+    VkSubpassDependency2 deps[2]{};
+    deps[0].sType = VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2;
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL; deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_FRAGMENT_SHADING_RATE_ATTACHMENT_READ_BIT_KHR | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+    deps[1].sType = VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2;
+    deps[1].srcSubpass = 0; deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+
+    VkRenderPassCreateInfo2 rpci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2};
+    rpci.attachmentCount = 3; rpci.pAttachments = atts;
+    rpci.subpassCount = 1; rpci.pSubpasses = &sub;
+    rpci.dependencyCount = 2; rpci.pDependencies = deps;
+
+    VkRenderPass rp = VK_NULL_HANDLE;
+    VkResult r = fnCreateRenderPass2(device, &rpci, nullptr, &rp);
+    if (r != VK_SUCCESS) {
+        APEX_LOGW("vkCreateRenderPass2 with VRS attachment failed (%d); falling back to standard RenderPass", (int)r);
+        vrsAttachmentSupported = false;
+        return createRenderPass(colorFmt, true, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                depthF, true, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                                clearColor, clearDepth, colorInit, depthInit);
+    }
+    return rp;
+}
+
 VkPipeline VkContext::createPipeline(const PlatformIO& io, const PipelineDesc& desc) {
     VkShaderModule vm = loadShaderModule(io, desc.vertSpv);
     VkShaderModule fm = desc.fragSpv ? loadShaderModule(io, desc.fragSpv) : VK_NULL_HANDLE;
@@ -1277,7 +1518,7 @@ bool VkContext::beginFrame(uint32_t& outImageIdx) {
     return true;
 }
 
-bool VkContext::endFrame(uint32_t imageIdx) {
+bool VkContext::endFrame(uint32_t imageIdx, uint64_t desiredPresentTimeNs) {
     vkEndCommandBuffer(cmds[frameIdx]);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
@@ -1303,6 +1544,15 @@ bool VkContext::endFrame(uint32_t imageIdx) {
     pi.swapchainCount = 1;
     pi.pSwapchains = &swapchain;
     pi.pImageIndices = &imageIdx;
+    VkPresentTimeGOOGLE pt{};
+    VkPresentTimesInfoGOOGLE pti{VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
+    if (displayTimingSupported && vrrEnabled && desiredPresentTimeNs > 0) {
+        pt.presentID = nextPresentId++;
+        pt.desiredPresentTime = desiredPresentTimeNs;
+        pti.swapchainCount = 1;
+        pti.pTimes = &pt;
+        pi.pNext = &pti;
+    }
     r = vkQueuePresentKHR(graphicsQueue, &pi);
     frameIdx = (frameIdx + 1) % kMaxFramesInFlight;
     return r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_SUBOPTIMAL_KHR;

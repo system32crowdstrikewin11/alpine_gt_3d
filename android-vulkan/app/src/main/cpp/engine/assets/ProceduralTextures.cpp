@@ -44,7 +44,7 @@ static GpuImage uploadGray(VkContext& vk, const std::vector<float>& g, uint32_t 
         uint8_t v = toU8(g[i]);
         px[i*4+0] = px[i*4+1] = px[i*4+2] = v; px[i*4+3] = 255;
     }
-    return vk.uploadTextureRGBA8(px.data(), w, h, false, true);
+    return vk.uploadTextureAutoASTC(px.data(), w, h, false, false, true);
 }
 
 // Compact crisp 5x7 ASCII font bitmap (chars 32..95)
@@ -276,9 +276,9 @@ TextureSet buildProceduralTextures(VkContext& vk) {
             }
         }
         nrm = heightToSobelNormal(hmap, RW, RH, 1.55f);
-        ts.roadAlb = vk.uploadTextureRGBA8(alb.data(), RW, RH, false, true);
-        ts.roadNrm = vk.uploadTextureRGBA8(nrm.data(), RW, RH, false, true);
-        ts.roadRgh = vk.uploadTextureRGBA8(rgh.data(), RW, RH, false, true);
+        ts.roadAlb = vk.uploadTextureAutoASTC(alb.data(), RW, RH, false, false, true);
+        ts.roadNrm = vk.uploadTextureAutoASTC(nrm.data(), RW, RH, false, true, true);
+        ts.roadRgh = vk.uploadTextureAutoASTC(rgh.data(), RW, RH, false, false, true);
     }
 
     // 4) Architectural Formwork Concrete (512x512 panel seams, tie-rod holes, weathering drip streaks, fine sand aggregate)
@@ -314,9 +314,9 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 rgh[p] = clampf((210.0f + (0.5f - n) * 46.0f + (fine - 0.5f) * 22.0f - drip * 0.008f * 255.0f + hole * 20.0f) / 255.0f, 0.58f, 0.96f);
             }
         }
-        ts.concrete = vk.uploadTextureRGBA8(alb.data(), S, S, false, true);
+        ts.concrete = vk.uploadTextureAutoASTC(alb.data(), S, S, false, false, true);
         auto nrm = heightToSobelNormal(hmap, S, S, 1.75f);
-        ts.concreteNrm = vk.uploadTextureRGBA8(nrm.data(), S, S, false, true);
+        ts.concreteNrm = vk.uploadTextureAutoASTC(nrm.data(), S, S, false, true, true);
         ts.concreteRgh = uploadGray(vk, rgh, S, S);
     }
 
@@ -351,7 +351,7 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 rgh[p] = clampf((78.0f + streak * 54.0f + grime + sp2 * 26.0f + (micro - 0.5f) * 14.0f + bolt * 36.0f) / 255.0f, 0.20f, 0.78f);
             }
         }
-        ts.guardrail = vk.uploadTextureRGBA8(alb.data(), S, S, false, true);
+        ts.guardrail = vk.uploadTextureAutoASTC(alb.data(), S, S, false, false, true);
         ts.guardrailRgh = uploadGray(vk, rgh, S, S);
     }
 
@@ -375,7 +375,7 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 alb[i+3] = 255;
             }
         }
-        ts.terrain = vk.uploadTextureRGBA8(alb.data(), S, S, false, true);
+        ts.terrain = vk.uploadTextureAutoASTC(alb.data(), S, S, false, false, true);
     }
 
     // 7) Fractured Striated Alpine Granite Rock + Lichen/Moss Seams (512x512 + crisp Sobel Normal)
@@ -400,9 +400,9 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 alb[i+3] = 255;
             }
         }
-        ts.rock = vk.uploadTextureRGBA8(alb.data(), S, S, false, true);
+        ts.rock = vk.uploadTextureAutoASTC(alb.data(), S, S, false, false, true);
         auto nrm = heightToSobelNormal(hmap, S, S, 2.25f);
-        ts.rockNrm = vk.uploadTextureRGBA8(nrm.data(), S, S, false, true);
+        ts.rockNrm = vk.uploadTextureAutoASTC(nrm.data(), S, S, false, true, true);
     }
 
     // 8) Deep Furrowed Alpine Conifer Bark (512x512 + deep Sobel Normal)
@@ -423,9 +423,9 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 alb[i+0] = toU8f(lum * 1.08f); alb[i+1] = toU8f(lum * 0.76f); alb[i+2] = toU8f(lum * 0.54f); alb[i+3] = 255;
             }
         }
-        ts.bark = vk.uploadTextureRGBA8(alb.data(), S, S, false, true);
+        ts.bark = vk.uploadTextureAutoASTC(alb.data(), S, S, false, false, true);
         auto nrm = heightToSobelNormal(hmap, S, S, 2.7f);
-        ts.barkNrm = vk.uploadTextureRGBA8(nrm.data(), S, S, false, true);
+        ts.barkNrm = vk.uploadTextureAutoASTC(nrm.data(), S, S, false, true, true);
     }
 
     ts.fontAtlas = buildFontAtlas(vk);

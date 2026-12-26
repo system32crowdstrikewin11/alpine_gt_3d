@@ -52,6 +52,9 @@ struct RenderState {
     int upMode = 0;      // 0=OFF (Native), 1=Real AMD FSR 3.1.4, 2=Real Qualcomm SGSR2 (3-pass CS)
     float resScale = 1.0f; // Independent internal render scale 0.50..1.00
     bool frameGenOn = false; // Real AMD FidelityFX Optical Flow v5 + Frame Interpolation
+    bool halfResAoRefl = true; // Optional half-res AO & reflection passes (enabled by default!)
+    bool vrsOn = false;        // Optional foveated VRS (VK_KHR_fragment_shading_rate)
+    float frameDtSec = 0.016f; // Real elapsed frame dt for FSR 3.1.4 & OF v5 pacing
     float lightningFlash = 0.0f;
     bool corrMode = false;
     bool timeTrial = true;
@@ -67,7 +70,7 @@ public:
     bool init(VkContext& vk, const PlatformIO& io, const TrackData& track,
               WorldMeshes& world, ForestMeshes& forest, CarMeshes& carMeshes,
               const TextureSet& tex);
-    void resizeTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode);
+    void resizeTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode, bool halfResAoRefl = true);
     void destroy(VkContext& vk);
 
     void renderFrame(VkContext& vk, uint32_t swapImgIdx,
@@ -94,10 +97,15 @@ public:
     bool sgsr2Ready() const { return ffx_.sgsr2Ready(); }
     bool fgReady() const { return ffx_.fgReady() && fgValid_; }
     bool fgCapable() const { return ffx_.fgReady(); }
+    bool vrsReady() const { return vrsAttSupported_ || vrsSupported_; }
     uint32_t lastSwapW() const { return outW_; }
     uint32_t lastSwapH() const { return outH_; }
     uint32_t renderW() const { return W_; }
     uint32_t renderH() const { return H_; }
+    uint32_t aoW() const { return aoW_; }
+    uint32_t aoH() const { return aoH_; }
+    uint32_t reflW() const { return reflW_; }
+    uint32_t reflH() const { return reflH_; }
     uint32_t lastCulledChunks() const { return culledChunks_; }
     uint32_t lastDrawnChunks() const { return drawnChunks_; }
 
@@ -105,7 +113,8 @@ private:
     bool createLayoutsAndDescriptors(VkContext& vk);
     bool createRenderPasses(VkContext& vk);
     bool createPipelines(VkContext& vk, const PlatformIO& io);
-    void createTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode);
+    void createTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode, bool halfResAoRefl = true);
+    void updateVrsMap(VkContext& vk, bool enableFoveated);
     void destroyTargets(VkContext& vk);
     void writeDescriptorSets(VkContext& vk, const TextureSet& tex, const WorldMeshes& world);
     void presentImageWithUI(VkCommandBuffer cmd, VkContext& vk, uint32_t swapImgIdx,
@@ -140,6 +149,8 @@ private:
     VkFormat hdrFmt_ = VK_FORMAT_R16G16B16A16_SFLOAT;
     VkFormat gbufNormFmt_ = VK_FORMAT_R8G8B8A8_UNORM;
     bool computeReady_ = false;
+    bool vrsSupported_ = false, vrsAttSupported_ = false;
+    bool vrsAppliedOn_ = false;
     uint32_t culledChunks_ = 0, drawnChunks_ = 0;
 
     RtContext rt_;
@@ -150,7 +161,7 @@ private:
     GpuImage ssaoRaw_, blurH_, blurV_;
     GpuImage reflCol_, reflDepth_, ssrCol_;
     GpuImage rtReflRaw_, rtReflCol_;
-    GpuImage hdrCol_, hdrDepth_;
+    GpuImage hdrCol_, hdrDepth_, vrsImg_;
     GpuImage cloudCol_, volCol_;
     GpuImage brightCol_, bloomH_, bloomV_;
     GpuImage fgImg_[2], fgMid_;

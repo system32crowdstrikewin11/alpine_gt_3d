@@ -260,8 +260,10 @@ void main() {
     float wSnow = g.uWeatherParams.y;
 
     vec3 ro = wPos + wn * 0.14;
-    float distCar = length(wPos - g.uCarPosWaterY.xyz);
-    bool skipSelf = (distCar < 3.2 && reflMask > 0.65);
+    vec3 relCar = wPos - g.uCarPosWaterY.xyz;
+    float carLx = abs(dot(relCar.xz, g.uCarRightHalfW.xz));
+    float carLz = abs(dot(relCar.xz, g.uCarFwdClipY.xz));
+    bool skipSelf = (carLx < g.uCarRightHalfW.w + 0.14 && carLz < g.uHlPos0HalfL.w + 0.16 && relCar.y > -0.10 && relCar.y < 1.90);
 
     // 1) Pure world-space analytical proxy trace (cars, Mirror Plaza glass/chrome, Gallery LEDs, pines, broadleafs, boulders)
     float bestT = (reflMask > 0.55) ? 580.0 : 240.0;
@@ -310,6 +312,7 @@ void main() {
         hitN = terrainNormalFromSample(tSamp);
     }
 
+    float ambBoost = max(g.uSkyAmbBoost.w, 0.85);
     vec3 outCol;
     if (hitType == 0) {
         outCol = sampleSky(wr, roughApprox, sunDir, sunCol, sunInt);
@@ -317,52 +320,55 @@ void main() {
         vec3 hp = ro + wr * bestT;
         float lit = terrainSunShadow(hp + hitN * 0.4, sunDir);
         float slope = clamp(1.0 - max(hitN.y, 0.0), 0.0, 1.0);
-        vec3 grassCol = vec3(0.14, 0.27, 0.09);
-        vec3 rockCol = vec3(0.38, 0.36, 0.34);
+        vec3 grassCol = vec3(0.18, 0.34, 0.11);
+        vec3 rockCol = vec3(0.42, 0.40, 0.38);
         vec3 alb = mix(grassCol, rockCol, smoothstep(0.18, 0.46, slope));
         float snowLine = smoothstep(72.0 - wSnow * 78.0, 118.0 - wSnow * 72.0, hp.y) * smoothstep(0.34, 0.76, hitN.y);
         alb = mix(alb, vec3(0.92, 0.95, 0.99), clamp(snowLine + wSnow * smoothstep(0.45, 0.85, hitN.y) * 0.85, 0.0, 1.0));
         if (tSamp.w > 0.5) {
-            alb = mix(vec3(0.18, 0.18, 0.20), vec3(0.09, 0.09, 0.11), wWet * 0.6);
+            alb = mix(vec3(0.20, 0.20, 0.22), vec3(0.10, 0.10, 0.12), wWet * 0.6);
         }
         float NdotL = max(dot(hitN, sunDir), 0.0);
-        vec3 amb = mix(ground, skyAmb, hitN.y * 0.5 + 0.5);
-        outCol = alb * (amb + sunCol * sunInt * NdotL * lit * 0.78);
+        vec3 amb = mix(ground, skyAmb, hitN.y * 0.5 + 0.5) * ambBoost;
+        outCol = alb * (amb + sunCol * sunInt * NdotL * lit * 0.80);
         outCol = applyFog(outCol, hp, ro, sunDir, sunCol);
     } else {
         vec3 hp = ro + wr * bestT;
         float lit = terrainSunShadow(hp + hitN * 0.35, sunDir);
         float NdotL = max(dot(hitN, sunDir), 0.0);
-        vec3 amb = mix(ground, skyAmb, hitN.y * 0.5 + 0.5);
+        bool isFol = (hitKind == 2 || hitKind == 3);
+        vec3 amb = mix(ground, skyAmb, hitN.y * 0.5 + 0.5) * ambBoost * (isFol ? 1.22 : 1.0);
         vec3 alb = hitCol;
-        if ((hitKind == 2 || hitKind == 3) && wSnow > 0.05) {
+        if (hitKind == 4) alb = mix(hitCol, vec3(0.68, 0.80, 0.90), 0.65);
+        if (isFol && wSnow > 0.05) {
             alb = mix(alb, vec3(0.88, 0.92, 0.97), smoothstep(0.28, 0.78, hitN.y) * wSnow * 0.78);
         }
         vec3 emissive = vec3(0.0);
         if (hitKind == 6) {
-            emissive = hitCol * 2.2;
+            emissive = hitCol * 2.6;
         } else if (hitKind == 1) {
-            // Headlights / taillights on reflected car OBBs!
             if (hitLocal.z > 0.82 && hitLocal.y > -0.4 && hitLocal.y < 0.2 && abs(hitLocal.x) > 0.35) {
-                emissive = vec3(1.8, 1.65, 1.3);
+                emissive = vec3(2.2, 2.0, 1.6);
             } else if (hitLocal.z < -0.82 && hitLocal.y > -0.2 && hitLocal.y < 0.35 && abs(hitLocal.x) > 0.35) {
-                emissive = vec3(2.2, 0.15, 0.10);
+                emissive = vec3(2.6, 0.18, 0.12);
             }
         }
-        outCol = alb * (amb + sunCol * sunInt * NdotL * lit * 0.74) + emissive;
+        float sss = isFol ? (0.14 + pow(max(dot(-wr, -sunDir), 0.0), 2.5) * 0.38) : 0.0;
+        outCol = alb * (amb + sunCol * sunInt * (NdotL * lit * 0.78 + sss)) + emissive;
         if (hitKind == 1 || hitKind == 4 || hitKind == 5) {
-            // True 2nd bounce sky/terrain trace on mirrors & glossy cars!
             vec3 R2 = normalize(reflect(wr, hitN));
             vec4 s2;
-            float t2 = marchTerrain(hp + hitN * 0.12, R2, 220.0, 12, s2);
+            float t2 = marchTerrain(hp + hitN * 0.12, R2, 240.0, 14, s2);
             vec3 b2 = (t2 > 0.0)
-                ? mix(vec3(0.14, 0.27, 0.09), vec3(0.88, 0.92, 0.97), smoothstep(75.0, 120.0, (hp + R2 * t2).y)) * (amb + sunCol * sunInt * 0.35)
+                ? mix(vec3(0.18, 0.34, 0.11), vec3(0.88, 0.92, 0.97), smoothstep(75.0, 120.0, (hp + R2 * t2).y)) * (amb + sunCol * sunInt * 0.42)
                 : sampleSky(R2, hitRough, sunDir, sunCol, sunInt);
-            float f = (hitKind == 5) ? 0.82 : (hitKind == 4 ? 0.72 : 0.42);
+            float f = (hitKind == 5) ? 0.86 : (hitKind == 4 ? 0.78 : 0.48);
             outCol = mix(outCol, b2, f * (0.4 + 0.6 * hitMetal));
         }
         outCol = applyFog(outCol, hp, ro, sunDir, sunCol);
     }
 
-    imageStore(uOutImg, px, vec4(clamp(outCol, 0.0, 6.0), clamp(reflMask, 0.22, 1.0)));
+    float hitConf = clamp(reflMask, 0.22, 1.0);
+    vec3 clamped = clamp(outCol, 0.0, 4.0);
+    imageStore(uOutImg, px, vec4(clamped * hitConf, hitConf));
 }

@@ -24,6 +24,17 @@ void PlatformIO::requestOpenModelPicker() const {
     env->DeleteLocalRef(cls);
     vm->DetachCurrentThread();
 }
+void PlatformIO::setVrrTarget(bool enabled, float targetHz) const {
+    if (!gNativeApp || !gNativeApp->activity) return;
+    JavaVM* vm = gNativeApp->activity->vm;
+    JNIEnv* env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+    jclass cls = env->GetObjectClass(gNativeApp->activity->clazz);
+    jmethodID mid = env->GetStaticMethodID(cls, "setVrrTargetFromNative", "(ZF)V");
+    if (mid) env->CallStaticVoidMethod(cls, mid, enabled ? JNI_TRUE : JNI_FALSE, (jfloat)targetHz);
+    env->DeleteLocalRef(cls);
+    vm->DetachCurrentThread();
+}
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -182,17 +193,19 @@ extern "C" void android_main(android_app* app) {
         if (app->destroyRequested) break;
         if (gReady && gHasWindow && gApp && gVk.swapchain) {
             auto now = std::chrono::steady_clock::now();
-            float dt = gResetDt ? 0.016f : std::chrono::duration<float>(now - prev).count();
+            float dt = gResetDt ? 0.0f : std::chrono::duration<float>(now - prev).count();
             prev = now;
+            bool wasReset = gResetDt;
             gResetDt = false;
             uint32_t imgIdx = 0;
             if (gVk.beginFrame(imgIdx)) {
+                uint64_t desiredNs = 0;
                 if (gApp->wantsGeneratedPresent()) {
-                    gApp->renderHeldFrame(gVk, dt, imgIdx);
+                    desiredNs = gApp->renderHeldFrame(gVk, wasReset ? 0.0f : dt, imgIdx);
                 } else {
-                    gApp->tickAndRender(gVk, dt, imgIdx);
+                    desiredNs = gApp->tickAndRender(gVk, wasReset ? 0.016f : dt, imgIdx);
                 }
-                if (!gVk.endFrame(imgIdx) && gHasWindow && app->window) {
+                if (!gVk.endFrame(imgIdx, desiredNs) && gHasWindow && app->window) {
                     int32_t iw = ANativeWindow_getWidth(app->window);
                     int32_t ih = ANativeWindow_getHeight(app->window);
                     if (iw > 0 && ih > 0 && gVk.recreateSwapchain(app->window, (uint32_t)iw, (uint32_t)ih)) {

@@ -93,6 +93,9 @@ void PlatformIO::saveSetting(const std::string& key, const std::string& value) c
 void PlatformIO::requestOpenModelPicker() const {
     APEX_LOGI("File picker requested (desktop headless build).");
 }
+void PlatformIO::setVrrTarget(bool enabled, float targetHz) const {
+    APEX_LOGI("VRR target requested: enabled=%d targetHz=%.1f (headless stub).", enabled ? 1 : 0, targetHz);
+}
 #endif
 
 } // namespace apex

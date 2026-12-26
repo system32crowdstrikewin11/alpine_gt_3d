@@ -35,23 +35,24 @@ void main() {
     float cD = texture(uDepth, uv).r;
     vec4 cR = texture(uRawRefl, uv);
 
-    // Edge-aware bilateral denoise: 5-tap cross on BAL/HIGH (mobile win!), full 3x3 on ULT
-    vec3 sumCol = cR.rgb * 0.34;
-    float sumA = cR.a * 0.34;
-    float wSum = 0.34;
+    // Premultiplied 3x3 edge-aware bilateral denoise (preserves crisp mirror reflections & zero black border halos!)
+    vec3 sumCol = cR.rgb * 0.38;
+    float sumA = cR.a * 0.38;
+    float wSum = 0.38;
     const ivec2 offs[8] = ivec2[8](
         ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1),
         ivec2(1,1), ivec2(-1,1), ivec2(1,-1), ivec2(-1,-1)
     );
-    for (int i = 0; i < 4; ++i) {
+    const float kW[8] = float[8](0.68, 0.68, 0.68, 0.68, 0.42, 0.42, 0.42, 0.42);
+    for (int i = 0; i < 8; ++i) {
         vec2 suv = clamp(uv + vec2(offs[i]) * invSz, vec2(0.001), vec2(0.999));
         vec4 sN = texture(uNormal, suv);
         if (sN.a < 0.03) continue;
         float sD = texture(uDepth, suv).r;
         float nDot = max(dot(cN, normalize(sN.xyz * 2.0 - 1.0)), 0.0);
         float dDiff = abs(sD - cD);
-        float w = 0.65 * pow(nDot, 8.0) * exp(-dDiff * 950.0);
-        if (w > 0.001) {
+        float w = kW[i] * pow(nDot, 16.0) * exp(-dDiff * 1200.0);
+        if (w > 0.002) {
             vec4 sR = texture(uRawRefl, suv);
             sumCol += sR.rgb * w;
             sumA += sR.a * w;

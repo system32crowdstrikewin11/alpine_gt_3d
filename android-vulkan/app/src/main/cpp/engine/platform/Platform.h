@@ -32,6 +32,7 @@ struct PlatformIO {
     std::string loadSetting(const std::string& key) const;
     void saveSetting(const std::string& key, const std::string& value) const;
     void requestOpenModelPicker() const; // Triggers Android SAF file picker on mobile
+    void setVrrTarget(bool enabled, float targetHz) const; // Requests Android VRR / high-refresh display mode
 };
 
 } // namespace apex

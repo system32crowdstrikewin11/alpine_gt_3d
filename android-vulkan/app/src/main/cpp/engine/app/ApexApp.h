@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <optional>
 #include <mutex>
+#include <chrono>
 
 namespace apex {
 
@@ -21,9 +22,9 @@ public:
     bool init(const PlatformIO& io, VkContext& vk, bool enableAudio = true);
     void shutdown(VkContext& vk);
     void onResize(VkContext& vk, uint32_t w, uint32_t h);
-    void tickAndRender(VkContext& vk, float dt, uint32_t swapImgIdx);
+    uint64_t tickAndRender(VkContext& vk, float dt, uint32_t swapImgIdx);
     bool wantsGeneratedPresent() const { return pendingHeldFrame_ && hudSnap_.frameGenOn && renderer_.fgReady() && !hudSnap_.paused; }
-    void renderHeldFrame(VkContext& vk, float dt, uint32_t swapImgIdx);
+    uint64_t renderHeldFrame(VkContext& vk, float dt, uint32_t swapImgIdx);
     bool dumpFgMidForTest(VkContext& vk, uint32_t swapImgIdx) { return renderer_.copyFgMidToSwapchain(vk, swapImgIdx, hud_); }
 
     void onPointerDown(int32_t pointerId, float x, float y);
@@ -50,10 +51,14 @@ private:
     void rebuildCustomCar(VkContext& vk);
     void saveTuning();
     void loadTuning();
+    void saveGfxSettings();
+    void loadGfxSettings();
     void saveModelFix();
     bool loadModelFix(const std::string& name);
     void updateCamera(float dt);
     void dispatchUIAction(VkContext* vkOpt, UIAction act, int param);
+    void recordWallFrame(bool isRealFrame);
+    void syncVrrHint(VkContext* vkOpt);
 
     PlatformIO io_;
     TextureSet tex_;
@@ -92,10 +97,17 @@ private:
     float orbitLastX_ = 0, orbitLastY_ = 0;
     bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keySpace_ = false, keyShift_ = false;
 
-    float timeSec_ = 0.0f, toastTimer_ = 0.0f, fpsAcc_ = 0.0f;
+    float timeSec_ = 0.0f, toastTimer_ = 0.0f;
     float lightningTimer_ = 4.5f, lightningFlash_ = 0.0f;
     float appliedResScale_ = 1.0f;
-    int fpsN_ = 0;
+    // Unclamped wall-clock FPS & FG half-frame pacing
+    std::chrono::steady_clock::time_point lastWallTick_{};
+    bool hasWallTick_ = false;
+    double wallAccSec_ = 0.0;
+    uint32_t presentCount_ = 0, realCount_ = 0;
+    float lastRealDt_ = 0.016f;
+    uint64_t lastRealFrameNs_ = 16666666ull;
+    uint64_t nextHeldPresentNs_ = 0;
     bool qualityDirty_ = false;
     bool upscalerDirty_ = false;
     bool pendingHeldFrame_ = false;

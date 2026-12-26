@@ -162,9 +162,27 @@ public:
     bool storageWriteNoFmt = false;
     bool subgroupComputeOk = false;
     bool rtSupported = false;
+    uint32_t vendorID = 0; // 0x13B5=ARM Mali, 0x5143=Qualcomm Adreno
+    bool isMali = false;
+    bool isAdreno = false;
+    bool astcLdrSupported = false;
+    bool astcDecodeModeExt = false;
+    bool etc2Supported = false;
+    bool vrsSupported = false;           // VK_KHR_fragment_shading_rate pipeline rate
+    bool vrsAttachmentSupported = false; // VK_KHR_fragment_shading_rate attachment rate (foveated)
+    bool vrsNonTrivialOps = false;
+    VkExtent2D vrsTexelSize{16, 16};
+    bool displayTimingSupported = false; // VK_GOOGLE_display_timing (VRR & FG pacing)
+    bool vrrEnabled = false;
+    uint32_t nextPresentId = 1;
+    uint64_t refreshCycleNs = 0;
     uint32_t asScratchAlign = 64;
     uint32_t apiVersionUsed = VK_API_VERSION_1_1;
     PFN_vkGetBufferDeviceAddressKHR fnGetBufDevAddr = nullptr;
+    PFN_vkCmdSetFragmentShadingRateKHR fnCmdSetVrs = nullptr;
+    PFN_vkCreateRenderPass2 fnCreateRenderPass2 = nullptr;
+    PFN_vkGetRefreshCycleDurationGOOGLE fnGetRefreshCycle = nullptr;
+    PFN_vkGetPastPresentationTimingGOOGLE fnGetPastTiming = nullptr;
     float maxAnisotropy = 1.0f;
     bool hasValidation = false;
     uint32_t validationErrors = 0;
@@ -198,6 +216,7 @@ public:
     void generateMipmaps(VkCommandBuffer cmd, GpuImage& img);
 
     GpuImage uploadTextureRGBA8(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb = false, bool mipmaps = true);
+    GpuImage uploadTextureAutoASTC(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps = true);
     GpuImage uploadTextureRGBA32F(const float* pixels, uint32_t w, uint32_t h, VkFormat fmt = VK_FORMAT_R32G32B32A32_SFLOAT);
     GpuMesh uploadMesh(const MeshData& data, bool keepCpu = false);
     void destroyMesh(GpuMesh& m);
@@ -213,9 +232,11 @@ public:
                                   bool clearColor = true, bool clearDepth = true,
                                   VkImageLayout colorInit = VK_IMAGE_LAYOUT_UNDEFINED,
                                   VkImageLayout depthInit = VK_IMAGE_LAYOUT_UNDEFINED);
+    VkRenderPass createRenderPassWithVrs(VkFormat colorFmt, VkFormat depthFmt, bool clearColor, bool clearDepth,
+                                         VkImageLayout colorInit, VkImageLayout depthInit);
 
     bool beginFrame(uint32_t& outImageIdx);
-    bool endFrame(uint32_t imageIdx);
+    bool endFrame(uint32_t imageIdx, uint64_t desiredPresentTimeNs = 0);
     bool readbackHeadlessRGBA(std::vector<uint8_t>& outPixels);
     static bool writeSimplePNG(const std::string& path, const uint8_t* rgba, uint32_t w, uint32_t h);
 

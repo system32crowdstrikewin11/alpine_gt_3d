@@ -562,7 +562,7 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
             for (float side : {-1.0f, 1.0f}) {
                 // Full-height mirror-glass curtain wall reflecting cars, trees & sky
                 Vec3 wallC = a.pos + a.right * (side * (kRoadHalfW + 2.35f)) + Vec3{0, 3.1f, 0};
-                addOBB(glassG, wallC, a.right, {0,1,0}, a.tan, 0.14f, 3.0f, segL * 0.92f, {0.10f, 0.14f, 0.20f});
+                addOBB(glassG, wallC, a.right, {0,1,0}, a.tan, 0.14f, 3.0f, segL * 0.92f, {0.84f, 0.90f, 0.96f});
                 // Vertical chrome mullions every 2 segments
                 if (i % 2 == 0) {
                     Vec3 mC = a.pos + a.right * (side * (kRoadHalfW + 2.18f)) + Vec3{0, 3.2f, 0};

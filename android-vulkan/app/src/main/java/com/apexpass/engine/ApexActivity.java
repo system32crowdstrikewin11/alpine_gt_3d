@@ -9,6 +9,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.database.Cursor;
 import android.provider.OpenableColumns;
+import android.view.Display;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 
@@ -71,6 +72,57 @@ public class ApexActivity extends NativeActivity {
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
                 act.startActivityForResult(intent, REQ_PICK_MODEL);
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    public static void setVrrTargetFromNative(final boolean enabled, final float targetHz) {
+        final ApexActivity act = sInstance;
+        if (act == null) return;
+        act.runOnUiThread(() -> {
+            try {
+                WindowManager.LayoutParams lp = act.getWindow().getAttributes();
+                if (!enabled) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        lp.preferredDisplayModeId = 0;
+                    }
+                    lp.preferredRefreshRate = 0.0f;
+                    act.getWindow().setAttributes(lp);
+                    return;
+                }
+                Display disp = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    ? act.getDisplay()
+                    : act.getWindowManager().getDefaultDisplay();
+                if (disp == null) return;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    Display.Mode cur = disp.getMode();
+                    Display.Mode[] modes = disp.getSupportedModes();
+                    Display.Mode best = cur;
+                    float bestDiff = Math.abs(cur.getRefreshRate() - targetHz);
+                    float maxHz = cur.getRefreshRate();
+                    for (Display.Mode m : modes) {
+                        if (m.getPhysicalWidth() == cur.getPhysicalWidth()
+                            && m.getPhysicalHeight() == cur.getPhysicalHeight()) {
+                            float hz = m.getRefreshRate();
+                            float diff = Math.abs(hz - targetHz);
+                            if (hz > maxHz || (hz == maxHz && diff < bestDiff)) {
+                                maxHz = hz;
+                            }
+                            if (targetHz >= 90.0f) {
+                                if (hz > best.getRefreshRate() || (hz == best.getRefreshRate() && diff < bestDiff)) {
+                                    best = m; bestDiff = diff;
+                                }
+                            } else if (diff < bestDiff) {
+                                best = m; bestDiff = diff;
+                            }
+                        }
+                    }
+                    lp.preferredDisplayModeId = best.getModeId();
+                    lp.preferredRefreshRate = best.getRefreshRate();
+                } else {
+                    lp.preferredRefreshRate = targetHz;
+                }
+                act.getWindow().setAttributes(lp);
             } catch (Throwable ignored) {}
         });
     }

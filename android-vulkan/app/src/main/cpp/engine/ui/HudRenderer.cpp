@@ -159,10 +159,20 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
         pushText(24, 62, 1.50f, sub, {0.95f,0.97f,1.0f,0.94f});
 
         if (!hs.garageOpen) {
-            std::snprintf(buf, sizeof(buf), "%d FPS", (int)std::round(hs.fps));
-            pushRect(W - 96, 18, 78, 30, glass, 8.0f, 1.0f, 0.25f);
-            pushText(W - 96, 27, 1.3f, buf, {0.92f,0.95f,0.99f,0.92f}, true, 78);
-            pushButton(W - 190, 18, 86, 30, hs.paused ? "RESUME" : "PHOTO", hs.paused, UIAction::TogglePause);
+            bool showFgFps = hs.frameGenOn && hs.fgCapable;
+            float fw = showFgFps ? 108.0f : 78.0f;
+            if (showFgFps) {
+                std::snprintf(buf, sizeof(buf), "%d/%d FPS", (int)std::round(hs.fps), (int)std::round(hs.baseFps));
+            } else {
+                std::snprintf(buf, sizeof(buf), "%d FPS", (int)std::round(hs.fps));
+            }
+            pushRect(W - fw - 18.0f, 18, fw, 30, showFgFps ? Vec4{0.02f,0.10f,0.08f,0.90f} : glass, 8.0f, 1.1f, showFgFps ? 0.55f : 0.25f);
+            pushText(W - fw - 18.0f, 27, 1.24f, buf, showFgFps ? Vec4{0.48f,1.0f,0.78f,1.0f} : Vec4{0.92f,0.95f,0.99f,0.94f}, true, fw);
+            pushButton(W - fw - 110.0f, 18, 86, 30, hs.paused ? "RESUME" : "PHOTO", hs.paused, UIAction::TogglePause);
+            // Compact hardware toggles right under top-right controls
+            pushButton(W - 84.0f,  54, 66, 26, hs.vrrOn ? "VRR:ON" : "VRR:0", hs.vrrOn, UIAction::ToggleVrr, 0, cyan);
+            pushButton(W - 154.0f, 54, 66, 26, hs.vrsOn ? "VRS:ON" : "VRS:0", hs.vrsOn, UIAction::ToggleVrs, 0, emerald);
+            pushButton(W - 234.0f, 54, 76, 26, hs.halfResAoRefl ? "AO/R:H" : "AO/R:F", hs.halfResAoRefl, UIAction::ToggleHalfResAoRefl, 0, amber);
         }
 
         // Bottom glass config bar (packed cleanly with RT, Upscaler, Res Scale, FG, Weather & Showcase Location)
@@ -254,10 +264,16 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
 
         // Compact second row for RT / Upscaler / Res Scale / FG / Weather / AO / live FPS badge
         ax = W - 12.0f;
-        std::snprintf(buf, sizeof(buf), "%dFPS", (int)std::round(hs.fps));
-        ax -= 54.0f;
-        pushRect(ax, 47.0f, 50.0f, 28.0f, glass, 8.0f, 1.0f, 0.24f);
-        pushText(ax, 56.0f, 1.1f, buf, cream, true, 50.0f);
+        bool showFgFps = hs.frameGenOn && hs.fgCapable;
+        float fpsW = showFgFps ? 68.0f : 52.0f;
+        if (showFgFps) {
+            std::snprintf(buf, sizeof(buf), "%d/%d", (int)std::round(hs.fps), (int)std::round(hs.baseFps));
+        } else {
+            std::snprintf(buf, sizeof(buf), "%dFPS", (int)std::round(hs.fps));
+        }
+        ax -= (fpsW + 4.0f);
+        pushRect(ax, 47.0f, fpsW, 28.0f, showFgFps ? Vec4{0.02f,0.10f,0.08f,0.90f} : glass, 8.0f, 1.1f, showFgFps ? 0.55f : 0.24f);
+        pushText(ax, 56.0f, 1.1f, buf, showFgFps ? Vec4{0.48f,1.0f,0.78f,1.0f} : cream, true, fpsW);
         const char* rtS = hs.rtMode == 1 ? "RT:HW" : (hs.rtMode == 2 ? "RT:CS" : "RT:0");
         char resS[20];
         std::snprintf(resS, sizeof(resS), "R:%d%%", (int)std::round(hs.resScale * 100.0f));
@@ -399,34 +415,44 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
             y += 33.0f;
             pushButton(dx + 14, y, tabW, 28, "ALPINE RALLY", false, UIAction::PresetRally);
             pushButton(dx + 20 + tabW, y, tabW, 28, "CRUISER", false, UIAction::PresetCruiser);
-            y += 40.0f;
+            y += 36.0f;
             float colW = (dw - 42.0f) * 0.5f, x1 = dx + 14, x2 = dx + 28 + colW;
             std::snprintf(buf, sizeof(buf), "%.0f KMH", tune.topSpeed);
             pushSlider(x1, y, colW, "TOP SPEED", tune.topSpeed, 160.0f, 500.0f, buf, &tune.topSpeed, false);
             std::snprintf(buf, sizeof(buf), "%.0f MS2", tune.accel);
-            pushSlider(x2, y, colW, "ACCEL", tune.accel, 10.0f, 65.0f, buf, &tune.accel, false); y += 38.0f;
+            pushSlider(x2, y, colW, "ACCEL", tune.accel, 10.0f, 65.0f, buf, &tune.accel, false); y += 33.0f;
             std::snprintf(buf, sizeof(buf), "%.2fX", tune.nitroThrust);
             pushSlider(x1, y, colW, "NITRO", tune.nitroThrust, 1.1f, 2.8f, buf, &tune.nitroThrust, false);
             std::snprintf(buf, sizeof(buf), "%.0f MS2", tune.brakeForce);
-            pushSlider(x2, y, colW, "BRAKING", tune.brakeForce, 15.0f, 70.0f, buf, &tune.brakeForce, false); y += 38.0f;
+            pushSlider(x2, y, colW, "BRAKING", tune.brakeForce, 15.0f, 70.0f, buf, &tune.brakeForce, false); y += 33.0f;
             std::snprintf(buf, sizeof(buf), "%.2f", tune.steerAgility);
             pushSlider(x1, y, colW, "STEER AGIL", tune.steerAgility, 0.8f, 3.5f, buf, &tune.steerAgility, false);
             std::snprintf(buf, sizeof(buf), "%.1f", tune.grip);
-            pushSlider(x2, y, colW, "GRIP", tune.grip, 3.0f, 14.0f, buf, &tune.grip, false); y += 38.0f;
+            pushSlider(x2, y, colW, "GRIP", tune.grip, 3.0f, 14.0f, buf, &tune.grip, false); y += 33.0f;
             std::snprintf(buf, sizeof(buf), "%.2fX", tune.driftSlip);
             pushSlider(x1, y, colW, "DRIFT SLIP", tune.driftSlip, 0.8f, 4.5f, buf, &tune.driftSlip, false);
             std::snprintf(buf, sizeof(buf), "%.2fX", tune.suspScale);
-            pushSlider(x2, y, colW, "SUSPENSION", tune.suspScale, 0.0f, 2.5f, buf, &tune.suspScale, false); y += 38.0f;
+            pushSlider(x2, y, colW, "SUSPENSION", tune.suspScale, 0.0f, 2.5f, buf, &tune.suspScale, false); y += 33.0f;
             std::snprintf(buf, sizeof(buf), "%.2fX", tune.enginePitch);
             pushSlider(x1, y, colW, "ENG PITCH", tune.enginePitch, 0.6f, 1.6f, buf, &tune.enginePitch, false);
             std::snprintf(buf, sizeof(buf), "%.2fX", tune.nitroRegen);
-            pushSlider(x2, y, colW, "NOS REGEN", tune.nitroRegen, 0.3f, 3.0f, buf, &tune.nitroRegen, false); y += 38.0f;
+            pushSlider(x2, y, colW, "NOS REGEN", tune.nitroRegen, 0.3f, 3.0f, buf, &tune.nitroRegen, false); y += 33.0f;
             std::snprintf(buf, sizeof(buf), "%d%%", (int)std::round(resScaleRef * 100.0f));
-            pushSlider(dx + 14, y, dw - 28, "RES SCALE", resScaleRef, 0.50f, 1.00f, buf, &resScaleRef, false); y += 36.0f;
-            pushRect(dx + 14, y, dw - 28, 36, {1,1,1,0.06f}, 8.0f, 1.0f, 0.16f);
+            pushSlider(dx + 14, y, dw - 28, "RES SCALE", resScaleRef, 0.50f, 1.00f, buf, &resScaleRef, false); y += 34.0f;
+            // Hardware rendering toggles: Half-Res AO/Refl (default ON), VRS (optional), VRR (optional)
+            pushButton(dx + 14, y, bw3, 27, hs.halfResAoRefl ? "AO/R: HALF" : "AO/R: FULL",
+                       hs.halfResAoRefl, UIAction::ToggleHalfResAoRefl, 0, amber);
+            pushButton(dx + 20 + bw3, y, bw3, 27, hs.vrsOn ? "VRS: ON" : (hs.vrsSupported ? "VRS: OFF" : "VRS: N/A"),
+                       hs.vrsOn, UIAction::ToggleVrs, 0, emerald);
+            pushButton(dx + 26 + bw3 * 2, y, bw3, 27, hs.vrrOn ? "VRR: ON" : "VRR: OFF",
+                       hs.vrrOn, UIAction::ToggleVrr, 0, cyan);
+            y += 33.0f;
+            pushRect(dx + 14, y, dw - 28, 38, {1,1,1,0.06f}, 8.0f, 1.0f, 0.16f);
             std::snprintf(buf, sizeof(buf), "RENDER %uX%u -> OUT %uX%u", hs.renderW, hs.renderH, hs.outW, hs.outH);
             pushText(dx + 22, y + 7, 1.04f, buf, cream);
-            pushText(dx + 22, y + 21, 0.96f, "UP: FSR 3.1.4 / SGSR2 * FG: AMD FSR 3.1.4", {0.72f,0.78f,0.88f,0.86f});
+            std::snprintf(buf, sizeof(buf), "AO/R %uX%u * TEX: %s * FG: FSR3.1.4",
+                          hs.aoW, hs.aoH, hs.astcActive ? "ASTC 4X4" : "RGBA8");
+            pushText(dx + 22, y + 22, 0.96f, buf, {0.72f,0.78f,0.88f,0.86f});
         }
     }
 
