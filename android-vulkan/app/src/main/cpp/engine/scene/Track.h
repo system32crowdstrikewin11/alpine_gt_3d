@@ -40,6 +40,9 @@ struct TrackSample {
     bool isRiverFord = false;
     bool isAnyBridge = false;
     bool isTunnel = false;
+    bool isJungle = false;
+    bool isAirport = false;
+    bool isCity = false;
 };
 
 struct TrackQuery {
@@ -68,12 +71,17 @@ struct ShowcaseSpot {
     const char* name;
     float sPos;
 };
-constexpr int kShowcaseCount = 5;
+constexpr int kShowcaseCount = 8;
 extern const ShowcaseSpot kShowcaseSpots[kShowcaseCount];
 
 struct TerrainChunk {
     GpuMesh mesh;
     Vec3 aabbMin, aabbMax;
+};
+
+struct WorldBoxProxy {
+    Vec3 center, ext, fwd, col;
+    float rough = 0.2f, metal = 0.7f, kind = 4.0f; // 4=glass, 5=chrome/concrete, 6=glow
 };
 
 constexpr float kTerrainSpan = 2360.0f;
@@ -83,6 +91,8 @@ struct WorldMeshes {
     TerrainChunk terrainChunks[16]; // 4x4 frustum-culled chunks for fast raster passes!
     GpuImage terrainHeightTex; // 256x256 RGBA32F (height, nx, nz, roadMask) for pure world-space CS-RT!
     GpuMesh roadMesh;
+    GpuMesh jungleRoadMesh;    // Muddy off-road jungle rally trail overlay
+    GpuMesh airportRunwayMesh; // Airport concrete runway + taxiway deck
     GpuMesh concMesh;
     GpuMesh railMesh;
     GpuMesh lampPostMesh;
@@ -90,9 +100,13 @@ struct WorldMeshes {
     GpuMesh showcaseChromeMesh;
     GpuMesh showcaseGlassMesh;
     GpuMesh showcaseGlowMesh;
+    GpuMesh cityFacadeMesh;    // Glass-curtain skyscrapers (cityAlb/cityNrm/cityRgh)
+    GpuMesh cityPlazaMesh;     // Skyscraper plinths, airport terminal masonry, hangars, airliner fuselage
+    GpuMesh airportApronMesh;  // Flat painted airport apron & runway 09/27 slab beside road
     GpuMesh lakeMesh;
     GpuMesh riverMesh;
     GpuMesh gateMesh;
+    std::vector<WorldBoxProxy> extraProxies; // City towers, Airport terminal/hangar/airliners for CS-RT!
     std::vector<Checkpoint> checkpoints;
 
     void releaseCpuData();

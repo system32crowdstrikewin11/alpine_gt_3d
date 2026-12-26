@@ -11,6 +11,8 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     io_ = io;
     loadTuning();
     loadGfxSettings();
+    const std::string pipeCachePath = io_.filesDir.empty() ? std::string() : (io_.filesDir + "/apex_vk_pipe.cache");
+    if (!pipeCachePath.empty()) vk.loadPipelineCache(pipeCachePath);
     tex_ = buildProceduralTextures(vk);
     track_ = buildTrackData();
     world_ = buildWorldMeshes(vk, track_);
@@ -22,15 +24,22 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     forest_.updateGrassRing(vk, track_, car_.x, car_.z, hudSnap_.quality, 0.0, true);
     hud_.init(vk);
     if (!renderer_.init(vk, io_, track_, world_, forest_, carMeshes_, tex_)) return false;
+    if (!pipeCachePath.empty()) vk.savePipelineCache(pipeCachePath);
     hudSnap_.rtSupported = renderer_.rtReady();
+    hudSnap_.ptSupported = renderer_.ptReady();
     hudSnap_.computeSupported = renderer_.computeReady();
     hudSnap_.fsr3Supported = renderer_.fsr3Ready();
     hudSnap_.sgsr2Supported = renderer_.sgsr2Ready();
     hudSnap_.fgCapable = renderer_.fgCapable();
+    hudSnap_.mfgCapable = renderer_.mfgCapable();
+    if (!hudSnap_.fgCapable) hudSnap_.fgMult = 1;
+    else if (hudSnap_.fgMult >= 3 && !hudSnap_.mfgCapable) hudSnap_.fgMult = 2;
+    hudSnap_.frameGenOn = (hudSnap_.fgMult >= 2);
     hudSnap_.vrsSupported = renderer_.vrsReady();
     if (!hudSnap_.vrsSupported) hudSnap_.vrsOn = false;
     hudSnap_.vrrTimingSupported = vk.displayTimingSupported;
     hudSnap_.astcActive = vk.astcLdrSupported;
+    hudSnap_.texFormatLabel = vk.texFormatLabel();
     hudSnap_.renderW = renderer_.renderW();
     hudSnap_.renderH = renderer_.renderH();
     hudSnap_.aoW = renderer_.aoW();
@@ -47,11 +56,12 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     syncVrrHint(&vk);
     if (enableAudio) audio_.init();
     updateCamera(1.0f);
-    APEX_LOGI("ApexEngine v1.5.0 initialized (%.0fm track, Vulkan %s [%s], HW-RT=%d, CS-RT=%d, FSR3=%d, SGSR2=%d, OF+FI=%d, ASTC=%d, VRS=%d, DT=%d)",
+    APEX_LOGI("ApexEngine v1.6.0 initialized (%.0fm track, Vulkan %s [%s], TEX=%s R11=%d, HW-RT=%d PT=%d CS-RT=%d, FSR3=%d SGSR2=%d FG=%d MFG=%d, VRS=%d DT=%d)",
               track_.totalLen, vk.gpuName.c_str(), vk.isMali ? "Mali" : (vk.isAdreno ? "Adreno" : "Other"),
-              hudSnap_.rtSupported ? 1 : 0, hudSnap_.computeSupported ? 1 : 0,
+              hudSnap_.texFormatLabel.c_str(), vk.b10g11r11Supported ? 1 : 0,
+              hudSnap_.rtSupported ? 1 : 0, hudSnap_.ptSupported ? 1 : 0, hudSnap_.computeSupported ? 1 : 0,
               hudSnap_.fsr3Supported ? 1 : 0, hudSnap_.sgsr2Supported ? 1 : 0,
-              hudSnap_.fgCapable ? 1 : 0, hudSnap_.astcActive ? 1 : 0,
+              hudSnap_.fgCapable ? 1 : 0, hudSnap_.mfgCapable ? 1 : 0,
               hudSnap_.vrsSupported ? 1 : 0, hudSnap_.vrrTimingSupported ? 1 : 0);
     return true;
 }
@@ -100,8 +110,9 @@ void ApexApp::loadTuning() {
 
 void ApexApp::saveGfxSettings() {
     char buf[64];
-    std::snprintf(buf, sizeof(buf), "%d %d %d",
-                  hudSnap_.halfResAoRefl ? 1 : 0, hudSnap_.vrsOn ? 1 : 0, hudSnap_.vrrOn ? 1 : 0);
+    std::snprintf(buf, sizeof(buf), "%d %d %d %d %d",
+                  hudSnap_.halfResAoRefl ? 1 : 0, hudSnap_.vrsOn ? 1 : 0, hudSnap_.vrrOn ? 1 : 0,
+                  hudSnap_.fgMult, hudSnap_.drsOn ? 1 : 0);
     io_.saveSetting("apex_gfx_v1", buf);
 }
 
@@ -109,11 +120,18 @@ void ApexApp::loadGfxSettings() {
     std::string s = io_.loadSetting("apex_gfx_v1");
     if (s.empty()) return;
     std::istringstream iss(s);
-    int hr = 1, vrs = 0, vrr = 0;
+    int hr = 1, vrs = 0, vrr = 0, fgM = 1, drs = 0;
     if (iss >> hr >> vrs >> vrr) {
         hudSnap_.halfResAoRefl = (hr != 0);
         hudSnap_.vrsOn = (vrs != 0);
         hudSnap_.vrrOn = (vrr != 0);
+        if (iss >> fgM) {
+            hudSnap_.fgMult = std::clamp(fgM, 1, 4);
+            hudSnap_.frameGenOn = (hudSnap_.fgMult >= 2);
+        }
+        if (iss >> drs) {
+            hudSnap_.drsOn = (drs != 0);
+        }
     }
 }
 
@@ -274,7 +292,13 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
             hudSnap_.cloudsOn = !hudSnap_.cloudsOn; showToast(hudSnap_.cloudsOn ? "3D CLOUDS ON" : "3D CLOUDS OFF");
             break;
         case UIAction::ToggleRT:
-            if (hudSnap_.rtSupported) {
+            if (hudSnap_.ptSupported) {
+                // HW (1) -> PT (3) -> CS (2) -> OFF (0) -> HW (1)
+                if (hudSnap_.rtMode == 1) hudSnap_.rtMode = 3;
+                else if (hudSnap_.rtMode == 3) hudSnap_.rtMode = 2;
+                else if (hudSnap_.rtMode == 2) hudSnap_.rtMode = 0;
+                else hudSnap_.rtMode = 1;
+            } else if (hudSnap_.rtSupported) {
                 hudSnap_.rtMode = (hudSnap_.rtMode + 1) % 3; // HW -> CS -> OFF -> HW
             } else if (hudSnap_.computeSupported) {
                 hudSnap_.rtMode = (hudSnap_.rtMode == 2) ? 0 : 2; // CS -> OFF -> CS
@@ -282,7 +306,9 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
                 hudSnap_.rtMode = 0;
             }
             hudSnap_.rtOn = hudSnap_.rtMode > 0;
-            showToast(hudSnap_.rtMode == 1 ? "RT: HARDWARE RAY QUERY" : (hudSnap_.rtMode == 2 ? "RT: WORLD-SPACE COMPUTE" : "RT: OFF"));
+            showToast(hudSnap_.rtMode == 3 ? "RT: 2-BOUNCE PATH TRACING"
+                    : (hudSnap_.rtMode == 1 ? "RT: HARDWARE RAY QUERY"
+                    : (hudSnap_.rtMode == 2 ? "RT: WORLD-SPACE COMPUTE" : "RT: OFF")));
             break;
         case UIAction::CycleUpscaler: {
             if (!hudSnap_.fsr3Supported && !hudSnap_.sgsr2Supported) {
@@ -304,7 +330,7 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
                 hudSnap_.resScale = 1.0f;
             }
             upscalerDirty_ = true;
-            pendingHeldFrame_ = false;
+            heldQueue_.clear();
             const char* msgs[] = {"UPSCALER: OFF (NATIVE)", "AMD FSR 3.1.4 (OFFICIAL)", "QUALCOMM SGSR2 3-PASS CS"};
             showToast(msgs[hudSnap_.upMode]);
             break;
@@ -326,10 +352,27 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
         }
         case UIAction::ToggleFG:
             if (!hudSnap_.fgCapable) { showToast("FSR 3.1.4 FG UNAVAILABLE ON GPU"); break; }
-            hudSnap_.frameGenOn = !hudSnap_.frameGenOn;
-            pendingHeldFrame_ = false;
+            if (hudSnap_.mfgCapable) {
+                hudSnap_.fgMult = (hudSnap_.fgMult >= 4) ? 1 : (hudSnap_.fgMult + 1);
+            } else {
+                hudSnap_.fgMult = (hudSnap_.fgMult >= 2) ? 1 : 2;
+            }
+            hudSnap_.frameGenOn = (hudSnap_.fgMult >= 2);
+            heldQueue_.clear();
             syncVrrHint(vkOpt);
-            showToast(hudSnap_.frameGenOn ? "AMD FSR 3.1.4 FG ON (OF V5)" : "FRAME GEN OFF");
+            saveGfxSettings();
+            if (hudSnap_.fgMult == 1) showToast("FRAME GEN OFF");
+            else {
+                char msg[64];
+                std::snprintf(msg, sizeof(msg), hudSnap_.fgMult == 2 ? "FSR 3.1.4 FG 2X (OF V5)" : "FSR 3.1.4 MFG %dX (OF V5 + FRAC-T)", hudSnap_.fgMult);
+                showToast(msg);
+            }
+            break;
+        case UIAction::ToggleDrs:
+            hudSnap_.drsOn = !hudSnap_.drsOn;
+            drsTimer_ = 0.0f;
+            saveGfxSettings();
+            showToast(hudSnap_.drsOn ? "ADAPTIVE DRS: ON (50-100%)" : "ADAPTIVE DRS: OFF");
             break;
         case UIAction::ToggleHalfResAoRefl:
             hudSnap_.halfResAoRefl = !hudSnap_.halfResAoRefl;
@@ -623,18 +666,38 @@ void ApexApp::setStateForCapture(int gameState, int todIdx, bool corrMode, bool 
 
 uint64_t ApexApp::renderHeldFrame(VkContext& vk, float /*rawDt*/, uint32_t swapImgIdx) {
     recordWallFrame(false);
-    // Rebuild crisp native HUD over the held real frame N (zero 3D rendering cost!)
+    int slot = -1;
+    if (!heldQueue_.empty()) {
+        slot = heldQueue_.front();
+        heldQueue_.erase(heldQueue_.begin());
+    }
+    // Rebuild crisp native HUD over the held frame (zero 3D rendering cost!)
     hud_.build((float)vk.swapExtent.width, (float)vk.swapExtent.height, hudSnap_, car_, track_, traffic_, fit_, tune_, hudSnap_.resScale);
     hud_.upload(vk);
-    renderer_.renderGeneratedPresent(vk, swapImgIdx, hud_);
-    pendingHeldFrame_ = false;
+    renderer_.renderGeneratedPresent(vk, swapImgIdx, slot, hud_);
     uint64_t desiredNs = nextHeldPresentNs_;
-    nextHeldPresentNs_ = 0;
+    if (nextHeldPresentNs_ > 0 && !heldQueue_.empty()) nextHeldPresentNs_ += heldStepNs_;
+    else nextHeldPresentNs_ = 0;
     return desiredNs;
 }
 
 uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
     float dt = clampf(rawDt, 0.001f, 0.05f);
+    if (hudSnap_.drsOn && !hudSnap_.paused && activeSliders_.empty()) {
+        drsTimer_ += dt;
+        if (drsTimer_ >= 0.90f && lastRealDt_ > 0.002f) {
+            drsTimer_ = 0.0f;
+            float realFps = 1.0f / lastRealDt_;
+            float targetFps = 55.0f;
+            if (realFps < targetFps * 0.88f && hudSnap_.resScale > 0.501f) {
+                hudSnap_.resScale = std::max(0.50f, hudSnap_.resScale - 0.05f);
+                upscalerDirty_ = true;
+            } else if (realFps > targetFps * 1.15f && hudSnap_.resScale < 0.999f) {
+                hudSnap_.resScale = std::min(1.00f, hudSnap_.resScale + 0.05f);
+                upscalerDirty_ = true;
+            }
+        }
+    }
     if (activeSliders_.empty() && std::fabs(hudSnap_.resScale - appliedResScale_) > 0.008f) {
         upscalerDirty_ = true;
     }
@@ -651,7 +714,7 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
         hudSnap_.outW = renderer_.lastSwapW();
         hudSnap_.outH = renderer_.lastSwapH();
         resizeDirty_ = qualityDirty_ = upscalerDirty_ = false;
-        pendingHeldFrame_ = false;
+        heldQueue_.clear();
     }
 
     // Consume any SAF model import handed off from Android Java UI thread
@@ -719,7 +782,9 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
     rs.ssrOn = hudSnap_.ssrOn;
     rs.upMode = hudSnap_.upMode;
     rs.resScale = hudSnap_.resScale;
-    rs.frameGenOn = hudSnap_.frameGenOn;
+    rs.drsOn = hudSnap_.drsOn;
+    rs.fgMult = hudSnap_.fgMult;
+    rs.frameGenOn = (hudSnap_.fgMult >= 2);
     rs.halfResAoRefl = hudSnap_.halfResAoRefl;
     rs.vrsOn = hudSnap_.vrsOn;
     rs.frameDtSec = lastRealDt_;
@@ -736,16 +801,24 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
                           traffic_, smoke_, world_, forest_, carMeshes_, tex_, hud_);
     hudSnap_.renderW = renderer_.renderW();
     hudSnap_.renderH = renderer_.renderH();
-    pendingHeldFrame_ = hudSnap_.frameGenOn && renderer_.fgReady() && !hudSnap_.paused;
 
+    heldQueue_.clear();
     uint64_t desiredPresentNs = 0;
     nextHeldPresentNs_ = 0;
-    if (pendingHeldFrame_ && hudSnap_.vrrOn && vk.displayTimingSupported) {
-        uint64_t refNs = (vk.refreshCycleNs > 0) ? vk.refreshCycleNs : 8333333ull;
-        uint64_t halfStepNs = std::max<uint64_t>(lastRealFrameNs_ / 2ull, refNs);
-        uint64_t nowNs = monotonicNowNs();
-        desiredPresentNs = nowNs + halfStepNs;
-        nextHeldPresentNs_ = desiredPresentNs + halfStepNs;
+    if (hudSnap_.fgMult >= 2 && renderer_.fgReady() && !hudSnap_.paused) {
+        int activeMult = (hudSnap_.fgMult >= 3 && renderer_.mfgCapable()) ? std::clamp(hudSnap_.fgMult, 2, 4) : 2;
+        int numInterps = activeMult - 1;
+        // renderFrame already presented fgMid_[0]; queue remaining interpolated frames then real frame (-1)
+        for (int k = 1; k < numInterps; ++k) heldQueue_.push_back(k);
+        heldQueue_.push_back(-1);
+
+        if (hudSnap_.vrrOn && vk.displayTimingSupported) {
+            uint64_t refNs = (vk.refreshCycleNs > 0) ? vk.refreshCycleNs : 8333333ull;
+            heldStepNs_ = std::max<uint64_t>(lastRealFrameNs_ / (uint64_t)activeMult, refNs);
+            uint64_t nowNs = monotonicNowNs();
+            desiredPresentNs = nowNs + heldStepNs_;
+            nextHeldPresentNs_ = desiredPresentNs + heldStepNs_;
+        }
     }
     return desiredPresentNs;
 }

@@ -1,5 +1,6 @@
 #include "VkContext.h"
 #include "../assets/AstcEncoder.h"
+#include "../assets/BcnEncoder.h"
 #if defined(__ANDROID__)
 #include <vulkan/vulkan_android.h>
 #include <android/native_window.h>
@@ -247,6 +248,24 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
             astcLdrSupported = true;
         }
     }
+    if (availFeats.textureCompressionBC) {
+        VkFormatProperties b1{}, b5{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_BC1_RGB_UNORM_BLOCK, &b1);
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_BC5_UNORM_BLOCK, &b5);
+        const VkFormatFeatureFlags bReq = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        if ((b1.optimalTilingFeatures & bReq) == bReq && (b5.optimalTilingFeatures & bReq) == bReq) {
+            feats.textureCompressionBC = VK_TRUE;
+            bcSupported = true;
+        }
+    }
+    {
+        VkFormatProperties pf{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &pf);
+        const VkFormatFeatureFlags r11Req = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+                                            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+                                            VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        b10g11r11Supported = (pf.optimalTilingFeatures & r11Req) == r11Req;
+    }
 
     // Runtime probe for hardware Ray Query RT, VRS, ASTC decode mode, Display Timing & Vulkan 1.1+ subgroups
     auto fnGetFeats2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
@@ -335,13 +354,13 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
     // Probe Android Display Timing (VK_GOOGLE_display_timing — tear-free VRR & even FG half-frame spacing!)
     displayTimingSupported = needSurface && hasExt(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
 
-    APEX_LOGI("GPU vendor=0x%04x (%s) depthFmt=%d hdr=%d mip=%d r32ui=%d gather=%d noFmtRW=%d/%d sg=%d aniso=%.1f rt=%d align=%u astc=%d(dec=%d) etc2=%d vrs=%d(att=%d,%ux%u) dt=%d",
+    APEX_LOGI("GPU vendor=0x%04x (%s) depthFmt=%d hdr=%d r11=%d mip=%d r32ui=%d gather=%d noFmtRW=%d/%d sg=%d aniso=%.1f rt=%d align=%u astc=%d(dec=%d) bc=%d etc2=%d vrs=%d(att=%d,%ux%u) dt=%d",
               vendorID, isMali ? "Mali" : (isAdreno ? "Adreno" : "Other"),
-              (int)depthFormat, hdrSupported ? 1 : 0, hdrMipSupported ? 1 : 0,
+              (int)depthFormat, hdrSupported ? 1 : 0, b10g11r11Supported ? 1 : 0, hdrMipSupported ? 1 : 0,
               storageR32uiSupported ? 1 : 0, imageGatherExtended ? 1 : 0,
               storageReadNoFmt ? 1 : 0, storageWriteNoFmt ? 1 : 0, subgroupComputeOk ? 1 : 0,
               maxAnisotropy, rtSupported ? 1 : 0, asScratchAlign,
-              astcLdrSupported ? 1 : 0, astcDecodeModeExt ? 1 : 0, etc2Supported ? 1 : 0,
+              astcLdrSupported ? 1 : 0, astcDecodeModeExt ? 1 : 0, bcSupported ? 1 : 0, etc2Supported ? 1 : 0,
               vrsSupported ? 1 : 0, vrsAttachmentSupported ? 1 : 0, vrsTexelSize.width, vrsTexelSize.height,
               displayTimingSupported ? 1 : 0);
 
@@ -477,18 +496,18 @@ bool VkContext::createCommonObjects() {
     }
 
     std::vector<VkDescriptorPoolSize> sizes = {
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 256},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 32},
-        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 48},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 80},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 340},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 40},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 72},
     };
     if (rtSupported) {
-        sizes.push_back({VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 12});
+        sizes.push_back({VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 16});
     }
     VkDescriptorPoolCreateInfo dpci{};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    dpci.maxSets = 160;
+    dpci.maxSets = 200;
     dpci.poolSizeCount = (uint32_t)sizes.size();
     dpci.pPoolSizes = sizes.data();
     if (vkCreateDescriptorPool(device, &dpci, nullptr, &descPool) != VK_SUCCESS) return false;
@@ -760,6 +779,7 @@ void VkContext::shutdown() {
         inFlightFences[i] = VK_NULL_HANDLE;
     }
     if (cmdPool) { vkDestroyCommandPool(device, cmdPool, nullptr); cmdPool = VK_NULL_HANDLE; }
+    if (pipelineCache) { vkDestroyPipelineCache(device, pipelineCache, nullptr); pipelineCache = VK_NULL_HANDLE; }
     if (device) { vkDestroyDevice(device, nullptr); device = VK_NULL_HANDLE; }
     if (surface) { vkDestroySurfaceKHR(instance, surface, nullptr); surface = VK_NULL_HANDLE; }
     if (debugMessenger) {
@@ -1030,6 +1050,97 @@ GpuImage VkContext::uploadTextureRGBA8(const uint8_t* pixels, uint32_t w, uint32
     return img;
 }
 
+const char* VkContext::texFormatLabel() const {
+    if (bcSupported && (isAdreno || !astcLdrSupported)) return "BC1/BC5";
+    if (astcLdrSupported) return "ASTC 4X4";
+    return "RGBA8";
+}
+
+void VkContext::loadPipelineCache(const std::string& path) {
+    if (!device || pipelineCache) return;
+    std::vector<uint8_t> data;
+    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+    if (ifs.is_open()) {
+        std::streamsize sz = ifs.tellg();
+        if (sz > 16 && sz < 64 * 1024 * 1024) {
+            data.resize((size_t)sz);
+            ifs.seekg(0);
+            ifs.read(reinterpret_cast<char*>(data.data()), sz);
+        }
+    }
+    VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    ci.initialDataSize = data.size();
+    ci.pInitialData = data.empty() ? nullptr : data.data();
+    if (vkCreatePipelineCache(device, &ci, nullptr, &pipelineCache) != VK_SUCCESS) {
+        pipelineCache = VK_NULL_HANDLE;
+    } else if (!data.empty()) {
+        APEX_LOGI("Loaded VkPipelineCache (%zu bytes)", data.size());
+    }
+}
+
+void VkContext::savePipelineCache(const std::string& path) const {
+    if (!device || !pipelineCache) return;
+    size_t sz = 0;
+    if (vkGetPipelineCacheData(device, pipelineCache, &sz, nullptr) != VK_SUCCESS || sz == 0) return;
+    std::vector<uint8_t> data(sz);
+    if (vkGetPipelineCacheData(device, pipelineCache, &sz, data.data()) != VK_SUCCESS) return;
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    if (ofs.is_open()) {
+        ofs.write(reinterpret_cast<const char*>(data.data()), (std::streamsize)sz);
+    }
+}
+
+GpuImage VkContext::uploadTextureAutoCompressed(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps) {
+    // Prefer BC1/BC5 on Adreno/desktop GPUs exposing textureCompressionBC (8:1 color, 4:1 RG normals!),
+    // ASTC 4x4 LDR on ARM Mali & mobile Snapdragon Adreno, else uncompressed RGBA8 mipmaps.
+    if (bcSupported && (isAdreno || !astcLdrSupported)) {
+        std::vector<BcnMipLevel> chain = isNormalMap
+            ? encodeBc5MipChain(pixels, w, h, true, mipmaps)
+            : encodeBc1MipChain(pixels, w, h, srgb, mipmaps);
+        if (!chain.empty()) {
+            uint32_t mips = (uint32_t)chain.size();
+            VkFormat fmt = isNormalMap
+                ? VK_FORMAT_BC5_UNORM_BLOCK
+                : (srgb ? VK_FORMAT_BC1_RGB_SRGB_BLOCK : VK_FORMAT_BC1_RGB_UNORM_BLOCK);
+            GpuImage img = createImage(w, h, fmt,
+                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT, mips, 1, false);
+            if (img.image) {
+                VkDeviceSize totalBytes = 0;
+                for (const auto& lv : chain) totalBytes += lv.data.size();
+                GpuBuffer stage = createBuffer(totalBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+                uint8_t* dst = static_cast<uint8_t*>(stage.mapped);
+                std::vector<VkBufferImageCopy> regions;
+                regions.reserve(mips);
+                VkDeviceSize off = 0;
+                for (uint32_t m = 0; m < mips; ++m) {
+                    const auto& lv = chain[m];
+                    std::memcpy(dst + off, lv.data.data(), lv.data.size());
+                    VkBufferImageCopy rg{};
+                    rg.bufferOffset = off;
+                    rg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
+                    rg.imageExtent = {lv.width, lv.height, 1};
+                    regions.push_back(rg);
+                    off += lv.data.size();
+                }
+                VkCommandBuffer cmd = beginOneShot();
+                transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, mips, 0, 1);
+                vkCmdCopyBufferToImage(cmd, stage.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                       (uint32_t)regions.size(), regions.data());
+                transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, mips, 0, 1);
+                img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                endOneShot(cmd);
+                destroyBuffer(stage);
+                return img;
+            }
+        }
+    }
+    return uploadTextureAutoASTC(pixels, w, h, srgb, isNormalMap, mipmaps);
+}
+
 GpuImage VkContext::uploadTextureAutoASTC(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps) {
     if (!astcLdrSupported) {
         return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
@@ -1204,7 +1315,8 @@ VkShaderModule VkContext::loadShaderModule(const PlatformIO& io, const char* fil
 VkRenderPass VkContext::createRenderPass(VkFormat colorFmt, bool hasColor, VkImageLayout colorFinal,
                                          VkFormat depthF, bool hasDepth, VkImageLayout depthFinal,
                                          bool clearColor, bool clearDepth,
-                                         VkImageLayout colorInit, VkImageLayout depthInit) {
+                                         VkImageLayout colorInit, VkImageLayout depthInit,
+                                         bool depthDontCare) {
     std::vector<VkAttachmentDescription> atts;
     VkAttachmentReference colorRef{};
     VkAttachmentReference depthRef{};
@@ -1226,7 +1338,7 @@ VkRenderPass VkContext::createRenderPass(VkFormat colorFmt, bool hasColor, VkIma
         d.format = depthF;
         d.samples = VK_SAMPLE_COUNT_1_BIT;
         d.loadOp = clearDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-        d.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        d.storeOp = depthDontCare ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         d.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         d.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         d.initialLayout = (depthInit != VK_IMAGE_LAYOUT_UNDEFINED) ? depthInit : (clearDepth ? VK_IMAGE_LAYOUT_UNDEFINED : depthFinal);
@@ -1478,7 +1590,7 @@ VkPipeline VkContext::createPipeline(const PlatformIO& io, const PipelineDesc& d
     pci.renderPass = desc.renderPass;
 
     VkPipeline pipe = VK_NULL_HANDLE;
-    VkResult r = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pci, nullptr, &pipe);
+    VkResult r = vkCreateGraphicsPipelines(device, pipelineCache, 1, &pci, nullptr, &pipe);
     if (r != VK_SUCCESS) APEX_LOGE("vkCreateGraphicsPipelines failed (%s): %d", desc.vertSpv, (int)r);
     vkDestroyShaderModule(device, vm, nullptr);
     if (fm) vkDestroyShaderModule(device, fm, nullptr);
@@ -1496,7 +1608,7 @@ VkPipeline VkContext::createComputePipeline(const PlatformIO& io, const char* co
     ci.stage = st;
     ci.layout = layout;
     VkPipeline pipe = VK_NULL_HANDLE;
-    VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe);
+    VkResult r = vkCreateComputePipelines(device, pipelineCache, 1, &ci, nullptr, &pipe);
     if (r != VK_SUCCESS) APEX_LOGE("vkCreateComputePipelines failed (%s): %d", compSpv, (int)r);
     vkDestroyShaderModule(device, cm, nullptr);
     return pipe;

@@ -24,7 +24,7 @@ enum class UIAction {
     PresetStock, PresetDrift, PresetHyper, PresetRally, PresetCruiser,
     TabModel, TabTune, ToggleInvSpin, ToggleSwapSteer, CycleWheelMode, ToggleSwatchPaint,
     RetryRace, FreeCruise, ToggleRT, ToggleSSR, CycleUpscaler, CycleResScale, ToggleFG,
-    CycleWeather, CycleLocation, ToggleHalfResAoRefl, ToggleVrs, ToggleVrr
+    CycleWeather, CycleLocation, ToggleHalfResAoRefl, ToggleVrs, ToggleVrr, ToggleDrs
 };
 
 struct UIHitRect {
@@ -45,24 +45,28 @@ struct HudSnapshot {
     bool timeTrial = true;
     int todIdx = 0;
     int weatherIdx = 0; // 0=CLEAR, 1=RAIN, 2=STORM, 3=FOG, 4=SNOW
-    int locIdx = 0;     // 0=START, 1=PLAZA, 2=FORD, 3=GALLERY, 4=OVERLOOK
+    int locIdx = 0;     // 0=START, 1=PLAZA, 2=FORD, 3=JUNGLE, 4=AIRPORT, 5=GALLERY, 6=CITY, 7=OVERLOOK
     int paintIdx = 0;
     int quality = 1;
     int camMode = 0;
     bool aoOn = true;
     bool cloudsOn = true;
     bool rtSupported = false;
+    bool ptSupported = false;
     bool computeSupported = false;
     bool fsr3Supported = false;
     bool sgsr2Supported = false;
     bool fgCapable = false;
+    bool mfgCapable = false;
     bool rtOn = true;
-    int rtMode = 1;      // 0=OFF, 1=HW, 2=CS pure world-space
+    int rtMode = 1;      // 0=OFF, 1=HW, 2=CS pure world-space, 3=2-Bounce Temporal Hybrid PT
     bool ssrOn = true;
     int upMode = 0;      // 0=OFF, 1=FSR3.1.4, 2=SGSR2
     float resScale = 1.0f;
+    bool drsOn = false;
     uint32_t renderW = 1280, renderH = 720, outW = 1280, outH = 720;
     uint32_t aoW = 640, aoH = 360, reflW = 640, reflH = 360;
+    int fgMult = 1;      // 1=OFF, 2=2x, 3=3x, 4=4x
     bool frameGenOn = false;
     bool halfResAoRefl = true; // Optional, enabled by default!
     bool vrsSupported = false;
@@ -70,6 +74,7 @@ struct HudSnapshot {
     bool vrrTimingSupported = false;
     bool vrrOn = false;        // Optional
     bool astcActive = false;
+    std::string texFormatLabel = "RGBA8";
     bool paused = false;
     bool sfxMuted = false;
     bool bgmMuted = false;

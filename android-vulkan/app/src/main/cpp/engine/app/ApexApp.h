@@ -23,9 +23,9 @@ public:
     void shutdown(VkContext& vk);
     void onResize(VkContext& vk, uint32_t w, uint32_t h);
     uint64_t tickAndRender(VkContext& vk, float dt, uint32_t swapImgIdx);
-    bool wantsGeneratedPresent() const { return pendingHeldFrame_ && hudSnap_.frameGenOn && renderer_.fgReady() && !hudSnap_.paused; }
+    bool wantsGeneratedPresent() const { return !heldQueue_.empty() && hudSnap_.fgMult >= 2 && renderer_.fgReady() && !hudSnap_.paused; }
     uint64_t renderHeldFrame(VkContext& vk, float dt, uint32_t swapImgIdx);
-    bool dumpFgMidForTest(VkContext& vk, uint32_t swapImgIdx) { return renderer_.copyFgMidToSwapchain(vk, swapImgIdx, hud_); }
+    bool dumpFgMidForTest(VkContext& vk, uint32_t swapImgIdx, int midIdx = 0) { return renderer_.copyFgMidToSwapchain(vk, swapImgIdx, midIdx, hud_); }
 
     void onPointerDown(int32_t pointerId, float x, float y);
     void onPointerMove(int32_t pointerId, float x, float y);
@@ -100,17 +100,19 @@ private:
     float timeSec_ = 0.0f, toastTimer_ = 0.0f;
     float lightningTimer_ = 4.5f, lightningFlash_ = 0.0f;
     float appliedResScale_ = 1.0f;
-    // Unclamped wall-clock FPS & FG half-frame pacing
+    float drsTimer_ = 0.0f;
+    // Unclamped wall-clock FPS & MFG 2x/3x/4x even-spaced present queue
     std::chrono::steady_clock::time_point lastWallTick_{};
     bool hasWallTick_ = false;
     double wallAccSec_ = 0.0;
     uint32_t presentCount_ = 0, realCount_ = 0;
     float lastRealDt_ = 0.016f;
     uint64_t lastRealFrameNs_ = 16666666ull;
+    uint64_t heldStepNs_ = 8333333ull;
     uint64_t nextHeldPresentNs_ = 0;
+    std::vector<int> heldQueue_; // slots: 1..2 = fgMid_[slot], -1 = fgImg_[fgCur_] (real frame!)
     bool qualityDirty_ = false;
     bool upscalerDirty_ = false;
-    bool pendingHeldFrame_ = false;
     bool resizeDirty_ = false;
     uint32_t pendingW_ = 1280, pendingH_ = 720;
 };

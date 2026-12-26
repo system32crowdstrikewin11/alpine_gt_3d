@@ -480,7 +480,23 @@ bool FfxAndSgsr::init(VkContext& vk, const PlatformIO& io, VkDescriptorSetLayout
             createPass(vk, io, "ffx_fi_compute_inpainting_pyramid.comp.spv", fiInpPyrB, pFiInpPyr_) &&
             createPass(vk, io, "ffx_fi_inpainting.comp.spv",
                 {b(0,SRV_T), b(1,SRV_T), b(2,SRV_T), b(3,SRV_T), b(7,UAV_T), b(8,CB), b(1000,SAMP_ONLY)}, pFiInp_);
-        APEX_LOGI("Official AMD FidelityFX Optical Flow v5 + Frame Interpolation ready=%d", fgReady_ ? 1 : 0);
+        if (fgReady_) {
+            VkDescriptorSetLayoutBinding mb[8]{};
+            for (uint32_t k = 0; k < 7; ++k) mb[k] = {k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+            mb[7] = {7, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+            VkDescriptorSetLayoutCreateInfo dci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            dci.bindingCount = 8; dci.pBindings = mb;
+            if (vkCreateDescriptorSetLayout(vk.device, &dci, nullptr, &pMfgInterp_.dsl) == VK_SUCCESS) {
+                VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
+                VkPipelineLayoutCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+                pci.setLayoutCount = 1; pci.pSetLayouts = &pMfgInterp_.dsl;
+                pci.pushConstantRangeCount = 1; pci.pPushConstantRanges = &pcr;
+                if (vkCreatePipelineLayout(vk.device, &pci, nullptr, &pMfgInterp_.pl) == VK_SUCCESS) {
+                    pMfgInterp_.pipe = vk.createComputePipeline(io, "mfg_interp.comp.spv", pMfgInterp_.pl);
+                }
+            }
+        }
+        APEX_LOGI("Official AMD FidelityFX Optical Flow v5 + Frame Interpolation ready=%d (MFG=%d)", fgReady_ ? 1 : 0, pMfgInterp_.pipe ? 1 : 0);
     } else {
         APEX_LOGW("FidelityFX FSR3/FG skipped: GPU missing required storage format / subgroup support");
     }
@@ -1011,7 +1027,18 @@ void FfxAndSgsr::recordFsr3FrameGen(VkCommandBuffer cmd, VkContext& vk,
                                     uint32_t renderW, uint32_t renderH, uint32_t outW, uint32_t outH,
                                     Vec2 jitterPx, float camFovV, float camNear, float camFar,
                                     float dtSec, bool reset) {
-    if (!fgReady_) return;
+    recordFsr3FrameGenMulti(cmd, vk, prevBackbuf, currBackbuf, depthIn, &outMid, 1,
+                            renderW, renderH, outW, outH, jitterPx, camFovV, camNear, camFar, dtSec, reset);
+}
+
+void FfxAndSgsr::recordFsr3FrameGenMulti(VkCommandBuffer cmd, VkContext& vk,
+                                         const GpuImage& prevBackbuf, const GpuImage& currBackbuf,
+                                         const GpuImage& depthIn, GpuImage* outMids, int numInterps,
+                                         uint32_t renderW, uint32_t renderH, uint32_t outW, uint32_t outH,
+                                         Vec2 jitterPx, float camFovV, float camNear, float camFar,
+                                         float dtSec, bool reset) {
+    if (!fgReady_ || !outMids || numInterps <= 0) return;
+    numInterps = std::clamp(numInterps, 1, 3);
     const uint32_t slot = vk.frameIdx & 1u;
     auto eg = [&](GpuImage& im) {
         if (im.layout != VK_IMAGE_LAYOUT_GENERAL) {
@@ -1025,7 +1052,8 @@ void FfxAndSgsr::recordFsr3FrameGen(VkCommandBuffer cmd, VkContext& vk,
     }
     eg(ofScdHist_); eg(ofScdPrevHist_); eg(ofScdTemp_); eg(ofScdOut_); eg(ofConf_); eg(ofGlobalMot_);
     eg(fiRecDepthInterp_); eg(fiGameMvfX_); eg(fiGameMvfY_); eg(fiOfMvfX_); eg(fiOfMvfY_);
-    eg(fiDisocc_); eg(fiInpPyr_); eg(fiWorkOut_); eg(outMid);
+    eg(fiDisocc_); eg(fiInpPyr_); eg(fiWorkOut_);
+    for (int k = 0; k < numInterps; ++k) eg(outMids[k]);
     eg(fsrDilDepth_); eg(fsrDilMv_); eg(fsrRecPrevD_);
 
     if (reset) {
@@ -1332,64 +1360,94 @@ void FfxAndSgsr::recordFsr3FrameGen(VkCommandBuffer cmd, VkContext& vk,
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiDisocc_.pl,0,1,&ds_pFiDisocc_,0,nullptr);
         vkCmdDispatch(cmd,rGx,rGy,1); barrier(cmd);
     }
-    // FI Interpolate (official AMD frameinterpolation_pass!)
-    {
-        VkDescriptorSet ds_pFiPass_ = allocDs(vk.device, slot, pFiPass_.dsl);
-        std::vector<VkWriteDescriptorSet> ws; std::vector<VkDescriptorImageInfo> is; std::vector<VkDescriptorBufferInfo> bs;
-        writeImgB(ws,is,ds_pFiPass_,0,SRV_T,VK_NULL_HANDLE,fiGameMvfX_.view,GEN);
-        writeImgB(ws,is,ds_pFiPass_,1,SRV_T,VK_NULL_HANDLE,fiGameMvfY_.view,GEN);
-        writeImgB(ws,is,ds_pFiPass_,2,SRV_T,VK_NULL_HANDLE,fiOfMvfX_.view,GEN);
-        writeImgB(ws,is,ds_pFiPass_,3,SRV_T,VK_NULL_HANDLE,fiOfMvfY_.view,GEN);
-        writeImgB(ws,is,ds_pFiPass_,4,SRV_T,VK_NULL_HANDLE,prevBackbuf.view,prevBackbuf.layout);
-        writeImgB(ws,is,ds_pFiPass_,5,SRV_T,VK_NULL_HANDLE,currBackbuf.view,currBackbuf.layout);
-        writeImgB(ws,is,ds_pFiPass_,6,SRV_T,VK_NULL_HANDLE,fiDisocc_.view,GEN);
-        writeImgB(ws,is,ds_pFiPass_,7,SRV_T,VK_NULL_HANDLE,fiInpPyr_.view,GEN);
-        writeBufB(ws,bs,ds_pFiPass_,8,SRV_B,fiCounters_.buffer,16);
-        writeImgB(ws,is,ds_pFiPass_,9,UAV_T,VK_NULL_HANDLE,outMid.view,GEN);
-        writeBufB(ws,bs,ds_pFiPass_,10,CB,fiCb_[slot].buffer,sizeof(FiCB));
-        addFiS(ws,is,ds_pFiPass_);
-        flushWrites(vk.device,ws,is,bs);
-        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiPass_.pipe);
-        vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiPass_.pl,0,1,&ds_pFiPass_,0,nullptr);
-        vkCmdDispatch(cmd,oGx,oGy,1); barrier(cmd);
+    // FI Interpolate:
+    //  - 2x (numInterps=1, k=0) & center of 4x (numInterps=3, k=1): stock unmodified AMD ffx_fi_interpolate + inpainting (t=0.50)
+    //  - 3x (t=1/3, 2/3) & 4x sides (t=1/4, 3/4): mfg_interp.comp consuming AMD's real OF v5 + game MV field + disocc mask
+    for (int k = 0; k < numInterps; ++k) {
+        GpuImage& target = outMids[k];
+        bool useStockAmd = (numInterps == 1) || (numInterps == 3 && k == 1) || (pMfgInterp_.pipe == VK_NULL_HANDLE);
+        if (useStockAmd) {
+            {
+                VkDescriptorSet ds_pFiPass_ = allocDs(vk.device, slot, pFiPass_.dsl);
+                std::vector<VkWriteDescriptorSet> ws; std::vector<VkDescriptorImageInfo> is; std::vector<VkDescriptorBufferInfo> bs;
+                writeImgB(ws,is,ds_pFiPass_,0,SRV_T,VK_NULL_HANDLE,fiGameMvfX_.view,GEN);
+                writeImgB(ws,is,ds_pFiPass_,1,SRV_T,VK_NULL_HANDLE,fiGameMvfY_.view,GEN);
+                writeImgB(ws,is,ds_pFiPass_,2,SRV_T,VK_NULL_HANDLE,fiOfMvfX_.view,GEN);
+                writeImgB(ws,is,ds_pFiPass_,3,SRV_T,VK_NULL_HANDLE,fiOfMvfY_.view,GEN);
+                writeImgB(ws,is,ds_pFiPass_,4,SRV_T,VK_NULL_HANDLE,prevBackbuf.view,prevBackbuf.layout);
+                writeImgB(ws,is,ds_pFiPass_,5,SRV_T,VK_NULL_HANDLE,currBackbuf.view,currBackbuf.layout);
+                writeImgB(ws,is,ds_pFiPass_,6,SRV_T,VK_NULL_HANDLE,fiDisocc_.view,GEN);
+                writeImgB(ws,is,ds_pFiPass_,7,SRV_T,VK_NULL_HANDLE,fiInpPyr_.view,GEN);
+                writeBufB(ws,bs,ds_pFiPass_,8,SRV_B,fiCounters_.buffer,16);
+                writeImgB(ws,is,ds_pFiPass_,9,UAV_T,VK_NULL_HANDLE,target.view,GEN);
+                writeBufB(ws,bs,ds_pFiPass_,10,CB,fiCb_[slot].buffer,sizeof(FiCB));
+                addFiS(ws,is,ds_pFiPass_);
+                flushWrites(vk.device,ws,is,bs);
+                vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiPass_.pipe);
+                vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiPass_.pl,0,1,&ds_pFiPass_,0,nullptr);
+                vkCmdDispatch(cmd,oGx,oGy,1); barrier(cmd);
+            }
+            // FI Inpainting Pyramid + Inpainting -> final target in-place!
+            vkCmdFillBuffer(cmd, fiCounters_.buffer, 0, 8, 0); barrier(cmd);
+            uint32_t iTg[2], iOff[2], iWg[2];
+            ffxSpdSetupLocal(iTg, iOff, iWg, outW, outH);
+            InpPyrCB ipcb{iWg[1], iWg[0], {iOff[0], iOff[1]}};
+            std::memcpy((uint8_t*)fiPyrCb_[slot].mapped + 256, &ipcb, sizeof(ipcb));
+            {
+                VkDescriptorSet ds_pFiInpPyr_ = allocDs(vk.device, slot, pFiInpPyr_.dsl);
+                std::vector<VkWriteDescriptorSet> ws; std::vector<VkDescriptorImageInfo> is; std::vector<VkDescriptorBufferInfo> bs;
+                writeImgB(ws,is,ds_pFiInpPyr_,0,SRV_T,VK_NULL_HANDLE,target.view,GEN);
+                writeBufB(ws,bs,ds_pFiInpPyr_,1,SRV_B,fiCounters_.buffer,16);
+                for (uint32_t m=0;m<13;++m) writeImgB(ws,is,ds_pFiInpPyr_,2+m,UAV_T,VK_NULL_HANDLE,fiInpViews_[m],GEN);
+                writeBufB(ws,bs,ds_pFiInpPyr_,15,CB,fiCb_[slot].buffer,sizeof(FiCB));
+                writeBufB(ws,bs,ds_pFiInpPyr_,16,CB,fiPyrCb_[slot].buffer,sizeof(InpPyrCB),256);
+                addFiS(ws,is,ds_pFiInpPyr_);
+                flushWrites(vk.device,ws,is,bs);
+                vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiInpPyr_.pipe);
+                vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiInpPyr_.pl,0,1,&ds_pFiInpPyr_,0,nullptr);
+                vkCmdDispatch(cmd,iTg[0],iTg[1],1); barrier(cmd);
+            }
+            {
+                VkDescriptorSet ds_pFiInp_ = allocDs(vk.device, slot, pFiInp_.dsl);
+                std::vector<VkWriteDescriptorSet> ws; std::vector<VkDescriptorImageInfo> is; std::vector<VkDescriptorBufferInfo> bs;
+                writeImgB(ws,is,ds_pFiInp_,0,SRV_T,VK_NULL_HANDLE,ofScdOut_.view,GEN);
+                writeImgB(ws,is,ds_pFiInp_,1,SRV_T,VK_NULL_HANDLE,fiInpPyr_.view,GEN);
+                writeImgB(ws,is,ds_pFiInp_,2,SRV_T,VK_NULL_HANDLE,currBackbuf.view,currBackbuf.layout);
+                writeImgB(ws,is,ds_pFiInp_,3,SRV_T,VK_NULL_HANDLE,currBackbuf.view,currBackbuf.layout);
+                writeImgB(ws,is,ds_pFiInp_,7,UAV_T,VK_NULL_HANDLE,target.view,GEN);
+                writeBufB(ws,bs,ds_pFiInp_,8,CB,fiCb_[slot].buffer,sizeof(FiCB));
+                addFiS(ws,is,ds_pFiInp_);
+                flushWrites(vk.device,ws,is,bs);
+                vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiInp_.pipe);
+                vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiInp_.pl,0,1,&ds_pFiInp_,0,nullptr);
+                vkCmdDispatch(cmd,oGx,oGy,1); barrier(cmd);
+            }
+        } else {
+            float t = (float)(k + 1) / (float)(numInterps + 1);
+            const VkDescriptorType SAMP_C = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            VkDescriptorSet dsM = allocDs(vk.device, slot, pMfgInterp_.dsl);
+            std::vector<VkWriteDescriptorSet> ws; std::vector<VkDescriptorImageInfo> is; std::vector<VkDescriptorBufferInfo> bs;
+            writeImgB(ws,is,dsM,0,SAMP_C,sampPoint_,fiGameMvfX_.view,GEN);
+            writeImgB(ws,is,dsM,1,SAMP_C,sampPoint_,fiGameMvfY_.view,GEN);
+            writeImgB(ws,is,dsM,2,SAMP_C,sampPoint_,fiOfMvfX_.view,GEN);
+            writeImgB(ws,is,dsM,3,SAMP_C,sampPoint_,fiOfMvfY_.view,GEN);
+            writeImgB(ws,is,dsM,4,SAMP_C,sampLinear_,prevBackbuf.view,prevBackbuf.layout);
+            writeImgB(ws,is,dsM,5,SAMP_C,sampLinear_,currBackbuf.view,currBackbuf.layout);
+            writeImgB(ws,is,dsM,6,SAMP_C,sampLinear_,fiDisocc_.view,GEN);
+            writeImgB(ws,is,dsM,7,UAV_T,VK_NULL_HANDLE,target.view,GEN);
+            flushWrites(vk.device,ws,is,bs);
+            float pc[8] = {t, (float)renderW, (float)renderH, (float)outW,
+                           (float)outH, (float)ofVecW_[0], (float)ofVecH_[0], reset ? 1.0f : 0.0f};
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pMfgInterp_.pipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pMfgInterp_.pl, 0, 1, &dsM, 0, nullptr);
+            vkCmdPushConstants(cmd, pMfgInterp_.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
+            vkCmdDispatch(cmd, oGx, oGy, 1); barrier(cmd);
+        }
     }
-    // FI Inpainting Pyramid + Inpainting -> final outMid in-place!
-    vkCmdFillBuffer(cmd, fiCounters_.buffer, 0, 8, 0); barrier(cmd);
-    uint32_t iTg[2], iOff[2], iWg[2];
-    ffxSpdSetupLocal(iTg, iOff, iWg, outW, outH);
-    InpPyrCB ipcb{iWg[1], iWg[0], {iOff[0], iOff[1]}};
-    std::memcpy((uint8_t*)fiPyrCb_[slot].mapped + 256, &ipcb, sizeof(ipcb));
-    {
-        VkDescriptorSet ds_pFiInpPyr_ = allocDs(vk.device, slot, pFiInpPyr_.dsl);
-        std::vector<VkWriteDescriptorSet> ws; std::vector<VkDescriptorImageInfo> is; std::vector<VkDescriptorBufferInfo> bs;
-        writeImgB(ws,is,ds_pFiInpPyr_,0,SRV_T,VK_NULL_HANDLE,outMid.view,GEN);
-        writeBufB(ws,bs,ds_pFiInpPyr_,1,SRV_B,fiCounters_.buffer,16);
-        for (uint32_t m=0;m<13;++m) writeImgB(ws,is,ds_pFiInpPyr_,2+m,UAV_T,VK_NULL_HANDLE,fiInpViews_[m],GEN);
-        writeBufB(ws,bs,ds_pFiInpPyr_,15,CB,fiCb_[slot].buffer,sizeof(FiCB));
-        writeBufB(ws,bs,ds_pFiInpPyr_,16,CB,fiPyrCb_[slot].buffer,sizeof(InpPyrCB),256);
-        addFiS(ws,is,ds_pFiInpPyr_);
-        flushWrites(vk.device,ws,is,bs);
-        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiInpPyr_.pipe);
-        vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiInpPyr_.pl,0,1,&ds_pFiInpPyr_,0,nullptr);
-        vkCmdDispatch(cmd,iTg[0],iTg[1],1); barrier(cmd);
+    for (int k = 0; k < numInterps; ++k) {
+        vk.transitionImage(cmd, outMids[k].image, VK_IMAGE_ASPECT_COLOR_BIT, GEN, SRO, 0, 1, 0, 1);
+        outMids[k].layout = SRO;
     }
-    {
-        VkDescriptorSet ds_pFiInp_ = allocDs(vk.device, slot, pFiInp_.dsl);
-        std::vector<VkWriteDescriptorSet> ws; std::vector<VkDescriptorImageInfo> is; std::vector<VkDescriptorBufferInfo> bs;
-        writeImgB(ws,is,ds_pFiInp_,0,SRV_T,VK_NULL_HANDLE,ofScdOut_.view,GEN);
-        writeImgB(ws,is,ds_pFiInp_,1,SRV_T,VK_NULL_HANDLE,fiInpPyr_.view,GEN);
-        writeImgB(ws,is,ds_pFiInp_,2,SRV_T,VK_NULL_HANDLE,currBackbuf.view,currBackbuf.layout);
-        writeImgB(ws,is,ds_pFiInp_,3,SRV_T,VK_NULL_HANDLE,currBackbuf.view,currBackbuf.layout);
-        writeImgB(ws,is,ds_pFiInp_,7,UAV_T,VK_NULL_HANDLE,outMid.view,GEN);
-        writeBufB(ws,bs,ds_pFiInp_,8,CB,fiCb_[slot].buffer,sizeof(FiCB));
-        addFiS(ws,is,ds_pFiInp_);
-        flushWrites(vk.device,ws,is,bs);
-        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiInp_.pipe);
-        vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pFiInp_.pl,0,1,&ds_pFiInp_,0,nullptr);
-        vkCmdDispatch(cmd,oGx,oGy,1); barrier(cmd);
-    }
-    vk.transitionImage(cmd, outMid.image, VK_IMAGE_ASPECT_COLOR_BIT, GEN, SRO, 0, 1, 0, 1);
-    outMid.layout = SRO;
 }
 
 void FfxAndSgsr::destroy(VkContext& vk) {
@@ -1402,7 +1460,7 @@ void FfxAndSgsr::destroy(VkContext& vk) {
     destroyPass(vk, pOfAdv_); destroyPass(vk, pOfFilt_); destroyPass(vk, pOfScale_);
     destroyPass(vk, pFiSetup_); destroyPass(vk, pFiRecPrevD_); destroyPass(vk, pFiRecDil_); destroyPass(vk, pFiGameMvf_);
     destroyPass(vk, pFiGamePyr_); destroyPass(vk, pFiOfMvf_); destroyPass(vk, pFiDisocc_); destroyPass(vk, pFiPass_);
-    destroyPass(vk, pFiInpPyr_); destroyPass(vk, pFiInp_);
+    destroyPass(vk, pFiInpPyr_); destroyPass(vk, pFiInp_); destroyPass(vk, pMfgInterp_);
 
     for (int i = 0; i < 2; ++i) {
         vk.destroyBuffer(sgsrCb_[i]); vk.destroyBuffer(fsrCb_[i]); vk.destroyBuffer(fsrSpdCb_[i]); vk.destroyBuffer(fsrRcasCb_[i]);

@@ -154,12 +154,14 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
         // ---- TITLE SCREEN ----
         pushText(24, 20, 4.4f, "APEX PASS", {0.0f,0.0f,0.0f,0.52f});
         pushText(22, 18, 4.4f, "APEX PASS", {1,1,1,0.99f});
-        const char* sub = hs.rtSupported ? "ALPINE GT * HW-RT + FSR3.1.4 + SGSR2" : (hs.computeSupported ? "ALPINE GT * WORLD CS-RT + FSR3.1.4 + SGSR2" : "ALPINE HIGHWAY GT * VULKAN ULTRA");
+        const char* sub = hs.ptSupported ? "ALPINE GT * PT + HW-RT + FSR3.1.4 + SGSR2"
+                        : (hs.rtSupported ? "ALPINE GT * HW-RT + FSR3.1.4 + SGSR2"
+                        : (hs.computeSupported ? "ALPINE GT * WORLD CS-RT + FSR3.1.4 + SGSR2" : "ALPINE HIGHWAY GT * VULKAN ULTRA"));
         pushText(25.5f, 63.5f, 1.50f, sub, {0.0f,0.0f,0.0f,0.50f});
         pushText(24, 62, 1.50f, sub, {0.95f,0.97f,1.0f,0.94f});
 
         if (!hs.garageOpen) {
-            bool showFgFps = hs.frameGenOn && hs.fgCapable;
+            bool showFgFps = hs.fgMult >= 2 && hs.fgCapable;
             float fw = showFgFps ? 108.0f : 78.0f;
             if (showFgFps) {
                 std::snprintf(buf, sizeof(buf), "%d/%d FPS", (int)std::round(hs.fps), (int)std::round(hs.baseFps));
@@ -170,12 +172,13 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
             pushText(W - fw - 18.0f, 27, 1.24f, buf, showFgFps ? Vec4{0.48f,1.0f,0.78f,1.0f} : Vec4{0.92f,0.95f,0.99f,0.94f}, true, fw);
             pushButton(W - fw - 110.0f, 18, 86, 30, hs.paused ? "RESUME" : "PHOTO", hs.paused, UIAction::TogglePause);
             // Compact hardware toggles right under top-right controls
-            pushButton(W - 84.0f,  54, 66, 26, hs.vrrOn ? "VRR:ON" : "VRR:0", hs.vrrOn, UIAction::ToggleVrr, 0, cyan);
-            pushButton(W - 154.0f, 54, 66, 26, hs.vrsOn ? "VRS:ON" : "VRS:0", hs.vrsOn, UIAction::ToggleVrs, 0, emerald);
-            pushButton(W - 234.0f, 54, 76, 26, hs.halfResAoRefl ? "AO/R:H" : "AO/R:F", hs.halfResAoRefl, UIAction::ToggleHalfResAoRefl, 0, amber);
+            pushButton(W - 82.0f,  54, 64, 26, hs.vrrOn ? "VRR:ON" : "VRR:0", hs.vrrOn, UIAction::ToggleVrr, 0, cyan);
+            pushButton(W - 150.0f, 54, 64, 26, hs.vrsOn ? "VRS:ON" : "VRS:0", hs.vrsOn, UIAction::ToggleVrs, 0, emerald);
+            pushButton(W - 226.0f, 54, 72, 26, hs.halfResAoRefl ? "AO/R:H" : "AO/R:F", hs.halfResAoRefl, UIAction::ToggleHalfResAoRefl, 0, amber);
+            pushButton(W - 296.0f, 54, 66, 26, hs.drsOn ? "DRS:ON" : "DRS:0", hs.drsOn, UIAction::ToggleDrs, 0, cyan);
         }
 
-        // Bottom glass config bar (packed cleanly with RT, Upscaler, Res Scale, FG, Weather & Showcase Location)
+        // Bottom glass config bar (packed cleanly with RT/PT, Upscaler, Res Scale, MFG 2x-4x, Weather & Showcase Location)
         float cw = std::min(830.0f, W - 218.0f), ch = 128.0f, cx = 14.0f, cy = H - ch - 14.0f;
         pushRect(cx, cy, cw, ch, {0.03f,0.05f,0.09f,0.76f}, 14.0f, 1.1f, 0.28f);
         pushText(cx + 10, cy + 9, 1.05f, "MODE", {0.72f,0.78f,0.88f,0.88f});
@@ -204,14 +207,17 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
                      hs.paintIdx == pi ? 2.5f : 1.0f, hs.paintIdx == pi ? 0.96f : 0.40f);
             hits_.push_back({sx * s, sy * s, 22.0f * s, 22.0f * s, UIAction::SelectPaint, pi});
         }
-        const char* rtLbl = hs.rtMode == 1 ? "RT: HW" : (hs.rtMode == 2 ? "RT: CS" : "RT: OFF");
+        const char* rtLbl = hs.rtMode == 3 ? "RT: PT" : (hs.rtMode == 1 ? "RT: HW" : (hs.rtMode == 2 ? "RT: CS" : "RT: OFF"));
+        char fgLbl[16];
+        if (hs.fgMult >= 2) std::snprintf(fgLbl, sizeof(fgLbl), "FG: %dX", hs.fgMult);
+        else std::strcpy(fgLbl, "FG: OFF");
         std::snprintf(buf, sizeof(buf), "RES:%d%%", (int)std::round(hs.resScale * 100.0f));
         char locBtn[32];
         std::snprintf(locBtn, sizeof(locBtn), "LOC:%s", locName);
         pushButton(cx + 178, cy + 78, 76, 34, rtLbl, hs.rtMode > 0, UIAction::ToggleRT, 0, emerald);
         pushButton(cx + 258, cy + 78, 88, 34, upNames[std::clamp(hs.upMode, 0, 2)], hs.upMode > 0, UIAction::CycleUpscaler, 0, emerald);
         pushButton(cx + 350, cy + 78, 80, 34, buf, hs.resScale < 0.99f, UIAction::CycleResScale, 0, cyan);
-        pushButton(cx + 434, cy + 78, 74, 34, hs.frameGenOn ? "FG: ON" : "FG: OFF", hs.frameGenOn, UIAction::ToggleFG, 0, emerald);
+        pushButton(cx + 434, cy + 78, 74, 34, fgLbl, hs.fgMult >= 2, UIAction::ToggleFG, 0, emerald);
         pushButton(cx + 512, cy + 78, 116, 34, locBtn, hs.locIdx > 0, UIAction::CycleLocation, 0, cyan);
         pushButton(cx + 632, cy + 78, 74, 34, hs.cloudsOn ? "CLOUDS" : "NO CLD", hs.cloudsOn, UIAction::ToggleClouds);
         pushButton(cx + 710, cy + 78, 66, 34, hs.bgmMuted ? "BGM X" : "BGM", !hs.bgmMuted, UIAction::ToggleBgm);
@@ -262,9 +268,9 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
         topBtn(camNames[hs.camMode], 52, false, UIAction::CycleCam);
         topBtn("RST", 38, false, UIAction::Respawn);
 
-        // Compact second row for RT / Upscaler / Res Scale / FG / Weather / AO / live FPS badge
+        // Compact second row for RT/PT / Upscaler / Res Scale / MFG / Weather / AO / live FPS badge
         ax = W - 12.0f;
-        bool showFgFps = hs.frameGenOn && hs.fgCapable;
+        bool showFgFps = hs.fgMult >= 2 && hs.fgCapable;
         float fpsW = showFgFps ? 68.0f : 52.0f;
         if (showFgFps) {
             std::snprintf(buf, sizeof(buf), "%d/%d", (int)std::round(hs.fps), (int)std::round(hs.baseFps));
@@ -274,12 +280,15 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
         ax -= (fpsW + 4.0f);
         pushRect(ax, 47.0f, fpsW, 28.0f, showFgFps ? Vec4{0.02f,0.10f,0.08f,0.90f} : glass, 8.0f, 1.1f, showFgFps ? 0.55f : 0.24f);
         pushText(ax, 56.0f, 1.1f, buf, showFgFps ? Vec4{0.48f,1.0f,0.78f,1.0f} : cream, true, fpsW);
-        const char* rtS = hs.rtMode == 1 ? "RT:HW" : (hs.rtMode == 2 ? "RT:CS" : "RT:0");
+        const char* rtS = hs.rtMode == 3 ? "RT:PT" : (hs.rtMode == 1 ? "RT:HW" : (hs.rtMode == 2 ? "RT:CS" : "RT:0"));
+        char fgS[16];
+        if (hs.fgMult >= 2) std::snprintf(fgS, sizeof(fgS), "FG:%dX", hs.fgMult);
+        else std::strcpy(fgS, "FG:0");
         char resS[20];
         std::snprintf(resS, sizeof(resS), "R:%d%%", (int)std::round(hs.resScale * 100.0f));
         topBtn(hs.aoOn ? "AO" : "AO X", 42, hs.aoOn, UIAction::ToggleAO, amber, 47.0f);
         topBtn(wthNames[std::clamp(hs.weatherIdx, 0, 4)], 60, hs.weatherIdx > 0, UIAction::CycleWeather, cyan, 47.0f);
-        topBtn(hs.frameGenOn ? "FG:ON" : "FG:0", 52, hs.frameGenOn, UIAction::ToggleFG, emerald, 47.0f);
+        topBtn(fgS, 52, hs.fgMult >= 2, UIAction::ToggleFG, emerald, 47.0f);
         topBtn(resS, 54, hs.resScale < 0.99f, UIAction::CycleResScale, cyan, 47.0f);
         topBtn(upNames[std::clamp(hs.upMode, 0, 2)], 72, hs.upMode > 0, UIAction::CycleUpscaler, emerald, 47.0f);
         topBtn(rtS, 56, hs.rtMode > 0, UIAction::ToggleRT, emerald, 47.0f);
@@ -439,19 +448,22 @@ void HudRenderer::build(float realW, float realH, const HudSnapshot& hs, const C
             pushSlider(x2, y, colW, "NOS REGEN", tune.nitroRegen, 0.3f, 3.0f, buf, &tune.nitroRegen, false); y += 33.0f;
             std::snprintf(buf, sizeof(buf), "%d%%", (int)std::round(resScaleRef * 100.0f));
             pushSlider(dx + 14, y, dw - 28, "RES SCALE", resScaleRef, 0.50f, 1.00f, buf, &resScaleRef, false); y += 34.0f;
-            // Hardware rendering toggles: Half-Res AO/Refl (default ON), VRS (optional), VRR (optional)
-            pushButton(dx + 14, y, bw3, 27, hs.halfResAoRefl ? "AO/R: HALF" : "AO/R: FULL",
+            // Hardware rendering toggles: Half-Res AO/Refl, VRS, VRR, Adaptive DRS
+            float bw4 = (dw - 46.0f) / 4.0f;
+            pushButton(dx + 14, y, bw4, 27, hs.halfResAoRefl ? "AO/R:H" : "AO/R:F",
                        hs.halfResAoRefl, UIAction::ToggleHalfResAoRefl, 0, amber);
-            pushButton(dx + 20 + bw3, y, bw3, 27, hs.vrsOn ? "VRS: ON" : (hs.vrsSupported ? "VRS: OFF" : "VRS: N/A"),
+            pushButton(dx + 20 + bw4, y, bw4, 27, hs.vrsOn ? "VRS:ON" : (hs.vrsSupported ? "VRS:0" : "VRS:NA"),
                        hs.vrsOn, UIAction::ToggleVrs, 0, emerald);
-            pushButton(dx + 26 + bw3 * 2, y, bw3, 27, hs.vrrOn ? "VRR: ON" : "VRR: OFF",
+            pushButton(dx + 26 + bw4 * 2, y, bw4, 27, hs.vrrOn ? "VRR:ON" : "VRR:0",
                        hs.vrrOn, UIAction::ToggleVrr, 0, cyan);
+            pushButton(dx + 32 + bw4 * 3, y, bw4, 27, hs.drsOn ? "DRS:ON" : "DRS:0",
+                       hs.drsOn, UIAction::ToggleDrs, 0, cyan);
             y += 33.0f;
             pushRect(dx + 14, y, dw - 28, 38, {1,1,1,0.06f}, 8.0f, 1.0f, 0.16f);
             std::snprintf(buf, sizeof(buf), "RENDER %uX%u -> OUT %uX%u", hs.renderW, hs.renderH, hs.outW, hs.outH);
             pushText(dx + 22, y + 7, 1.04f, buf, cream);
-            std::snprintf(buf, sizeof(buf), "AO/R %uX%u * TEX: %s * FG: FSR3.1.4",
-                          hs.aoW, hs.aoH, hs.astcActive ? "ASTC 4X4" : "RGBA8");
+            std::snprintf(buf, sizeof(buf), "AO/R %uX%u * TEX: %s * FG: FSR3 %dX",
+                          hs.aoW, hs.aoH, hs.texFormatLabel.c_str(), hs.fgMult >= 2 ? hs.fgMult : 0);
             pushText(dx + 22, y + 22, 0.96f, buf, {0.72f,0.78f,0.88f,0.86f});
         }
     }

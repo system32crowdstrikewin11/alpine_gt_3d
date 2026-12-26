@@ -47,12 +47,14 @@ struct RenderState {
     bool aoOn = true;
     bool cloudsOn = true;
     bool rtOn = true;
-    int rtMode = 1;      // 0=OFF, 1=HW Ray Query, 2=Pure World-Space Compute RT
+    int rtMode = 1;      // 0=OFF, 1=HW Ray Query, 2=Pure World-Space Compute RT, 3=2-Bounce Temporal Hybrid Path Tracing
     bool ssrOn = true;
     int upMode = 0;      // 0=OFF (Native), 1=Real AMD FSR 3.1.4, 2=Real Qualcomm SGSR2 (3-pass CS)
     float resScale = 1.0f; // Independent internal render scale 0.50..1.00
-    bool frameGenOn = false; // Real AMD FidelityFX Optical Flow v5 + Frame Interpolation
-    bool halfResAoRefl = true; // Optional half-res AO & reflection passes (enabled by default!)
+    bool drsOn = false;    // Optional Adaptive Dynamic Resolution Scaling
+    int fgMult = 1;        // 1=OFF, 2=2x, 3=3x, 4=4x (Real AMD FSR 3.1.4 OF v5 + fractional-t MFG)
+    bool frameGenOn = false; // Convenience mirror (fgMult >= 2)
+    bool halfResAoRefl = true; // Optional half-res AO & reflection/PT passes (enabled by default!)
     bool vrsOn = false;        // Optional foveated VRS (VK_KHR_fragment_shading_rate)
     float frameDtSec = 0.016f; // Real elapsed frame dt for FSR 3.1.4 & OF v5 pacing
     float lightningFlash = 0.0f;
@@ -86,17 +88,19 @@ public:
                      const TextureSet& tex,
                      const HudRenderer& hud);
 
-    void renderGeneratedPresent(VkContext& vk, uint32_t swapImgIdx, const HudRenderer& hud);
+    void renderGeneratedPresent(VkContext& vk, uint32_t swapImgIdx, int slot, const HudRenderer& hud);
     bool hasValidFgMid() const { return fgValid_ && ffx_.fgReady(); }
-    bool copyFgMidToSwapchain(VkContext& vk, uint32_t swapImgIdx, const HudRenderer& hud);
+    bool copyFgMidToSwapchain(VkContext& vk, uint32_t swapImgIdx, int midIdx, const HudRenderer& hud);
 
     void markCubeDirty() { cubeDirty_ = true; prevValid_ = false; fgFrames_ = 0; fgValid_ = false; }
     bool rtReady() const { return rt_.ready(); }
+    bool ptReady() const { return rt_.ready() && pipePtTraceHw_ != VK_NULL_HANDLE; }
     bool computeReady() const { return computeReady_; }
     bool fsr3Ready() const { return ffx_.fsr3Ready(); }
     bool sgsr2Ready() const { return ffx_.sgsr2Ready(); }
     bool fgReady() const { return ffx_.fgReady() && fgValid_; }
     bool fgCapable() const { return ffx_.fgReady(); }
+    bool mfgCapable() const { return ffx_.mfgReady(); }
     bool vrsReady() const { return vrsAttSupported_ || vrsSupported_; }
     uint32_t lastSwapW() const { return outW_; }
     uint32_t lastSwapH() const { return outH_; }
@@ -146,7 +150,8 @@ private:
     uint32_t cloudW_ = 320, cloudH_ = 180, bW_ = 320, bH_ = 180, smapSz_ = 1536;
     static constexpr uint32_t kCubeSz = 256;
     uint32_t cubeMips_ = 1;
-    VkFormat hdrFmt_ = VK_FORMAT_R16G16B16A16_SFLOAT;
+    VkFormat hdrFmt_ = VK_FORMAT_R16G16B16A16_SFLOAT;      // RGBA16F (needs alpha / storage)
+    VkFormat hdrColorFmt_ = VK_FORMAT_R16G16B16A16_SFLOAT; // B10G11R11_UFLOAT_PACK32 when supported (50% less BW!)
     VkFormat gbufNormFmt_ = VK_FORMAT_R8G8B8A8_UNORM;
     bool computeReady_ = false;
     bool vrsSupported_ = false, vrsAttSupported_ = false;
@@ -161,10 +166,12 @@ private:
     GpuImage ssaoRaw_, blurH_, blurV_;
     GpuImage reflCol_, reflDepth_, ssrCol_;
     GpuImage rtReflRaw_, rtReflCol_;
+    GpuImage ptGiCol_, ptSpecHist_[2], ptGiHist_[2];
+    int ptPing_ = 0;
     GpuImage hdrCol_, hdrDepth_, vrsImg_;
     GpuImage cloudCol_, volCol_;
     GpuImage brightCol_, bloomH_, bloomV_;
-    GpuImage fgImg_[2], fgMid_;
+    GpuImage fgImg_[2], fgMid_[3];
     GpuImage envCube_, dummyCube_, dummyRefl_;
     VkImageView cubeFaceViews_[6]{};
     VkFramebuffer cubeFbs_[6]{};
@@ -173,7 +180,8 @@ private:
     // RenderPasses & Framebuffers
     VkRenderPass rpShadow_ = VK_NULL_HANDLE;
     VkRenderPass rpGbuf_ = VK_NULL_HANDLE;
-    VkRenderPass rpPost_ = VK_NULL_HANDLE;
+    VkRenderPass rpPost_ = VK_NULL_HANDLE;    // RGBA16F (SSAO, blur, SSR, cloud)
+    VkRenderPass rpHdrPost_ = VK_NULL_HANDLE; // B10G11R11 opaque post (volfog, bright, bloom)
     VkRenderPass rpHdrClear_ = VK_NULL_HANDLE;
     VkRenderPass rpHdrLoad_ = VK_NULL_HANDLE;
     VkRenderPass rpRefl_ = VK_NULL_HANDLE;
@@ -195,18 +203,20 @@ private:
     VkDescriptorSetLayout dslPost2_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslPost3_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslRtComp_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dslPtTrace_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslDenoise_ = VK_NULL_HANDLE;
 
     VkPipelineLayout plPbr_ = VK_NULL_HANDLE, plInst_ = VK_NULL_HANDLE;
     VkPipelineLayout plPbrRt_ = VK_NULL_HANDLE, plInstRt_ = VK_NULL_HANDLE;
     VkPipelineLayout plPost1_ = VK_NULL_HANDLE, plPost2_ = VK_NULL_HANDLE, plPost3_ = VK_NULL_HANDLE;
     VkPipelineLayout plShadow_ = VK_NULL_HANDLE, plGbuf_ = VK_NULL_HANDLE, plFx_ = VK_NULL_HANDLE, plUI_ = VK_NULL_HANDLE;
-    VkPipelineLayout plRtComp_ = VK_NULL_HANDLE, plRtCompHw_ = VK_NULL_HANDLE, plDenoise_ = VK_NULL_HANDLE;
+    VkPipelineLayout plRtComp_ = VK_NULL_HANDLE, plRtCompHw_ = VK_NULL_HANDLE, plPtTrace_ = VK_NULL_HANDLE, plDenoise_ = VK_NULL_HANDLE;
 
     GpuBuffer uboMainBuf_, uboReflBuf_, uboCubeBuf_[6];
     VkDescriptorSet dsUboMain_ = VK_NULL_HANDLE, dsUboRefl_ = VK_NULL_HANDLE, dsUboCube_[6]{};
 
     VkDescriptorSet dsPbrRoad_ = VK_NULL_HANDLE, dsPbrConc_ = VK_NULL_HANDLE, dsPbrRail_ = VK_NULL_HANDLE;
+    VkDescriptorSet dsPbrCity_ = VK_NULL_HANDLE, dsPbrJungle_ = VK_NULL_HANDLE, dsPbrAirport_ = VK_NULL_HANDLE;
     VkDescriptorSet dsPbrWhite_ = VK_NULL_HANDLE, dsPbrReflSafe_ = VK_NULL_HANDLE, dsPbrCubeSafe_ = VK_NULL_HANDLE;
     VkDescriptorSet dsInst_ = VK_NULL_HANDLE;
     VkDescriptorSet dsSky_ = VK_NULL_HANDLE, dsSsao_ = VK_NULL_HANDLE;
@@ -217,8 +227,8 @@ private:
     VkDescriptorSet dsBright_ = VK_NULL_HANDLE, dsBrightFsr_ = VK_NULL_HANDLE, dsBrightSgsr_ = VK_NULL_HANDLE;
     VkDescriptorSet dsBloomH_ = VK_NULL_HANDLE, dsBloomV_ = VK_NULL_HANDLE;
     VkDescriptorSet dsComp_ = VK_NULL_HANDLE, dsCompFsr_ = VK_NULL_HANDLE, dsCompSgsr_ = VK_NULL_HANDLE, dsUI_ = VK_NULL_HANDLE;
-    VkDescriptorSet dsBlitFg_[2]{}, dsBlitMid_ = VK_NULL_HANDLE;
-    VkDescriptorSet dsRtComp_ = VK_NULL_HANDLE, dsDenoise_ = VK_NULL_HANDLE;
+    VkDescriptorSet dsBlitFg_[2]{}, dsBlitMid_[3]{};
+    VkDescriptorSet dsRtComp_ = VK_NULL_HANDLE, dsPtTrace_[2]{}, dsDenoise_ = VK_NULL_HANDLE, dsPtDenoiseS_[2]{}, dsPtDenoiseG_[2]{};
 
     // Graphics Pipelines
     VkPipeline pipeShadow_ = VK_NULL_HANDLE, pipeShadowInst_ = VK_NULL_HANDLE;
@@ -241,6 +251,7 @@ private:
     // Compute Pipelines
     VkPipeline pipeRtReflHw_ = VK_NULL_HANDLE;
     VkPipeline pipeRtReflCs_ = VK_NULL_HANDLE;
+    VkPipeline pipePtTraceHw_ = VK_NULL_HANDLE;
     VkPipeline pipeRtDenoise_ = VK_NULL_HANDLE;
 
     Vec4 ssaoSamples_[24]{};
@@ -250,6 +261,7 @@ private:
     Vec3 prevCarPos_{0.0f, 0.0f, 0.0f};
     bool prevValid_ = false;
     int fgCur_ = 0;
+    int lastFgCount_ = 1;
     uint32_t fgFrames_ = 0;
     bool fgValid_ = false;
     bool cubeDirty_ = true;

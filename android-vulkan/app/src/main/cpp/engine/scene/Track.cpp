@@ -75,6 +75,9 @@ TrackData buildTrackData() {
         sp.isRiverBridge = false; // replaced with shallow flowing River Ford directly across highway!
         sp.isAnyBridge = sp.isBridge;
         sp.isTunnel = (sp.frac >= 0.455f && sp.frac <= 0.520f);
+        sp.isJungle = (sp.frac >= 0.215f && sp.frac <= 0.335f);
+        sp.isAirport = (sp.frac >= 0.355f && sp.frac <= 0.440f);
+        sp.isCity = (sp.frac >= 0.560f && sp.frac <= 0.715f);
     }
     return td;
 }
@@ -124,6 +127,9 @@ TrackQuery TrackData::queryTrackInterpolated(float x, float z) const {
     sp.isRiverBridge = false;
     sp.isAnyBridge = sp.isBridge;
     sp.isTunnel = a.isTunnel || b.isTunnel;
+    sp.isJungle = a.isJungle || b.isJungle;
+    sp.isAirport = a.isAirport || b.isAirport;
+    sp.isCity = a.isCity || b.isCity;
     sp.s = sInterp; sp.frac = sInterp / totalLen;
     return {i, std::sqrt(best.d2), sp};
 }
@@ -147,6 +153,9 @@ TrackSample TrackData::sampleAtS(float s) const {
     sp.isRiverBridge = false;
     sp.isAnyBridge = sp.isBridge;
     sp.isTunnel = a.isTunnel || b.isTunnel;
+    sp.isJungle = a.isJungle || b.isJungle;
+    sp.isAirport = a.isAirport || b.isAirport;
+    sp.isCity = a.isCity || b.isCity;
     sp.s = w; sp.frac = w / totalLen;
     return sp;
 }
@@ -212,7 +221,17 @@ float TrackData::getTerrainHeight(float x, float z, const TrackQuery* nearestPre
             h = lerpf(std::min(h, kLakeY - 1.8f), h, t);
         }
     } else if (!sp.isAnyBridge) {
-        if (d < 56.0f) {
+        if (sp.isAirport) {
+            float roadBase = sp.pos.y - 0.58f;
+            float tFlat = 1.0f - smoothstep(76.0f, 152.0f, d);
+            h = lerpf(h, roadBase, tFlat);
+            if (d < 78.0f) h = std::min(h, roadBase);
+        } else if (sp.isCity) {
+            float roadBase = sp.pos.y - 0.58f;
+            float tFlat = 1.0f - smoothstep(68.0f, 134.0f, d);
+            h = lerpf(h, roadBase, tFlat);
+            if (d < 70.0f) h = std::min(h, roadBase);
+        } else if (d < 56.0f) {
             float roadBase = sp.pos.y - 0.58f;
             float tFlat = 1.0f - smoothstep(kRoadHalfW + 11.0f, 48.0f, d);
             h = lerpf(h, roadBase, tFlat);
@@ -228,10 +247,13 @@ float TrackData::getTerrainHeight(float x, float z, const TrackQuery* nearestPre
 }
 
 const ShowcaseSpot kShowcaseSpots[kShowcaseCount] = {
-    {"START",   12.0f},
-    {"PLAZA",  255.0f},
-    {"FORD",   548.0f},
-    {"GALLERY",1510.0f},
+    {"START",     12.0f},
+    {"PLAZA",    255.0f},
+    {"FORD",     548.0f},
+    {"JUNGLE",   882.0f},
+    {"AIRPORT", 1276.0f},
+    {"GALLERY", 1510.0f},
+    {"CITY",    2037.0f},
     {"OVERLOOK",2680.0f},
 };
 
@@ -239,11 +261,10 @@ const char* TrackData::getLandmarkName(float frac) const {
     if (frac < 0.055f || frac > 0.95f) return "START STRAIGHT";
     if (frac >= 0.055f && frac <= 0.118f) return "MIRROR PLAZA";
     if (frac >= 0.156f && frac <= 0.196f) return "RIVER FORD";
-    if (frac < 0.24f) return "EAST FOOTHILLS";
-    if (frac < 0.36f) return "PINE CLIMB";
-    if (frac < 0.455f) return "ALPINE SUMMIT";
-    if (frac < 0.52f) return "ROCK GALLERY";
-    if (frac < 0.67f) return "WEST DESCENT";
+    if (frac >= 0.215f && frac <= 0.335f) return "JUNGLE TRAIL";
+    if (frac >= 0.355f && frac <= 0.440f) return "ALPINE AIRPORT";
+    if (frac >= 0.455f && frac <= 0.520f) return "ROCK GALLERY";
+    if (frac >= 0.560f && frac <= 0.715f) return "APEX CITY";
     if (frac < 0.775f) return "SWITCHBACK";
     if (frac >= 0.805f && frac <= 0.880f) return "GLASS OVERLOOK";
     if (frac < 0.915f) return "SKYLINE VIADUCT";
@@ -253,11 +274,16 @@ const char* TrackData::getLandmarkName(float frac) const {
 void WorldMeshes::releaseCpuData() {
     terrainMesh.releaseCpuData();
     roadMesh.releaseCpuData();
+    jungleRoadMesh.releaseCpuData();
+    airportRunwayMesh.releaseCpuData();
     concMesh.releaseCpuData();
     railMesh.releaseCpuData();
     lampPostMesh.releaseCpuData();
     showcaseChromeMesh.releaseCpuData();
     showcaseGlassMesh.releaseCpuData();
+    cityFacadeMesh.releaseCpuData();
+    cityPlazaMesh.releaseCpuData();
+    airportApronMesh.releaseCpuData();
 }
 
 void WorldMeshes::destroy(VkContext& vk) {
@@ -265,6 +291,8 @@ void WorldMeshes::destroy(VkContext& vk) {
     for (auto& ch : terrainChunks) vk.destroyMesh(ch.mesh);
     vk.destroyImage(terrainHeightTex);
     vk.destroyMesh(roadMesh);
+    vk.destroyMesh(jungleRoadMesh);
+    vk.destroyMesh(airportRunwayMesh);
     vk.destroyMesh(concMesh);
     vk.destroyMesh(railMesh);
     vk.destroyMesh(lampPostMesh);
@@ -272,6 +300,9 @@ void WorldMeshes::destroy(VkContext& vk) {
     vk.destroyMesh(showcaseChromeMesh);
     vk.destroyMesh(showcaseGlassMesh);
     vk.destroyMesh(showcaseGlowMesh);
+    vk.destroyMesh(cityFacadeMesh);
+    vk.destroyMesh(cityPlazaMesh);
+    vk.destroyMesh(airportApronMesh);
     vk.destroyMesh(lakeMesh);
     vk.destroyMesh(riverMesh);
     vk.destroyMesh(gateMesh);
@@ -308,13 +339,15 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
             g.addVert(p2, n, {1,1}, c); g.addVert(p3, n, {0,1}, c);
             g.addQuad(q, q+1, q+2, q+3);
         };
-        Vec3 X = ax * hx, Y = ay * hy, Z = az * hz;
+        // Enforce right-handed (ax, ay, bz) basis so all 6 faces wind outward CCW (det=+1)
+        Vec3 bz = (Vec3::dot(Vec3::cross(ax, ay), az) < 0.0f) ? (az * -1.0f) : az;
+        Vec3 X = ax * hx, Y = ay * hy, Z = bz * hz;
         emitFace(ax,         center+X-Y+Z, center+X-Y-Z, center+X+Y-Z, center+X+Y+Z);
         emitFace(ax * -1.0f, center-X-Y-Z, center-X-Y+Z, center-X+Y+Z, center-X+Y-Z);
         emitFace(ay,         center-X+Y+Z, center+X+Y+Z, center+X+Y-Z, center-X+Y-Z);
         emitFace(ay * -1.0f, center-X-Y-Z, center+X-Y-Z, center+X-Y+Z, center-X-Y+Z);
-        emitFace(az,         center-X-Y+Z, center+X-Y+Z, center+X+Y+Z, center+X+Y+Z);
-        emitFace(az * -1.0f, center+X-Y-Z, center-X-Y-Z, center-X+Y-Z, center+X+Y-Z);
+        emitFace(bz,         center-X-Y+Z, center+X-Y+Z, center+X+Y+Z, center-X+Y+Z);
+        emitFace(bz * -1.0f, center+X-Y-Z, center-X-Y-Z, center-X+Y-Z, center+X+Y-Z);
     };
 
     for (int i = 0; i < kTrackN; ++i) {
@@ -617,6 +650,178 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
         }
     }
 
+    // 5c) New Showcase Districts: OFF-ROAD JUNGLE, ALPINE AIRPORT & APEX CITY!
+    GeomBuilder jungleRoadG, airportRunwayG, airportApronG, cityFacadeG, cityPlazaG;
+    auto addTexturedOBB = [](GeomBuilder& g, const Vec3& center, const Vec3& ax, const Vec3& ay, const Vec3& az,
+                             float hx, float hy, float hz, const Vec3& c, float uScale, float vScale) {
+        auto emitFace = [&](const Vec3& n, const Vec3& p0, const Vec3& p1, const Vec3& p2, const Vec3& p3, float fw, float fh) {
+            uint32_t q = (uint32_t)g.data.verts.size();
+            float us = fw * uScale, vs = fh * vScale;
+            g.addVert(p0, n, {0,0}, c); g.addVert(p1, n, {us,0}, c);
+            g.addVert(p2, n, {us,vs}, c); g.addVert(p3, n, {0,vs}, c);
+            g.addQuad(q, q+1, q+2, q+3);
+        };
+        // Enforce right-handed (ax, ay, bz) basis so all 6 faces wind outward CCW (det=+1)
+        Vec3 bz = (Vec3::dot(Vec3::cross(ax, ay), az) < 0.0f) ? (az * -1.0f) : az;
+        Vec3 X = ax * hx, Y = ay * hy, Z = bz * hz;
+        emitFace(ax,         center+X-Y+Z, center+X-Y-Z, center+X+Y-Z, center+X+Y+Z, hz*2, hy*2);
+        emitFace(ax * -1.0f, center-X-Y-Z, center-X-Y+Z, center-X+Y+Z, center-X+Y-Z, hz*2, hy*2);
+        emitFace(ay,         center-X+Y+Z, center+X+Y+Z, center+X+Y-Z, center-X+Y-Z, hx*2, hz*2);
+        emitFace(ay * -1.0f, center-X-Y-Z, center+X-Y-Z, center+X-Y+Z, center-X-Y+Z, hx*2, hz*2);
+        emitFace(bz,         center-X-Y+Z, center+X-Y+Z, center+X+Y+Z, center-X+Y+Z, hx*2, hy*2);
+        emitFace(bz * -1.0f, center+X-Y-Z, center-X-Y-Z, center-X+Y-Z, center+X+Y-Z, hx*2, hy*2);
+    };
+    auto addAirliner = [&](const Vec3& base, const Vec3& fwd, const Vec3& right, const Vec3& up) {
+        // Sleek twin-jet airliner (~28m long, ~26m wingspan) parked cleanly on apron!
+        addTexturedOBB(cityPlazaG, base + up * 3.0f, right, up, fwd, 1.85f, 1.95f, 12.5f, {0.94f, 0.95f, 0.98f}, 0.1f, 0.1f);
+        // Tapered nose cone & tail cone
+        addOBB(cityPlazaG, base + up * 2.7f + fwd * 13.8f, right, up, fwd, 1.35f, 1.35f, 2.2f, {0.92f, 0.94f, 0.97f});
+        addOBB(glassG,     base + up * 3.65f + fwd * 13.5f, right, up, fwd, 1.05f, 0.42f, 1.1f, {0.10f, 0.18f, 0.28f});
+        addOBB(cityPlazaG, base + up * 3.3f - fwd * 13.8f, right, up, fwd, 1.15f, 1.25f, 2.6f, {0.90f, 0.92f, 0.96f});
+        // Swept main wings
+        for (float s : {-1.0f, 1.0f}) {
+            Vec3 wDir = (right * s - fwd * 0.36f).normalized();
+            Vec3 wTan = Vec3::cross(up, wDir).normalized();
+            addOBB(chromeG, base + up * 2.25f + right * (s * 7.2f) - fwd * 1.4f, wDir, up, wTan, 6.8f, 0.18f, 1.65f, {0.88f, 0.91f, 0.95f});
+            // Turbofan engine pod under wing
+            addOBB(chromeG, base + up * 1.45f + right * (s * 4.4f) + fwd * 0.35f, right, up, fwd, 0.85f, 0.85f, 1.9f, {0.72f, 0.76f, 0.82f});
+            addOBB(glowG,   base + up * 2.25f + right * (s * 13.5f) - fwd * 3.7f, right, up, fwd, 0.22f, 0.22f, 0.22f, s > 0 ? Vec3{0.18f, 1.0f, 0.36f} : Vec3{1.0f, 0.18f, 0.12f});
+            // Horizontal stabilizer
+            addOBB(chromeG, base + up * 3.4f + right * (s * 3.1f) - fwd * 14.5f, wDir, up, wTan, 2.8f, 0.14f, 0.95f, {0.88f, 0.91f, 0.95f});
+        }
+        // Vertical tail fin (cyan/amber alpine airline livery!)
+        addOBB(cityPlazaG, base + up * 6.5f - fwd * 14.2f, right, up, fwd, 0.22f, 3.2f, 2.4f, {0.14f, 0.56f, 0.92f});
+        addOBB(glowG,      base + up * 9.8f - fwd * 15.2f, right, up, fwd, 0.22f, 0.22f, 0.22f, {1.0f, 0.66f, 0.16f});
+        // Landing gear struts
+        for (Vec3 gp : {base + fwd * 10.5f, base + right * -2.2f - fwd * 1.2f, base + right * 2.2f - fwd * 1.2f}) {
+            addOBB(chromeG, gp + up * 0.85f, right, up, fwd, 0.22f, 0.85f, 0.22f, {0.28f, 0.30f, 0.34f});
+        }
+        wm.extraProxies.push_back({base + up * 3.0f, {2.0f, 2.1f, 13.0f}, fwd, {0.92f, 0.94f, 0.98f}, 0.18f, 0.65f, 5.0f});
+    };
+
+    uint32_t cityRng = 91823u;
+    auto cRand = [&]() { cityRng = cityRng * 1664525u + 1013904223u; return (float)(cityRng & 0xFFFFFFu) / (float)0x1000000u; };
+
+    // A) Muddy Off-Road Jungle Rally Trail overlay + Mossy Temple Ruin Arches!
+    for (int i = 0; i < kTrackN; ++i) {
+        const auto& a = S[i];
+        const auto& b = S[(i + 1) % kTrackN];
+        if (!a.isJungle && !b.isJungle) continue;
+        float v0 = a.s / 14.0f, v1 = (i + 1 == kTrackN ? track.totalLen : b.s) / 14.0f;
+        uint32_t q = (uint32_t)jungleRoadG.data.verts.size();
+        jungleRoadG.addVert(a.pos + a.right * -kRoadHalfW + Vec3{0, 0.03f, 0}, a.up, {0, v0}, {1,1,1});
+        jungleRoadG.addVert(a.pos + a.right *  kRoadHalfW + Vec3{0, 0.03f, 0}, a.up, {1, v0}, {1,1,1});
+        jungleRoadG.addVert(b.pos + b.right *  kRoadHalfW + Vec3{0, 0.03f, 0}, b.up, {1, v1}, {1,1,1});
+        jungleRoadG.addVert(b.pos + b.right * -kRoadHalfW + Vec3{0, 0.03f, 0}, b.up, {0, v1}, {1,1,1});
+        jungleRoadG.addQuad(q, q+1, q+2, q+3);
+
+        // Weathered mossy ruin stone arches + wooden trail bollards across the jungle!
+        if (a.isJungle && i % 16 == 4) {
+            for (float s : {-1.0f, 1.0f}) {
+                Vec3 pil = a.pos + a.right * (s * (kRoadHalfW + 1.85f)) + Vec3{0, 4.2f, 0};
+                addOBB(cityPlazaG, pil, a.right, {0,1,0}, a.tan, 1.15f, 4.3f, 1.25f, {0.36f, 0.42f, 0.30f});
+            }
+            addOBB(cityPlazaG, a.pos + Vec3{0, 8.6f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW + 3.0f, 0.95f, 1.45f, {0.38f, 0.45f, 0.32f});
+            addOBB(glowG,      a.pos + Vec3{0, 7.62f, 0}, a.right, {0,1,0}, a.tan, 3.2f, 0.14f, 0.25f, {1.0f, 0.72f, 0.22f});
+        }
+    }
+
+    // B) Alpine International Airport: Runway overlay, flat concrete apron, Glass Terminal, ATC Tower, Hangar & 2 Parked Airliners!
+    for (int i = 0; i < kTrackN; ++i) {
+        const auto& a = S[i];
+        const auto& b = S[(i + 1) % kTrackN];
+        if (a.isAirport || b.isAirport) {
+            float v0 = a.s / 24.0f, v1 = (i + 1 == kTrackN ? track.totalLen : b.s) / 24.0f;
+            uint32_t q = (uint32_t)airportRunwayG.data.verts.size();
+            airportRunwayG.addVert(a.pos + a.right * -kRoadHalfW + Vec3{0, 0.032f, 0}, a.up, {0, v0}, {1,1,1});
+            airportRunwayG.addVert(a.pos + a.right *  kRoadHalfW + Vec3{0, 0.032f, 0}, a.up, {1, v0}, {1,1,1});
+            airportRunwayG.addVert(b.pos + b.right *  kRoadHalfW + Vec3{0, 0.032f, 0}, b.up, {1, v1}, {1,1,1});
+            airportRunwayG.addVert(b.pos + b.right * -kRoadHalfW + Vec3{0, 0.032f, 0}, b.up, {0, v1}, {1,1,1});
+            airportRunwayG.addQuad(q, q+1, q+2, q+3);
+
+            // Wide glowing blue/amber taxiway edge lights along airport section!
+            if (a.isAirport && i % 4 == 0) {
+                for (float s : {-1.0f, 1.0f}) {
+                    Vec3 lp = a.pos + a.right * (s * (kRoadHalfW + 0.65f)) + Vec3{0, 0.42f, 0};
+                    addOBB(glowG, lp, a.right, {0,1,0}, a.tan, 0.14f, 0.18f, 0.14f, s > 0 ? Vec3{0.20f, 0.72f, 1.0f} : Vec3{1.0f, 0.72f, 0.16f});
+                }
+            }
+        }
+    }
+    {
+        TrackSample ap = track.sampleAtS(0.398f * track.totalLen);
+        float outSign = (ap.right.x * ap.pos.x + ap.right.z * ap.pos.z) >= 0 ? 1.0f : -1.0f;
+        Vec3 apOut = ap.right * outSign;
+        Vec3 apUp{0, 1, 0};
+        // Wide flat concrete apron slab flush at road level beside the highway
+        Vec3 apronC = ap.pos + apOut * 36.0f + Vec3{0, -0.08f, 0};
+        addTexturedOBB(airportApronG, apronC, apOut, apUp, ap.tan, 26.0f, 0.14f, 74.0f, {0.95f, 0.96f, 0.98f}, 0.04f, 0.035f);
+        // Glass Airport Terminal Building facing the road (huge RT/PT reflection wall!)
+        Vec3 termC = ap.pos - apOut * 22.0f + Vec3{0, 6.0f, 0};
+        addTexturedOBB(cityFacadeG, termC, apOut, apUp, ap.tan, 9.5f, 6.0f, 28.0f, {0.90f, 0.95f, 1.0f}, 0.055f, 0.08f);
+        addOBB(glassG, termC + apOut * 9.6f, apOut, apUp, ap.tan, 0.18f, 5.2f, 26.5f, {0.72f, 0.86f, 0.96f});
+        addOBB(chromeG, termC + apUp * 6.4f, apOut, apUp, ap.tan, 12.2f, 0.65f, 30.5f, {0.95f, 0.96f, 1.0f});
+        addOBB(glowG, termC + apOut * 11.8f + apUp * 5.8f, apOut, apUp, ap.tan, 0.18f, 0.25f, 28.0f, {0.22f, 0.88f, 1.0f});
+        wm.extraProxies.push_back({termC, {9.8f, 6.2f, 28.5f}, ap.tan, {0.72f, 0.86f, 0.96f}, 0.05f, 0.90f, 4.0f});
+
+        // Tall ATC Control Tower with cantilevered glass observation cab + pulsing red/amber beacon
+        Vec3 towBase = ap.pos - apOut * 24.0f + ap.tan * 38.0f;
+        addOBB(cityPlazaG, towBase + apUp * 16.0f, apOut, apUp, ap.tan, 2.8f, 16.0f, 2.8f, {0.82f, 0.84f, 0.88f});
+        addOBB(glassG,     towBase + apUp * 34.5f, apOut, apUp, ap.tan, 5.4f, 2.6f, 5.4f, {0.66f, 0.86f, 0.96f});
+        addOBB(chromeG,    towBase + apUp * 37.5f, apOut, apUp, ap.tan, 6.2f, 0.45f, 6.2f, {0.94f, 0.96f, 1.0f});
+        addOBB(glowG,      towBase + apUp * 40.2f, apOut, apUp, ap.tan, 0.55f, 0.55f, 0.55f, {1.0f, 0.22f, 0.18f});
+        wm.extraProxies.push_back({towBase + apUp * 19.0f, {5.4f, 19.0f, 5.4f}, ap.tan, {0.80f, 0.86f, 0.92f}, 0.08f, 0.85f, 4.0f});
+
+        // Curved-roof steel Maintenance Hangar
+        Vec3 hanC = ap.pos + apOut * 48.0f - ap.tan * 36.0f;
+        addOBB(cityPlazaG, hanC + apUp * 6.5f, apOut, apUp, ap.tan, 12.0f, 6.5f, 16.0f, {0.72f, 0.75f, 0.80f});
+        addOBB(chromeG,    hanC + apUp * 13.4f, apOut, apUp, ap.tan, 13.0f, 0.85f, 16.8f, {0.88f, 0.90f, 0.94f});
+        addOBB(glowG,      hanC - apOut * 12.1f + apUp * 11.8f, apOut, apUp, ap.tan, 0.16f, 0.22f, 14.0f, {1.0f, 0.70f, 0.18f});
+
+        // Two parked sleek commercial Airliners right beside the runway!
+        addAirliner(ap.pos + apOut * 34.0f + ap.tan * 20.0f, ap.tan, apOut, apUp);
+        addAirliner(ap.pos + apOut * 36.0f - ap.tan * 18.0f, (ap.tan * -0.92f + apOut * -0.39f).normalized(),
+                    Vec3::cross(apUp, (ap.tan * -0.92f + apOut * -0.39f).normalized()).normalized(), apUp);
+    }
+
+    // C) Apex City Metropolis: 36 varied glass-curtain skyscrapers, setback towers, street-level glass lobbies & neon LED crowns!
+    for (int i = 0; i < kTrackN; i += 4) {
+        const auto& a = S[i];
+        if (!a.isCity) continue;
+        for (float side : {-1.0f, 1.0f}) {
+            if (cRand() < 0.20f) continue;
+            float distOut = kRoadHalfW + 10.5f + cRand() * 14.0f;
+            float bw = 7.5f + cRand() * 5.8f;
+            float bd = 8.0f + cRand() * 6.5f;
+            float bh = 18.0f + std::pow(cRand(), 0.85f) * 44.0f;
+            if (i % 12 == 0) bh += 24.0f; // hero skyline spires!
+            Vec3 bPos = a.pos + a.right * (side * (distOut + bw));
+            Vec3 tint = (cRand() > 0.5f) ? Vec3{0.84f, 0.91f, 0.98f} : Vec3{0.94f, 0.90f, 0.86f};
+            // Ground floor glossy mirror-glass lobby reflecting player car & traffic!
+            addOBB(glassG, bPos + Vec3{0, 3.4f, 0}, a.right, {0,1,0}, a.tan, bw + 0.15f, 3.4f, bd + 0.15f, {0.72f, 0.84f, 0.96f});
+            // Main textured skyscraper shaft
+            addTexturedOBB(cityFacadeG, bPos + Vec3{0, 6.8f + bh * 0.5f, 0}, a.right, {0,1,0}, a.tan,
+                           bw, bh * 0.5f, bd, tint, 0.058f, 0.045f);
+            // Setback upper tier + crown LED trim + roof beacon
+            float topY = 6.8f + bh;
+            addOBB(cityPlazaG, bPos + Vec3{0, topY + 0.65f, 0}, a.right, {0,1,0}, a.tan, bw + 0.35f, 0.65f, bd + 0.35f, {0.36f, 0.40f, 0.46f});
+            Vec3 neon = (side > 0) ? ((i % 8 == 0) ? Vec3{0.18f, 0.88f, 1.0f} : Vec3{1.0f, 0.62f, 0.18f})
+                                   : ((i % 8 == 0) ? Vec3{1.0f, 0.28f, 0.68f} : Vec3{0.34f, 0.95f, 0.72f});
+            addOBB(glowG, bPos + Vec3{0, topY + 1.35f, 0} + a.right * (-side * bw), a.right, {0,1,0}, a.tan, 0.22f, 0.35f, bd, neon);
+            if (bh > 42.0f) {
+                addTexturedOBB(cityFacadeG, bPos + Vec3{0, topY + 6.5f, 0}, a.right, {0,1,0}, a.tan, bw * 0.62f, 5.2f, bd * 0.62f, tint, 0.06f, 0.05f);
+                addOBB(chromeG, bPos + Vec3{0, topY + 17.5f, 0}, a.right, {0,1,0}, a.tan, 0.30f, 6.2f, 0.30f, {0.92f, 0.95f, 1.0f});
+                addOBB(glowG, bPos + Vec3{0, topY + 23.8f, 0}, a.right, {0,1,0}, a.tan, 0.45f, 0.45f, 0.45f, {1.0f, 0.20f, 0.16f});
+            }
+            wm.extraProxies.push_back({bPos + Vec3{0, (6.8f + bh) * 0.5f, 0}, {bw, (6.8f + bh) * 0.5f, bd}, a.tan, tint * 0.78f, 0.08f, 0.85f, 4.0f});
+        }
+        // Overhead highway neon gantry every 16 segments in City!
+        if (i % 16 == 0) {
+            addOBB(chromeG, a.pos + Vec3{0, 8.6f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW + 2.0f, 0.55f, 0.75f, {0.88f, 0.92f, 0.96f});
+            addOBB(glowG,   a.pos + Vec3{0, 7.98f, 0}, a.right, {0,1,0}, a.tan, kRoadHalfW - 0.8f, 0.12f, 0.22f, {0.20f, 0.88f, 1.0f});
+        }
+    }
+
     // 6) Checkpoint glowing arch quad
     GeomBuilder gateG;
     gateG.addVert({-kRoadHalfW, 0.0f, 0.0f}, {0,0,1}, {0,0}, {1,1,1});
@@ -633,6 +838,8 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
     const bool kc = vk.rtSupported;
     wm.terrainMesh = vk.uploadMesh(terrG.data, kc);
     wm.roadMesh = vk.uploadMesh(roadG.data, kc);
+    wm.jungleRoadMesh = vk.uploadMesh(jungleRoadG.data, kc);
+    wm.airportRunwayMesh = vk.uploadMesh(airportRunwayG.data, kc);
     wm.concMesh = vk.uploadMesh(concG.data, kc);
     wm.railMesh = vk.uploadMesh(railG.data, kc);
     wm.lampPostMesh = vk.uploadMesh(postG.data, kc);
@@ -640,6 +847,9 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
     wm.showcaseChromeMesh = vk.uploadMesh(chromeG.data, kc);
     wm.showcaseGlassMesh = vk.uploadMesh(glassG.data, kc);
     wm.showcaseGlowMesh = vk.uploadMesh(glowG.data, false);
+    wm.cityFacadeMesh = vk.uploadMesh(cityFacadeG.data, kc);
+    wm.cityPlazaMesh = vk.uploadMesh(cityPlazaG.data, kc);
+    wm.airportApronMesh = vk.uploadMesh(airportApronG.data, false);
     wm.lakeMesh = vk.uploadMesh(lakeG.data, false);
     wm.riverMesh = vk.uploadMesh(rivG.data, false);
     wm.gateMesh = vk.uploadMesh(gateG.data, false);

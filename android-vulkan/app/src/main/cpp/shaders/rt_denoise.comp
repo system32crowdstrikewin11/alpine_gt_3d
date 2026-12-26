@@ -12,6 +12,10 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     mat4 uReflVP;
 } g;
 
+layout(push_constant) uniform DenoisePush {
+    vec4 params; // x = stride (1.0 or 2.0), y = mode (0=refl, 1=diffuse GI)
+} pc;
+
 layout(set = 1, binding = 0) uniform sampler2D uRawRefl;
 layout(set = 1, binding = 1) uniform sampler2D uDepth;
 layout(set = 1, binding = 2) uniform sampler2D uNormal;
@@ -24,18 +28,23 @@ void main() {
 
     vec2 invSz = 1.0 / vec2(sz);
     vec2 uv = (vec2(px) + 0.5) * invSz;
+    float cD = texture(uDepth, uv).r;
+    if (cD >= 0.9998) {
+        imageStore(uOutDenoised, px, vec4(0.0));
+        return;
+    }
     vec4 centerN = texture(uNormal, uv);
-    float mask = centerN.a;
-    if (mask < 0.04) {
+    bool isGi = (pc.params.y > 0.5);
+    if (!isGi && centerN.a < 0.04) {
         imageStore(uOutDenoised, px, vec4(0.0));
         return;
     }
 
     vec3 cN = normalize(centerN.xyz * 2.0 - 1.0);
-    float cD = texture(uDepth, uv).r;
     vec4 cR = texture(uRawRefl, uv);
+    float stride = max(pc.params.x, 1.0);
 
-    // Premultiplied 3x3 edge-aware bilateral denoise (preserves crisp mirror reflections & zero black border halos!)
+    // Premultiplied 3x3 edge-aware bilateral / a-trous denoise (zero black border halos!)
     vec3 sumCol = cR.rgb * 0.38;
     float sumA = cR.a * 0.38;
     float wSum = 0.38;
@@ -44,14 +53,17 @@ void main() {
         ivec2(1,1), ivec2(-1,1), ivec2(1,-1), ivec2(-1,-1)
     );
     const float kW[8] = float[8](0.68, 0.68, 0.68, 0.68, 0.42, 0.42, 0.42, 0.42);
+    float nPow = isGi ? 8.0 : 16.0;
+    float dScale = isGi ? 650.0 : 1200.0;
     for (int i = 0; i < 8; ++i) {
-        vec2 suv = clamp(uv + vec2(offs[i]) * invSz, vec2(0.001), vec2(0.999));
-        vec4 sN = texture(uNormal, suv);
-        if (sN.a < 0.03) continue;
+        vec2 suv = clamp(uv + vec2(offs[i]) * stride * invSz, vec2(0.001), vec2(0.999));
         float sD = texture(uDepth, suv).r;
+        if (sD >= 0.9998) continue;
+        vec4 sN = texture(uNormal, suv);
+        if (!isGi && sN.a < 0.03) continue;
         float nDot = max(dot(cN, normalize(sN.xyz * 2.0 - 1.0)), 0.0);
         float dDiff = abs(sD - cD);
-        float w = kW[i] * pow(nDot, 16.0) * exp(-dDiff * 1200.0);
+        float w = kW[i] * pow(nDot, nPow) * exp(-dDiff * dScale);
         if (w > 0.002) {
             vec4 sR = texture(uRawRefl, suv);
             sumCol += sR.rgb * w;

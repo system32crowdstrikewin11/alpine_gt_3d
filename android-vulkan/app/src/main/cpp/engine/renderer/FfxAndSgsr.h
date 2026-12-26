@@ -19,6 +19,7 @@ public:
     bool sgsr2Ready() const { return sgsrReady_; }
     bool fsr3Ready() const { return fsrReady_; }
     bool fgReady() const { return fgReady_; }
+    bool mfgReady() const { return fgReady_ && pMfgInterp_.pipe != VK_NULL_HANDLE; }
 
     // Runs engine motion vector generator (RG16F FFX MV + RGBA8 SGSR2 dynamic-only velocity)
     void recordMotionVectors(VkCommandBuffer cmd, VkContext& vk, VkDescriptorSet dsUbo, const GpuImage& depthIn);
@@ -44,6 +45,16 @@ public:
                             uint32_t renderW, uint32_t renderH, uint32_t outW, uint32_t outH,
                             Vec2 jitterPx, float camFovV, float camNear, float camFar,
                             float dtSec, bool reset);
+
+    // Runs AMD OF v5 + FI setup/disocc ONCE, then generates numInterps (1=2x, 2=3x, 3=4x) frames into outMids[0..numInterps-1].
+    // Uses unmodified stock AMD ffx_fi_interpolate + inpainting for t=0.50 (2x & center of 4x), and fractional-t mfg_interp.comp
+    // consuming AMD's real game+OF vector fields & disocclusion mask for t=1/3, 2/3, 1/4, 3/4.
+    void recordFsr3FrameGenMulti(VkCommandBuffer cmd, VkContext& vk,
+                                 const GpuImage& prevBackbuf, const GpuImage& currBackbuf,
+                                 const GpuImage& depthIn, GpuImage* outMids, int numInterps,
+                                 uint32_t renderW, uint32_t renderH, uint32_t outW, uint32_t outH,
+                                 Vec2 jitterPx, float camFovV, float camNear, float camFar,
+                                 float dtSec, bool reset);
 
     const GpuImage& upscaledHdr() const { return activeOutIsSgsr_ ? sgsrOut_ : fsrOut_; }
     const GpuImage& sgsrOutput() const { return sgsrOut_; }
@@ -128,9 +139,10 @@ private:
     GpuImage fsrInter_;        // RGBA16F display (accumulate -> rcas)
     GpuImage fsrOut_;          // RGBA16F display
 
-    // Official AMD FidelityFX Optical Flow v5 (7 passes) + Frame Interpolation (10 passes)
+    // Official AMD FidelityFX Optical Flow v5 (7 passes) + Frame Interpolation (10 passes) + MFG fractional-t warper
     Pass pOfPrep_, pOfPyr_, pOfHist_, pOfDiv_, pOfAdv_, pOfFilt_, pOfScale_;
     Pass pFiSetup_, pFiRecPrevD_, pFiRecDil_, pFiGameMvf_, pFiGamePyr_, pFiOfMvf_, pFiDisocc_, pFiPass_, pFiInpPyr_, pFiInp_;
+    Pass pMfgInterp_;
     GpuBuffer ofCb_[2], ofSpdCb_[2], fiCb_[2], fiPyrCb_[2], fiCounters_;
     GpuImage ofInput_[2];      // R8_UINT display/2 w/ 7 mips (ping-pong)
     std::vector<VkImageView> ofInputViews_[2];

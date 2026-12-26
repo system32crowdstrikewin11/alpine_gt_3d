@@ -167,7 +167,10 @@ public:
     bool isAdreno = false;
     bool astcLdrSupported = false;
     bool astcDecodeModeExt = false;
+    bool bcSupported = false;
     bool etc2Supported = false;
+    bool b10g11r11Supported = false;
+    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     bool vrsSupported = false;           // VK_KHR_fragment_shading_rate pipeline rate
     bool vrsAttachmentSupported = false; // VK_KHR_fragment_shading_rate attachment rate (foveated)
     bool vrsNonTrivialOps = false;
@@ -197,6 +200,10 @@ public:
     bool initHeadless(uint32_t w, uint32_t h, bool enableValidation);
     void shutdown();
 
+    void loadPipelineCache(const std::string& path);
+    void savePipelineCache(const std::string& path) const;
+    const char* texFormatLabel() const;
+
     uint32_t findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags props) const;
     GpuBuffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props, bool hostMap = false);
     void destroyBuffer(GpuBuffer& buf);
@@ -216,6 +223,7 @@ public:
     void generateMipmaps(VkCommandBuffer cmd, GpuImage& img);
 
     GpuImage uploadTextureRGBA8(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb = false, bool mipmaps = true);
+    GpuImage uploadTextureAutoCompressed(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps = true);
     GpuImage uploadTextureAutoASTC(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps = true);
     GpuImage uploadTextureRGBA32F(const float* pixels, uint32_t w, uint32_t h, VkFormat fmt = VK_FORMAT_R32G32B32A32_SFLOAT);
     GpuMesh uploadMesh(const MeshData& data, bool keepCpu = false);
@@ -231,7 +239,8 @@ public:
                                   VkFormat depthFmt, bool hasDepth, VkImageLayout depthFinal,
                                   bool clearColor = true, bool clearDepth = true,
                                   VkImageLayout colorInit = VK_IMAGE_LAYOUT_UNDEFINED,
-                                  VkImageLayout depthInit = VK_IMAGE_LAYOUT_UNDEFINED);
+                                  VkImageLayout depthInit = VK_IMAGE_LAYOUT_UNDEFINED,
+                                  bool depthDontCare = false);
     VkRenderPass createRenderPassWithVrs(VkFormat colorFmt, VkFormat depthFmt, bool clearColor, bool clearDepth,
                                          VkImageLayout colorInit, VkImageLayout depthInit);
 

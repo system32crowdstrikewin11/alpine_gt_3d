@@ -62,7 +62,8 @@ layout(set = 1, binding = 7) uniform samplerCube uEnvCube;
 layout(set = 1, binding = 8) uniform sampler2D uRockNrmTex;
 layout(set = 1, binding = 9) uniform sampler2D uPlanarRefl;
 layout(set = 1, binding = 10) uniform sampler2D uNoiseTex;
-layout(set = 1, binding = 11) uniform sampler2D uRtReflTex; // denoised HW-RT or CS-RT reflection buffer!
+layout(set = 1, binding = 11) uniform sampler2D uRtReflTex; // denoised HW-RT / CS-RT / PT specular reflection buffer!
+layout(set = 1, binding = 12) uniform sampler2D uPtGiTex;   // denoised 2-bounce PT indirect diffuse GI buffer!
 
 #ifdef USE_RAY_QUERY
 struct RtMat {
@@ -219,7 +220,7 @@ vec3 rtTraceReflection(vec3 origin, vec3 dir, float rough, bool includePlayerCar
     int primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
     vec2 bary = rayQueryGetIntersectionBarycentricsEXT(rq, true);
     mat4x3 w2o = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
-    RtMat m = uRtMats.mats[clamp(id, 0, 383)];
+    RtMat m = uRtMats.mats[clamp(id, 0, 415)];
     uint i0 = uRtIdx.idxs[m.geomInfo.y + uint(primId) * 3u + 0u] + m.geomInfo.x;
     uint i1 = uRtIdx.idxs[m.geomInfo.y + uint(primId) * 3u + 1u] + m.geomInfo.x;
     uint i2 = uRtIdx.idxs[m.geomInfo.y + uint(primId) * 3u + 2u] + m.geomInfo.x;
@@ -422,12 +423,23 @@ void main() {
         vec3 rockCol = (rx * blend.x + ry * blend.y + rz * blend.z) * vec3(0.78, 0.77, 0.74);
         rockCol *= (0.93 + 0.07 * sin(vWPos.y * 0.22 + nMacro.a * 2.4));
 
-        float rockMask = smoothstep(0.80, 0.56, slope);
+        float rockMask = smoothstep(0.82, 0.54, slope);
+        float talusMask = smoothstep(0.88, 0.72, slope) * smoothstep(26.0, 62.0, h) * (1.0 - rockMask);
         float shoreMask = smoothstep(5.5, 0.5, h);
         float wetMask = smoothstep(2.1, 0.1, h);
         vec3 gravel = vec3(0.46, 0.43, 0.37) * (0.75 + 0.4 * gTex1.r) * mix(1.0, 0.58, wetMask);
+        // Geological horizontal strata bands & crevice darkening on alpine cliff faces
+        float strata = 0.84 + 0.16 * sin(h * 0.28 + nMacro.a * 4.2 + sin(vWPos.x * 0.015) * 2.1);
+        float strataTint = 0.5 + 0.5 * sin(h * 0.11 + nMacro.b * 3.0);
+        rockCol *= strata * mix(vec3(0.88, 0.84, 0.78), vec3(0.76, 0.79, 0.84), strataTint);
+        vec3 screeCol = vec3(0.44, 0.42, 0.39) * (0.70 + 0.50 * texture(uRockTex, vWPos.xz * 0.11).r);
 
-        float snowMask = smoothstep(118.0, 168.0, h + (macro - 0.5) * 34.0) * smoothstep(0.45, 0.74, slope);
+        // Regional Jungle floor shift (rich emerald/mossy tropical soil around east jungle basin!)
+        float jungleMask = smoothstep(210.0, 320.0, vWPos.x) * smoothstep(320.0, 180.0, vWPos.z) * smoothstep(-320.0, -140.0, vWPos.z) * (1.0 - rockMask);
+        vec3 jungleFloor = mix(gTex1, vec3(0.10, 0.22, 0.07), 0.55) * mix(vec3(0.72, 0.88, 0.58), vec3(0.45, 0.36, 0.24), smoothstep(0.55, 0.82, meadowVar));
+        grassCol = mix(grassCol, jungleFloor, jungleMask * 0.72);
+
+        float snowMask = smoothstep(112.0, 162.0, h + (macro - 0.5) * 34.0) * smoothstep(0.44, 0.72, slope);
         snowMask = max(snowMask, g.uWeatherParams.y * smoothstep(0.42, 0.72, slope));
         snowMaskOut = snowMask;
 
@@ -438,21 +450,49 @@ void main() {
         vec3 rockBump = vec3(0.0, nrx.y, nrx.x) * blend.x
                       + vec3(nry.x, 0.0, nry.y) * blend.y
                       + vec3(nrz.x, nrz.y, 0.0) * blend.z;
-        vec3 meadowBump = vec3((gTex1.g - 0.5) * 0.35, 0.0, (gTex2.g - 0.5) * 0.35);
-        float bumpStr = mix(0.28, 0.92, rockMask) * (1.0 - snowMask * 0.65) * detFade;
-        N = normalize(N + mix(meadowBump, rockBump, max(rockMask, shoreMask * 0.6)) * bumpStr);
+        vec3 meadowBump = vec3((gTex1.g - 0.5) * 0.38, 0.0, (gTex2.g - 0.5) * 0.38);
+        float bumpStr = mix(0.32, 0.96, rockMask) * (1.0 - snowMask * 0.65) * detFade;
+        N = normalize(N + mix(meadowBump, rockBump, max(rockMask, max(shoreMask * 0.6, talusMask * 0.5))) * bumpStr);
 
-        albedo = mix(grassCol, gravel, shoreMask * 0.85);
+        albedo = mix(grassCol, screeCol, talusMask * 0.68);
+        albedo = mix(albedo, gravel, shoreMask * 0.85);
         albedo = mix(albedo, rockCol, rockMask);
-        albedo = mix(albedo, vec3(0.88, 0.91, 0.95), snowMask);
+        albedo = mix(albedo, vec3(0.89, 0.92, 0.96), snowMask);
         albedo *= vCol;
-        float dryMeadowRough = mix(0.94, 0.82, meadowVar);
-        rough = mix(dryMeadowRough, 0.78, rockMask);
+        float dryMeadowRough = mix(0.94, 0.80, meadowVar);
+        rough = mix(dryMeadowRough, 0.78, max(rockMask, talusMask * 0.5));
         rough = mix(rough, 0.24, wetMask * (1.0 - rockMask * 0.35));
-        rough = mix(rough, 0.56, snowMask);
+        rough = mix(rough, 0.52, snowMask);
         metal = 0.0;
         clearcoat = 0.0;
-        vAo = mix(0.62, 1.0, smoothstep(-2.0, 14.0, h + slope * 12.0));
+        vAo = mix(0.60, 1.0, smoothstep(-2.0, 14.0, h + slope * 12.0)) * mix(1.0, 0.86, rockMask * (1.0 - strata));
+    } else if (matMode == 6) {
+        // City Glass-Curtain Skyscraper Facade (lit office windows at sunset/night + reflective glass + crisp mullions!)
+        vec4 fAlb = texture(uAlbedoTex, vUv);
+        float fRgh = texture(uRoughTex, vUv).r;
+        vec2 nXY = texture(uNormalTex, vUv).xy * 2.0 - 1.0;
+        vec3 dPdx = dFdx(vWPos), dPdy = dFdy(vWPos);
+        vec2 dUdx = dFdx(vUv), dUdy = dFdy(vUv);
+        vec3 tRaw = dPdx * dUdy.y - dPdy * dUdx.y;
+        float tLen2 = dot(tRaw, tRaw);
+        if (tLen2 > 1e-8) {
+            vec3 T = tRaw * inversesqrt(tLen2);
+            vec3 B = normalize(cross(N, T) + vec3(0.0, 1e-6, 0.0));
+            T = normalize(cross(B, N) + vec3(1e-6, 0.0, 0.0));
+            N = normalize(N + (T * nXY.x + B * nXY.y) * 0.45);
+        }
+        albedo = pow(max(fAlb.rgb, vec3(0.0)), vec3(1.45)) * vCol;
+        rough = clamp(fRgh, 0.05, 0.68);
+        bool isGlass = (rough < 0.20);
+        metal = isGlass ? 0.90 : 0.12;
+        clearcoat = isGlass ? 0.90 : 0.0;
+        float nightGlow = smoothstep(0.36, -0.04, sunDir.y) * 1.9 + 0.12;
+        if (isGlass) {
+            float luma = dot(fAlb.rgb, vec3(0.30, 0.59, 0.11));
+            float warmBias = fAlb.r - fAlb.b;
+            if (warmBias > 0.14 && luma > 0.25) emissive += vec3(1.0, 0.72, 0.36) * luma * nightGlow * 1.35;
+            else if (warmBias < -0.18 && luma > 0.22) emissive += vec3(0.28, 0.80, 1.0) * luma * nightGlow * 1.10;
+        }
     } else if (matMode == 2) {
         // Exact Web Automotive Metallic Clearcoat Paint (anti-aliased flake micro-shimmer)
         float NdotV = max(dot(N, V), 0.0);
@@ -674,25 +714,24 @@ void main() {
         rtAo = rtTraceAO(vWPos, N, matMode == 3);
     }
 #endif
-    // Single-tap denoised full-coverage true world-space HW-RT OR Compute-RT reflections (un-premultiplied = ZERO black halos!)
+    // Single-tap denoised full-coverage true world-space HW-RT / CS-RT / 2-Bounce PT reflections + PT indirect diffuse GI!
     if (g.uRtExtra.x > 0.5 && isCubePass < 0.5 && matMode != 1) {
         vec4 rtR = texture(uRtReflTex, suv);
         if (rtR.a > 0.03) {
             vec3 rtRgb = rtR.rgb / max(rtR.a, 0.04);
-            float isCarOrMetal = (matMode == 2 || matMode == 3 || metal > 0.45) ? 1.0 : 0.0;
+            float isCarOrMetal = (matMode == 2 || matMode == 3 || matMode == 6 || metal > 0.45) ? 1.0 : 0.0;
             float wetBoost = (matMode == 0) ? clamp(g.uWeatherParams.x * 0.90, 0.0, 0.90) : 0.0;
             float roadW = max(smoothstep(0.45, 0.10, rough) * 0.35, wetBoost * smoothstep(0.55, 0.08, rough));
             float reflWeight = mix(roadW, 0.96, isCarOrMetal) * smoothstep(0.03, 0.25, rtR.a);
             envSpec = mix(envSpec, rtRgb, reflWeight);
             if (clearcoat > 0.01) ccEnv = mix(ccEnv, rtRgb, clamp(smoothstep(0.03, 0.25, rtR.a) * 0.98, 0.0, 0.98));
         }
-    } else if (ssrActive > 0.5 && isCubePass < 0.5 && (matMode == 2 || matMode == 3 || (matMode == 0 && (rough < 0.55 || metal > 0.4)))) {
-        vec4 ssr = texture(uRtReflTex, suv);
-        if (ssr.a > 0.02) {
-            vec3 ssrRgb = ssr.rgb / max(ssr.a, 0.02);
-            float w = ssr.a * (matMode == 0 ? 0.45 : 0.60);
-            envSpec = mix(envSpec, ssrRgb, w);
-            if (clearcoat > 0.01) ccEnv = mix(ccEnv, ssrRgb, w);
+    }
+    if (g.uRtExtra.x > 2.5 && isCubePass < 0.5) {
+        vec4 gi = texture(uPtGiTex, suv);
+        if (gi.a > 0.03) {
+            vec3 giRgb = gi.rgb / max(gi.a, 0.03);
+            envDiff = mix(envDiff, giRgb * 0.95, clamp(gi.a * 0.80, 0.0, 0.80));
         }
     }
 

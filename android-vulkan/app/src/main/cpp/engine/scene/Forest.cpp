@@ -124,6 +124,8 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
         if (q.dist < kRoadHalfW + 7.5f) continue;
         if (q.sample.isTunnel && q.dist < 38.0f) continue;
         if (q.sample.isRiverFord && q.dist < 22.0f) continue;
+        if (q.sample.isAirport && q.dist < 78.0f) continue;
+        if (q.sample.isCity && q.dist < 42.0f) continue;
 
         float h = track.getTerrainHeight(x, z, &q);
         if (h < kLakeY + 1.4f || h > 112.0f) continue;
@@ -142,10 +144,10 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
         if (pines.size() >= 2200 && broads.size() >= 420) break;
     }
 
-    // Framing highway verge pines & aspens (sightline & sunset god-ray shafts!)
+    // Framing highway verge pines & aspens (skip Airport apron, City skyscrapers & Jungle palm trail!)
     for (int i = 0; i < kTrackN; i += 2) {
         const auto& sp = track.samples[i];
-        if (sp.isAnyBridge || sp.isTunnel || sp.isRiverFord) continue;
+        if (sp.isAnyBridge || sp.isTunnel || sp.isRiverFord || sp.isAirport || sp.isCity || sp.isJungle) continue;
         for (float side : {-1.0f, 1.0f}) {
             if (seededRand(rng) > 0.68f) continue;
             float distOut = kRoadHalfW + 7.5f + seededRand(rng) * 16.0f;
@@ -158,10 +160,34 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
         }
     }
 
+    // Dense Tropical Palm Trees & lush ferns along the Off-Road Jungle Rally Trail!
+    std::vector<InstanceData> palms;
+    palms.reserve(280);
+    for (int i = 0; i < kTrackN; ++i) {
+        const auto& sp = track.samples[i];
+        if (!sp.isJungle) continue;
+        for (float side : {-1.0f, 1.0f}) {
+            for (int k = 0; k < 2; ++k) {
+                float distOut = kRoadHalfW + (k == 0 ? (2.8f + seededRand(rng) * 6.5f) : (10.0f + seededRand(rng) * 26.0f));
+                float wx = sp.pos.x + sp.right.x * side * distOut + sp.tan.x * (seededRand(rng) - 0.5f) * 6.0f;
+                float wz = sp.pos.z + sp.right.z * side * distOut + sp.tan.z * (seededRand(rng) - 0.5f) * 6.0f;
+                float h = track.getTerrainHeight(wx, wz);
+                if (h < kLakeY + 0.5f) continue;
+                palms.push_back({wx, h - 0.25f, wz, 0.85f + seededRand(rng) * 0.78f, seededRand(rng) * kTwoPi, seededRand(rng), 0, 0});
+            }
+            if (seededRand(rng) < 0.75f) {
+                float sd = kRoadHalfW + 1.8f + seededRand(rng) * 10.0f;
+                float wx = sp.pos.x + sp.right.x * side * sd, wz = sp.pos.z + sp.right.z * side * sd;
+                float h = track.getTerrainHeight(wx, wz);
+                if (h > kLakeY + 0.4f) shrubs.push_back({wx, h - 0.08f, wz, 0.95f + seededRand(rng) * 1.15f, seededRand(rng) * kTwoPi, seededRand(rng), 0, 0});
+            }
+        }
+    }
+
     // Roadside shrubs
     for (int i = 0; i < kTrackN; ++i) {
         const auto& sp = track.samples[i];
-        if (sp.isAnyBridge || sp.isTunnel || sp.isRiverFord) continue;
+        if (sp.isAnyBridge || sp.isTunnel || sp.isRiverFord || sp.isAirport || sp.isCity) continue;
         for (float side : {-1.0f, 1.0f}) {
             if (seededRand(rng) > 0.38f) continue;
             float d = kRoadHalfW + 2.4f + seededRand(rng) * 9.5f;
@@ -193,9 +219,53 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
         }
         TrackQuery q = track.queryNearest(x, z);
         if (q.dist < kRoadHalfW + 2.8f) continue;
+        if (q.sample.isAirport && q.dist < 76.0f) continue;
+        if (q.sample.isCity && q.dist < 42.0f) continue;
         float h = track.getTerrainHeight(x, z, &q);
         if (h < kLakeY - 3.6f) continue;
         boulders.push_back({x, h - 0.25f, z, 0.9f + seededRand(rng)*2.4f, seededRand(rng)*kTwoPi, seededRand(rng), 0, 0});
+    }
+
+    // 4b) Tropical Palm Tree (curved leaning ringed trunk + 9 arching scalloped palm fronds!)
+    GeomBuilder palmTG, palmCG;
+    {
+        const int segs = 7, rings = 6;
+        float lean = 1.65f, H = 10.6f;
+        for (int r = 0; r <= rings; ++r) {
+            float t = (float)r / rings;
+            float cx = t * t * lean;
+            float cy = -0.35f + t * H;
+            float rad = lerpf(0.36f, 0.14f, t) * (1.0f + ((r % 2 == 0) ? 0.08f : -0.04f));
+            Vec3 col = Vec3::lerp({0.46f, 0.34f, 0.24f}, {0.58f, 0.44f, 0.32f}, t);
+            for (int i = 0; i <= segs; ++i) {
+                float u = (float)i / segs, a = u * kTwoPi;
+                palmTG.addVert({cx + std::cos(a) * rad, cy, std::sin(a) * rad}, {std::cos(a), 0.1f, std::sin(a)}, {u, t * 4.0f}, col);
+            }
+        }
+        for (int r = 0; r < rings; ++r) {
+            for (int i = 0; i < segs; ++i) {
+                uint32_t i0 = r * (segs + 1) + i;
+                palmTG.addQuad(i0, i0 + 1, i0 + segs + 2, i0 + segs + 1);
+            }
+        }
+        // 9 arching double-sided tropical palm fronds radiating from crown apex
+        Vec3 apex{lean, H - 0.2f, 0.0f};
+        for (int fi = 0; fi < 9; ++fi) {
+            float ang = (float)fi / 9.0f * kTwoPi + (fi % 2) * 0.18f;
+            float dx = std::cos(ang), dz = std::sin(ang);
+            float sx = -dz, sz = dx;
+            float len = 4.2f + (fi % 3) * 0.55f;
+            float rise = (fi % 2 == 0) ? 1.45f : 0.65f;
+            Vec3 cBase{0.08f, 0.28f, 0.06f}, cMid{0.14f, 0.42f, 0.09f}, cTip{0.22f, 0.50f, 0.11f};
+            uint32_t b = (uint32_t)palmCG.data.verts.size();
+            palmCG.addVert(apex + Vec3{sx * 0.16f, 0.0f, sz * 0.16f}, {0, 1, 0}, {0, 0}, cBase);
+            palmCG.addVert(apex - Vec3{sx * 0.16f, 0.0f, sz * 0.16f}, {0, 1, 0}, {1, 0}, cBase);
+            palmCG.addVert(apex + Vec3{dx * len * 0.48f + sx * 0.72f, rise, dz * len * 0.48f + sz * 0.72f}, {0, 0.9f, 0}, {0, 0.5f}, cMid);
+            palmCG.addVert(apex + Vec3{dx * len * 0.48f - sx * 0.72f, rise, dz * len * 0.48f - sz * 0.72f}, {0, 0.9f, 0}, {1, 0.5f}, cMid);
+            palmCG.addVert(apex + Vec3{dx * len, rise - 2.35f, dz * len}, {dx * 0.4f, 0.4f, dz * 0.4f}, {0.5f, 1.0f}, cTip);
+            palmCG.addQuad(b, b+1, b+3, b+2);
+            palmCG.addTri(b+2, b+3, b+4);
+        }
     }
 
     // 5) Lean low-poly LOD1 meshes (~12% triangles for trees > 135m away!)
@@ -261,6 +331,7 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
 
     buildChunks(pines, 3.8f, 15.2f, fm.pineChunks);
     buildChunks(broads, 4.2f, 9.6f, fm.broadChunks);
+    buildChunks(palms, 5.2f, 12.8f, fm.palmChunks);
     buildChunks(shrubs, 2.0f, 1.8f, fm.shrubChunks);
     buildChunks(boulders, 2.1f, 2.0f, fm.boulderChunks);
 
@@ -269,6 +340,8 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
     fm.pineCrown = vk.createInstancedMesh(pcG.data, pines, 0, kc);
     fm.broadTrunk = vk.createInstancedMesh(btG.data, broads, 0, false);
     fm.broadCrown = vk.createInstancedMesh(bcG.data, broads, 0, kc);
+    fm.palmTrunk = vk.createInstancedMesh(palmTG.data, palms, 0, false);
+    fm.palmCrown = vk.createInstancedMesh(palmCG.data, palms, 0, kc);
     fm.shrub = vk.createInstancedMesh(shG.data, shrubs, 0, false);
     fm.boulder = vk.createInstancedMesh(bdG.data, boulders, 0, kc);
     fm.pineTrunkLod1 = vk.uploadMesh(ptLod1.data, false);
@@ -277,6 +350,7 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
     fm.broadCrownLod1 = vk.uploadMesh(bcLod1.data, false);
     fm.pineInsts = std::move(pines);
     fm.broadInsts = std::move(broads);
+    fm.palmInsts = std::move(palms);
     fm.boulderInsts = std::move(boulders);
     fm.grassScratch.reserve(kMaxGrass);
     fm.grass = vk.createInstancedMesh(grG.data, {}, kMaxGrass, false);
@@ -287,6 +361,7 @@ void ForestMeshes::releaseCpuData() {
     pineTrunk.base.releaseCpuData();
     pineCrown.base.releaseCpuData();
     broadCrown.base.releaseCpuData();
+    palmCrown.base.releaseCpuData();
     boulder.base.releaseCpuData();
 }
 
@@ -312,6 +387,8 @@ void ForestMeshes::updateGrassRing(VkContext& vk, const TrackData& track, float 
             TrackQuery q = track.queryNearest(wx, wz);
             if (q.dist < kRoadHalfW + 1.0f) continue;
             if ((q.sample.isAnyBridge || q.sample.isRiverFord) && q.dist < 16.0f) continue;
+            if (q.sample.isAirport && q.dist < 68.0f) continue;
+            if (q.sample.isCity && q.dist < 32.0f) continue;
             float wy = track.getTerrainHeight(wx, wz, &q);
             if (wy < kLakeY + 0.65f || wy > 98.0f) continue;
             if (std::fabs(track.getTerrainHeight(wx + 1.4f, wz) - wy) > 0.85f) continue;
@@ -327,6 +404,8 @@ void ForestMeshes::destroy(VkContext& vk) {
     vk.destroyInstancedMesh(pineCrown);
     vk.destroyInstancedMesh(broadTrunk);
     vk.destroyInstancedMesh(broadCrown);
+    vk.destroyInstancedMesh(palmTrunk);
+    vk.destroyInstancedMesh(palmCrown);
     vk.destroyInstancedMesh(shrub);
     vk.destroyInstancedMesh(boulder);
     vk.destroyInstancedMesh(grass);

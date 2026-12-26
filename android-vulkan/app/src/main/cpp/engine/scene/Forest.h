@@ -17,6 +17,8 @@ struct ForestMeshes {
     GpuInstancedMesh pineCrown;
     GpuInstancedMesh broadTrunk;
     GpuInstancedMesh broadCrown;
+    GpuInstancedMesh palmTrunk;
+    GpuInstancedMesh palmCrown;
     GpuInstancedMesh shrub;
     GpuInstancedMesh boulder;
     GpuInstancedMesh grass;
@@ -29,11 +31,13 @@ struct ForestMeshes {
 
     std::vector<ForestChunk> pineChunks;
     std::vector<ForestChunk> broadChunks;
+    std::vector<ForestChunk> palmChunks;
     std::vector<ForestChunk> shrubChunks;
     std::vector<ForestChunk> boulderChunks;
 
     std::vector<InstanceData> pineInsts;
     std::vector<InstanceData> broadInsts;
+    std::vector<InstanceData> palmInsts;
     std::vector<InstanceData> boulderInsts;
     std::vector<InstanceData> grassScratch;
     int lastGX = 1000000000, lastGZ = 1000000000;

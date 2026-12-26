@@ -102,7 +102,7 @@ vec3 sampleSkyEnv(vec3 dir, float rough, vec3 sunDir, vec3 sunCol, float sunInt)
 
 vec3 shadeHit(int instId, int primId, vec2 bary, mat4x3 o2w, mat4x3 w2o, vec3 hitPos, vec3 rayDir,
               float hitT, uint mask, bool allowShadow, out vec3 outN, out float outMirrorFlag) {
-    RtMat m = uRtMats.mats[clamp(instId, 0, 383)];
+    RtMat m = uRtMats.mats[clamp(instId, 0, 415)];
     uint vOff = m.geomInfo.x;
     uint iOff = m.geomInfo.y;
     float kind = m.baseKind.w;
@@ -183,7 +183,7 @@ vec3 shadeHit(int instId, int primId, vec2 bary, mat4x3 o2w, mat4x3 w2o, vec3 hi
             albedo = textureLod(uRailAlb, uv, 0.0).rgb * vcol;
         }
     } else if (kind < 4.5) {
-        // Foliage crown (real scalloped pine/broadleaf vertex color + sun translucency!)
+        // Foliage crown (real scalloped pine/broadleaf/palm vertex color + sun translucency!)
         albedo = vcol;
         if (wSnow > 0.05) {
             albedo = mix(albedo, vec3(0.88, 0.92, 0.97), smoothstep(0.25, 0.78, N.y) * wSnow * 0.78);
@@ -191,6 +191,18 @@ vec3 shadeHit(int instId, int primId, vec2 bary, mat4x3 o2w, mat4x3 w2o, vec3 hi
     } else if (kind < 5.5) {
         // Bark or Boulder
         albedo = (flags > 5.5 ? textureLod(uBarkAlb, uv * 2.0, 0.0).rgb : textureLod(uRockAlb, uv * 1.5, 0.0).rgb) * vcol;
+    } else if (kind > 7.5) {
+        // City glass-curtain skyscraper facade -> authentic window glow reflected in cars & wet streets!
+        vec2 win = fract(uv * 2.0);
+        bool pane = (win.x > 0.12 && win.x < 0.88 && win.y > 0.18 && win.y < 0.86);
+        float nightGlow = smoothstep(0.35, -0.05, sunDir.y) * 1.8 + 0.30;
+        float h = fract(52.9829189 * fract(dot(floor(uv * 2.0), vec2(0.06711056, 0.00583715))));
+        vec3 winCol = h > 0.65 ? vec3(1.0, 0.78, 0.48) : (h < 0.25 ? vec3(0.28, 0.86, 1.0) : vec3(0.22, 0.34, 0.48));
+        albedo = pane ? winCol * 0.65 : vec3(0.55, 0.58, 0.62);
+        rough = pane ? 0.06 : 0.60;
+        metal = pane ? 0.90 : 0.05;
+        if (pane && (h > 0.72 || h < 0.18)) emissive += winCol * nightGlow * 0.80;
+        if (pane) outMirrorFlag = 0.65;
     } else {
         // Player GT or AI Traffic car! Authentic curved silhouette + paint + lamps!
         albedo = m.baseKind.rgb * (0.35 + 0.65 * vcol);

@@ -44,7 +44,7 @@ static GpuImage uploadGray(VkContext& vk, const std::vector<float>& g, uint32_t 
         uint8_t v = toU8(g[i]);
         px[i*4+0] = px[i*4+1] = px[i*4+2] = v; px[i*4+3] = 255;
     }
-    return vk.uploadTextureAutoASTC(px.data(), w, h, false, false, true);
+    return vk.uploadTextureAutoCompressed(px.data(), w, h, false, false, true);
 }
 
 // Compact crisp 5x7 ASCII font bitmap (chars 32..95)
@@ -149,6 +149,9 @@ void TextureSet::destroy(VkContext& vk) {
     vk.destroyImage(guardrail); vk.destroyImage(guardrailRgh);
     vk.destroyImage(terrain); vk.destroyImage(rock); vk.destroyImage(rockNrm);
     vk.destroyImage(bark); vk.destroyImage(barkNrm);
+    vk.destroyImage(cityAlb); vk.destroyImage(cityNrm); vk.destroyImage(cityRgh);
+    vk.destroyImage(jungleAlb); vk.destroyImage(jungleNrm);
+    vk.destroyImage(airportAlb); vk.destroyImage(airportNrm);
     vk.destroyImage(noise256); vk.destroyImage(flatNrm); vk.destroyImage(white);
     vk.destroyImage(fontAtlas);
 }
@@ -231,13 +234,13 @@ TextureSet buildProceduralTextures(VkContext& vk) {
 
                 // Tar-sealed hairline cracks (glossy dark bitumen seams!)
                 float crackNoise = std::fabs(pFbm(u + std::sin(v * kTwoPi) * 0.06f, v * 0.5f, 8, 71) - 0.50f);
-                float roughVal = clampf(212.0f - tireWear * 98.0f - oilBand * 48.0f + (hFine - 0.5f) * 26.0f + dustT * 28.0f, 64.0f, 250.0f);
-                if (hSparkle > 0.93f && !isShoulder) roughVal -= 26.0f;
+                float roughVal = clampf(216.0f - tireWear * 78.0f - oilBand * 36.0f + (hFine - 0.5f) * 20.0f + dustT * 24.0f, 96.0f, 250.0f);
+                if (hSparkle > 0.96f && !isShoulder) roughVal -= 14.0f;
                 if (crackNoise < 0.0055f && !isShoulder) {
                     float ct = 1.0f - crackNoise / 0.0055f;
                     R = lerpf(R, 26.0f, ct * 0.85f); G = lerpf(G, 26.0f, ct * 0.85f); B = lerpf(B, 29.0f, ct * 0.85f);
-                    roughVal = lerpf(roughVal, 74.0f, ct * 0.85f);
-                    hVal -= ct * 0.42f;
+                    roughVal = lerpf(roughVal, 88.0f, ct * 0.85f);
+                    hVal -= ct * 0.36f;
                 }
 
                 // Milled rumble strips on shoulder edge (sharp Sobel grooves!)
@@ -260,13 +263,13 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 if (whiteLine || laneDash) {
                     float w = (0.86f - tireWear * 0.16f) * (0.82f + 0.18f * chip);
                     R = lerpf(R, 238.0f, w); G = lerpf(G, 240.0f, w); B = lerpf(B, 244.0f, w);
-                    roughVal = lerpf(roughVal, 118.0f, w);
-                    hVal += 0.12f * w;
+                    roughVal = lerpf(roughVal, 128.0f, w);
+                    hVal += 0.10f * w;
                 } else if (centerAmber) {
                     float w = 0.90f * (0.86f + 0.14f * chip);
                     R = lerpf(R, 244.0f, w); G = lerpf(G, 178.0f, w); B = lerpf(B, 28.0f, w);
-                    roughVal = lerpf(roughVal, 114.0f, w);
-                    hVal += 0.12f * w;
+                    roughVal = lerpf(roughVal, 124.0f, w);
+                    hVal += 0.10f * w;
                 }
 
                 hmap[p] = hVal;
@@ -275,10 +278,10 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 rgh[idx+0] = rgh[idx+1] = rgh[idx+2] = rv; rgh[idx+3] = 255;
             }
         }
-        nrm = heightToSobelNormal(hmap, RW, RH, 1.55f);
-        ts.roadAlb = vk.uploadTextureAutoASTC(alb.data(), RW, RH, false, false, true);
-        ts.roadNrm = vk.uploadTextureAutoASTC(nrm.data(), RW, RH, false, true, true);
-        ts.roadRgh = vk.uploadTextureAutoASTC(rgh.data(), RW, RH, false, false, true);
+        nrm = heightToSobelNormal(hmap, RW, RH, 1.08f);
+        ts.roadAlb = vk.uploadTextureAutoCompressed(alb.data(), RW, RH, false, false, true);
+        ts.roadNrm = vk.uploadTextureAutoCompressed(nrm.data(), RW, RH, false, true, true);
+        ts.roadRgh = vk.uploadTextureAutoCompressed(rgh.data(), RW, RH, false, false, true);
     }
 
     // 4) Architectural Formwork Concrete (512x512 panel seams, tie-rod holes, weathering drip streaks, fine sand aggregate)
@@ -314,9 +317,9 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 rgh[p] = clampf((210.0f + (0.5f - n) * 46.0f + (fine - 0.5f) * 22.0f - drip * 0.008f * 255.0f + hole * 20.0f) / 255.0f, 0.58f, 0.96f);
             }
         }
-        ts.concrete = vk.uploadTextureAutoASTC(alb.data(), S, S, false, false, true);
+        ts.concrete = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
         auto nrm = heightToSobelNormal(hmap, S, S, 1.75f);
-        ts.concreteNrm = vk.uploadTextureAutoASTC(nrm.data(), S, S, false, true, true);
+        ts.concreteNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true);
         ts.concreteRgh = uploadGray(vk, rgh, S, S);
     }
 
@@ -351,7 +354,7 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 rgh[p] = clampf((78.0f + streak * 54.0f + grime + sp2 * 26.0f + (micro - 0.5f) * 14.0f + bolt * 36.0f) / 255.0f, 0.20f, 0.78f);
             }
         }
-        ts.guardrail = vk.uploadTextureAutoASTC(alb.data(), S, S, false, false, true);
+        ts.guardrail = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
         ts.guardrailRgh = uploadGray(vk, rgh, S, S);
     }
 
@@ -375,7 +378,7 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 alb[i+3] = 255;
             }
         }
-        ts.terrain = vk.uploadTextureAutoASTC(alb.data(), S, S, false, false, true);
+        ts.terrain = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
     }
 
     // 7) Fractured Striated Alpine Granite Rock + Lichen/Moss Seams (512x512 + crisp Sobel Normal)
@@ -400,9 +403,9 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 alb[i+3] = 255;
             }
         }
-        ts.rock = vk.uploadTextureAutoASTC(alb.data(), S, S, false, false, true);
+        ts.rock = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
         auto nrm = heightToSobelNormal(hmap, S, S, 2.25f);
-        ts.rockNrm = vk.uploadTextureAutoASTC(nrm.data(), S, S, false, true, true);
+        ts.rockNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true);
     }
 
     // 8) Deep Furrowed Alpine Conifer Bark (512x512 + deep Sobel Normal)
@@ -423,9 +426,131 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 alb[i+0] = toU8f(lum * 1.08f); alb[i+1] = toU8f(lum * 0.76f); alb[i+2] = toU8f(lum * 0.54f); alb[i+3] = 255;
             }
         }
-        ts.bark = vk.uploadTextureAutoASTC(alb.data(), S, S, false, false, true);
+        ts.bark = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
         auto nrm = heightToSobelNormal(hmap, S, S, 2.7f);
-        ts.barkNrm = vk.uploadTextureAutoASTC(nrm.data(), S, S, false, true, true);
+        ts.barkNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true);
+    }
+
+    // 9) Alpine City Glass-Curtain Skyscraper Facade (512x512 mullions, office panes, blinds, matte limestone spandrels!)
+    {
+        const uint32_t S = 512;
+        std::vector<uint8_t> alb(S * S * 4);
+        std::vector<float> hmap(S * S), rgh(S * S);
+        for (uint32_t y = 0; y < S; ++y) {
+            float v = (float)y / S;
+            for (uint32_t x = 0; x < S; ++x) {
+                float u = (float)x / S;
+                size_t p = y * S + x, i = p * 4;
+                int cellX = (int)(x / 32), cellY = (int)(y / 42);
+                int lx = (int)(x % 32), ly = (int)(y % 42);
+                bool mullion = (lx < 3 || lx >= 30 || ly < 4 || ly >= 39);
+                bool spandrel = (ly < 10 || ly >= 36);
+                float cellRnd = hash2((float)cellX * 3.17f + 5.71f, (float)cellY * 2.33f - 1.93f);
+                float floorRnd = hash2((float)cellY * 7.13f, 2.71f);
+                float n = pFbm(u, v, 8, 131);
+                if (mullion) {
+                    float lum = 52.0f + (n - 0.5f) * 16.0f;
+                    alb[i+0] = toU8f(lum * 0.92f); alb[i+1] = toU8f(lum * 0.98f); alb[i+2] = toU8f(lum * 1.12f);
+                    hmap[p] = 0.85f;
+                    rgh[p] = 0.52f;
+                } else if (spandrel) {
+                    float lum = 36.0f + (n - 0.5f) * 12.0f;
+                    alb[i+0] = toU8f(lum * 0.88f); alb[i+1] = toU8f(lum * 0.96f); alb[i+2] = toU8f(lum * 1.16f);
+                    hmap[p] = 0.60f;
+                    rgh[p] = 0.36f;
+                } else {
+                    // Sleek dark-sapphire reflective glass pane with occasional lit amber/cyan office suites
+                    float blind = (cellRnd > 0.35f && ly < 20) ? 0.65f : 1.0f;
+                    float litChance = cellRnd * 0.72f + floorRnd * 0.28f;
+                    float grad = 0.76f + 0.24f * ((float)ly / 42.0f);
+                    bool warm = litChance > 0.78f;
+                    bool cyanOffice = litChance < 0.14f;
+                    float R = (warm ? 176.0f : (cyanOffice ? 58.0f : 26.0f)) * blind * grad;
+                    float G = (warm ? 142.0f : (cyanOffice ? 118.0f : 42.0f)) * blind * grad;
+                    float B = (warm ? 92.0f  : (cyanOffice ? 158.0f : 68.0f)) * blind * grad;
+                    alb[i+0] = toU8f(R); alb[i+1] = toU8f(G); alb[i+2] = toU8f(B);
+                    hmap[p] = 0.12f + (n - 0.5f) * 0.03f;
+                    rgh[p] = 0.05f + 0.04f * n;
+                }
+                alb[i+3] = 255;
+            }
+        }
+        ts.cityAlb = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
+        auto nrm = heightToSobelNormal(hmap, S, S, 2.1f);
+        ts.cityNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true);
+        ts.cityRgh = uploadGray(vk, rgh, S, S);
+    }
+
+    // 10) Off-Road Jungle Rally Trail (512x512 damp red-earth mud, tire ruts, mossy edges, scattered river pebbles!)
+    {
+        const uint32_t S = 512;
+        std::vector<uint8_t> alb(S * S * 4);
+        std::vector<float> hmap(S * S);
+        for (uint32_t y = 0; y < S; ++y) {
+            float v = (float)y / S;
+            for (uint32_t x = 0; x < S; ++x) {
+                float u = (float)x / S;
+                size_t p = y * S + x, i = p * 4;
+                float n = pFbm(u, v, 8, 151);
+                float fine = pFbm(u, v, 32, 173);
+                float grit = hash2((float)x * 1.9f, (float)y * 2.1f);
+                // Dual tire ruts carved along lanes
+                float rut = std::max({
+                    std::exp(-std::pow((u - 0.27f) * 18.0f, 2.0f)),
+                    std::exp(-std::pow((u - 0.41f) * 18.0f, 2.0f)),
+                    std::exp(-std::pow((u - 0.59f) * 18.0f, 2.0f)),
+                    std::exp(-std::pow((u - 0.73f) * 18.0f, 2.0f))
+                });
+                float edgeMoss = smoothstep(0.18f, 0.02f, std::min(u, 1.0f - u)) * (0.55f + 0.45f * n);
+                float pebble = smoothstep(0.88f, 0.96f, grit) * (1.0f - rut * 0.5f);
+                float wet = smoothstep(0.50f, 0.85f, rut * (0.65f + 0.35f * n));
+                float R = lerpf(118.0f + (n - 0.5f) * 34.0f + (fine - 0.5f) * 18.0f, 68.0f, wet);
+                float G = lerpf(82.0f  + (n - 0.5f) * 26.0f + (fine - 0.5f) * 14.0f, 52.0f, wet);
+                float B = lerpf(54.0f  + (n - 0.5f) * 18.0f + (fine - 0.5f) * 10.0f, 36.0f, wet);
+                R = lerpf(R, 48.0f, edgeMoss); G = lerpf(G, 98.0f, edgeMoss); B = lerpf(B, 34.0f, edgeMoss);
+                R = lerpf(R, 146.0f, pebble * 0.7f); G = lerpf(G, 138.0f, pebble * 0.7f); B = lerpf(B, 122.0f, pebble * 0.7f);
+                alb[i+0] = toU8f(R); alb[i+1] = toU8f(G); alb[i+2] = toU8f(B); alb[i+3] = 255;
+                hmap[p] = 0.50f + (n - 0.5f) * 0.34f + (fine - 0.5f) * 0.20f - rut * 0.42f + pebble * 0.28f;
+            }
+        }
+        ts.jungleAlb = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
+        auto nrm = heightToSobelNormal(hmap, S, S, 1.95f);
+        ts.jungleNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true);
+    }
+
+    // 11) Mountain Airport Runway / Concrete Apron (512x512 expansion slabs, piano-key bars, yellow centerline & skid rubber!)
+    {
+        const uint32_t S = 512;
+        std::vector<uint8_t> alb(S * S * 4);
+        std::vector<float> hmap(S * S);
+        for (uint32_t y = 0; y < S; ++y) {
+            float v = (float)y / S;
+            for (uint32_t x = 0; x < S; ++x) {
+                float u = (float)x / S;
+                size_t p = y * S + x, i = p * 4;
+                float n = pFbm(u, v, 8, 193);
+                float fine = hash2((float)x * 1.4f, (float)y * 1.4f);
+                int sx = (int)(x % 128), sy = (int)(y % 128);
+                bool joint = (sx <= 1 || sy <= 1);
+                float skid = std::exp(-std::pow((u - 0.5f) * 5.2f, 2.0f)) * smoothstep(0.25f, 0.78f, pFbm(u * 6.0f, v * 0.5f, 4, 211)) * 24.0f;
+                float lum = clampf(96.0f + (n - 0.5f) * 26.0f + (fine - 0.5f) * 12.0f - (joint ? 24.0f : 0.0f) - skid, 44.0f, 165.0f);
+                float R = lum, G = lum * 1.00f, B = lum * 1.03f;
+                // Painted white runway edge & threshold dashes + amber/yellow taxi centerline!
+                bool edgeW = (std::fabs(u - 0.08f) < 0.012f || std::fabs(u - 0.92f) < 0.012f);
+                bool centerDash = (std::fabs(u - 0.50f) < 0.014f && fractf(v * 2.0f) < 0.52f);
+                bool taxiY = (std::fabs(u - 0.25f) < 0.008f || std::fabs(u - 0.75f) < 0.008f);
+                if (edgeW || centerDash) {
+                    R = lerpf(R, 240.0f, 0.90f); G = lerpf(G, 242.0f, 0.90f); B = lerpf(B, 246.0f, 0.90f);
+                } else if (taxiY) {
+                    R = lerpf(R, 246.0f, 0.92f); G = lerpf(G, 192.0f, 0.92f); B = lerpf(B, 34.0f, 0.92f);
+                }
+                alb[i+0] = toU8f(R); alb[i+1] = toU8f(G); alb[i+2] = toU8f(B); alb[i+3] = 255;
+                hmap[p] = 0.50f + (n - 0.5f) * 0.16f + (fine - 0.5f) * 0.08f - (joint ? 0.42f : 0.0f);
+            }
+        }
+        ts.airportAlb = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
+        auto nrm = heightToSobelNormal(hmap, S, S, 1.35f);
+        ts.airportNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true);
     }
 
     ts.fontAtlas = buildFontAtlas(vk);

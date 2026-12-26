@@ -11,6 +11,7 @@ set(ENGINE_SOURCES
     engine/vk/RtContext.cpp
     engine/assets/ProceduralTextures.cpp
     engine/assets/AstcEncoder.cpp
+    engine/assets/BcnEncoder.cpp
     engine/assets/ModelImporter.cpp
     engine/scene/Track.cpp
     engine/scene/Forest.cpp

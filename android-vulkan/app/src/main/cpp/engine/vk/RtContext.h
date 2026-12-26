@@ -43,7 +43,7 @@ public:
               const ForestMeshes& forest,
               const CarMeshes& carMeshes,
               const TextureSet& tex);
-    bool initProxyBuffer(VkContext& vk, const TrackData& track);
+    bool initProxyBuffer(VkContext& vk, const TrackData& track, const WorldMeshes& world);
     void destroy(VkContext& vk);
 
     void updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx,
@@ -67,11 +67,11 @@ private:
     void destroyBlas(VkContext& vk, BlasObj& b);
 
     bool ready_ = false;
-    uint32_t maxInstances_ = 384;
+    uint32_t maxInstances_ = 416;
     uint32_t proxyCount_ = 0;
     uint64_t tlasFrame_ = 0;
     Vec3 lastSortPos_{1e9f, 0.0f, 1e9f};
-    std::vector<uint32_t> cachedPineIdx_, cachedBroadIdx_, cachedBouldIdx_;
+    std::vector<uint32_t> cachedPineIdx_, cachedBroadIdx_, cachedPalmIdx_, cachedBouldIdx_;
     std::vector<RtProxyObj> staticShowcaseProxies_;
 
     PFN_vkCreateAccelerationStructureKHR fnCreateAs_ = nullptr;
@@ -82,9 +82,10 @@ private:
 
     BlasObj blasTerrain_, blasRoad_, blasConc_, blasRail_, blasLamp_;
     BlasObj blasShowcaseChrome_, blasShowcaseGlass_;
+    BlasObj blasCityFacade_, blasCityPlaza_, blasJungleRoad_, blasAirportRunway_;
     BlasObj blasCarBody_, blasCarTrim_, blasCarGlass_;
     BlasObj blasTraffic_;
-    BlasObj blasPineTrunk_, blasPineCrown_, blasBroadCrown_, blasBoulder_;
+    BlasObj blasPineTrunk_, blasPineCrown_, blasBroadCrown_, blasPalmCrown_, blasBoulder_;
 
     GpuBuffer matBuf_;
     GpuBuffer vertsBuf_;

@@ -139,7 +139,7 @@ bool RtContext::init(VkContext& vk,
     allVerts.reserve(120000 * 3);
     allIdx.reserve(240000);
 
-    // Build 15 static & prototype BLASes + pack real attributes into SSBOs for true barycentric RT shading!
+    // Build static & prototype BLASes + pack real attributes into SSBOs for true barycentric RT/PT shading!
     bool ok = buildBlas(vk, world.terrainMesh, blasTerrain_, allVerts, allIdx) &&
               buildBlas(vk, world.roadMesh, blasRoad_, allVerts, allIdx) &&
               buildBlas(vk, world.concMesh, blasConc_, allVerts, allIdx) &&
@@ -155,6 +155,12 @@ bool RtContext::init(VkContext& vk,
               buildBlas(vk, forest.pineCrown.base, blasPineCrown_, allVerts, allIdx) &&
               buildBlas(vk, forest.broadCrown.base, blasBroadCrown_, allVerts, allIdx) &&
               buildBlas(vk, forest.boulder.base, blasBoulder_, allVerts, allIdx);
+    // Optional district & palm BLASes (graceful if empty)
+    if (world.cityFacadeMesh.indexCount >= 3) buildBlas(vk, world.cityFacadeMesh, blasCityFacade_, allVerts, allIdx);
+    if (world.cityPlazaMesh.indexCount >= 3)  buildBlas(vk, world.cityPlazaMesh, blasCityPlaza_, allVerts, allIdx);
+    if (world.jungleRoadMesh.indexCount >= 3) buildBlas(vk, world.jungleRoadMesh, blasJungleRoad_, allVerts, allIdx);
+    if (world.airportRunwayMesh.indexCount >= 3) buildBlas(vk, world.airportRunwayMesh, blasAirportRunway_, allVerts, allIdx);
+    if (forest.palmCrown.base.indexCount >= 3) buildBlas(vk, forest.palmCrown.base, blasPalmCrown_, allVerts, allIdx);
     if (!ok) {
         APEX_LOGW("One or more BLAS builds failed; disabling RT.");
         destroy(vk);
@@ -188,7 +194,7 @@ bool RtContext::init(VkContext& vk,
     }
 
     // Create TLAS + Instance Buffer + Scratch Buffer per frame-in-flight
-    maxInstances_ = 384;
+    maxInstances_ = 416;
     instScratch_.reserve(maxInstances_);
     matScratch_.resize(maxInstances_);
 
@@ -301,7 +307,7 @@ bool RtContext::init(VkContext& vk,
     return true;
 }
 
-bool RtContext::initProxyBuffer(VkContext& vk, const TrackData& track) {
+bool RtContext::initProxyBuffer(VkContext& vk, const TrackData& track, const WorldMeshes& world) {
     if (proxyBuf_.buffer) return true;
     proxyScratch_.resize(kMaxProxyObjs);
     proxyBuf_ = vk.createBuffer(
@@ -311,11 +317,15 @@ bool RtContext::initProxyBuffer(VkContext& vk, const TrackData& track) {
     if (!proxyBuf_.buffer || !proxyBuf_.mapped) return false;
     std::memset(proxyBuf_.mapped, 0, sizeof(RtProxyObj) * kMaxProxyObjs);
 
-    // Pre-build static architectural Mirror Plaza / Rock Gallery / Glass Overlook OBB proxies for pure world-space CS-RT!
+    // Pre-build static architectural Mirror Plaza / Rock Gallery / Glass Overlook / City / Airport OBB proxies for CS-RT!
     staticShowcaseProxies_.clear();
     auto addP = [&](Vec3 pos, float rad, Vec3 ext, float kind, Vec3 col, float rough, Vec3 fwd, float metal) {
         staticShowcaseProxies_.push_back({{pos.x, pos.y, pos.z, rad}, {ext.x, ext.y, ext.z, kind}, {col.x, col.y, col.z, rough}, {fwd.x, fwd.y, fwd.z, metal}});
     };
+    for (const auto& ep : world.extraProxies) {
+        float r = std::max({ep.ext.x, ep.ext.y, ep.ext.z});
+        addP(ep.center, r, ep.ext, ep.kind, ep.col, ep.rough, ep.fwd, ep.metal);
+    }
     const auto& S = track.samples;
     for (int i = 0; i < kTrackN; ++i) {
         const auto& a = S[i];
@@ -455,7 +465,11 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
     pushInst(blasRail_,           idM, {0.95f, 0.96f, 0.98f}, 3.0f, 0.28f, 0.80f, 0.0f, 2);
     pushInst(blasLamp_,           idM, {0.42f, 0.44f, 0.48f}, 3.0f, 0.38f, 0.65f, 0.0f, 2);
     pushInst(blasShowcaseChrome_, idM, {0.94f, 0.96f, 1.0f},  3.0f, 0.04f, 0.98f, 1.0f, 2); // mirror 2nd bounce!
-    pushInst(blasShowcaseGlass_,  idM, {0.10f, 0.16f, 0.24f}, 3.0f, 0.03f, 0.88f, 2.0f, 2); // architectural glass 2nd bounce!
+    pushInst(blasShowcaseGlass_,  idM, {0.72f, 0.84f, 0.94f}, 3.0f, 0.03f, 0.95f, 2.0f, 2); // architectural glass 2nd bounce!
+    if (blasCityFacade_.address)    pushInst(blasCityFacade_,    idM, {0.92f, 0.95f, 1.0f},  8.0f, 0.14f, 0.82f, 0.0f, 1);
+    if (blasCityPlaza_.address)     pushInst(blasCityPlaza_,     idM, {0.82f, 0.84f, 0.86f}, 2.0f, 0.72f, 0.10f, 0.0f, 1);
+    if (blasJungleRoad_.address)    pushInst(blasJungleRoad_,    idM, {0.58f, 0.44f, 0.30f}, 0.0f, 0.82f, 0.0f,  0.0f, 0);
+    if (blasAirportRunway_.address) pushInst(blasAirportRunway_, idM, {0.78f, 0.80f, 0.84f}, 0.0f, 0.74f, 0.0f,  0.0f, 0);
 
     // Player car in TLAS (mask 0x02 so water/road/traffic/plaza reflect the car while self-rays can skip self!)
     const auto& paint = kCarPaints[std::clamp(paintIdx, 0, 5)];
@@ -473,16 +487,19 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
     float moved = std::hypot(car.x - lastSortPos_.x, car.z - lastSortPos_.z);
     if (moved > 4.5f || (tlasFrame_ & 3u) == 1u) {
         lastSortPos_ = {car.x, car.y, car.z};
-        uint32_t pineCap  = quality >= 2 ? 150u : (quality == 1 ? 96u : 52u);
-        uint32_t broadCap = quality >= 2 ? 68u  : (quality == 1 ? 42u : 22u);
-        uint32_t bldCap   = quality >= 2 ? 52u  : (quality == 1 ? 30u : 14u);
+        uint32_t pineCap  = quality >= 2 ? 140u : (quality == 1 ? 88u : 48u);
+        uint32_t broadCap = quality >= 2 ? 64u  : (quality == 1 ? 40u : 20u);
+        uint32_t palmCap  = quality >= 2 ? 48u  : (quality == 1 ? 32u : 18u);
+        uint32_t bldCap   = quality >= 2 ? 48u  : (quality == 1 ? 28u : 14u);
         float maxD = quality >= 2 ? 175.0f : (quality == 1 ? 140.0f : 105.0f);
         pickNearestIndices(forest.pineInsts, car.x, car.z, maxD, pineCap, cachedPineIdx_);
         pickNearestIndices(forest.broadInsts, car.x, car.z, maxD * 0.95f, broadCap, cachedBroadIdx_);
+        pickNearestIndices(forest.palmInsts, car.x, car.z, maxD * 0.95f, palmCap, cachedPalmIdx_);
         pickNearestIndices(forest.boulderInsts, car.x, car.z, maxD * 0.78f, bldCap, cachedBouldIdx_);
     }
 
     auto emitCached = [&](const std::vector<InstanceData>& arr, const std::vector<uint32_t>& idxs, const BlasObj& blas, Vec3 col, float kind, float flags, uint32_t texId) {
+        if (!blas.address) return;
         for (uint32_t idx : idxs) {
             if (idx >= arr.size() || instScratch_.size() >= maxInstances_) break;
             const auto& d = arr[idx];
@@ -498,6 +515,7 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
         pushInst(blasPineTrunk_, mm, {0.95f, 0.92f, 0.88f}, 5.0f, 0.88f, 0.0f, 6.0f, 5, 0xFF);
     }
     emitCached(forest.broadInsts, cachedBroadIdx_, blasBroadCrown_, {1.0f, 1.0f, 1.0f}, 4.0f, 0.0f, 3);
+    emitCached(forest.palmInsts, cachedPalmIdx_, blasPalmCrown_, {1.0f, 1.0f, 1.0f}, 4.0f, 0.0f, 3);
     emitCached(forest.boulderInsts, cachedBouldIdx_, blasBoulder_, {1.0f, 1.0f, 1.0f}, 5.0f, 5.0f, 4);
 
     uint32_t instCount = (uint32_t)instScratch_.size();
@@ -551,10 +569,12 @@ void RtContext::destroy(VkContext& vk) {
     destroyBlas(vk, blasTerrain_); destroyBlas(vk, blasRoad_);
     destroyBlas(vk, blasConc_);    destroyBlas(vk, blasRail_); destroyBlas(vk, blasLamp_);
     destroyBlas(vk, blasShowcaseChrome_); destroyBlas(vk, blasShowcaseGlass_);
+    destroyBlas(vk, blasCityFacade_); destroyBlas(vk, blasCityPlaza_);
+    destroyBlas(vk, blasJungleRoad_); destroyBlas(vk, blasAirportRunway_);
     destroyBlas(vk, blasCarBody_); destroyBlas(vk, blasCarTrim_); destroyBlas(vk, blasCarGlass_);
     destroyBlas(vk, blasTraffic_);
     destroyBlas(vk, blasPineTrunk_); destroyBlas(vk, blasPineCrown_);
-    destroyBlas(vk, blasBroadCrown_); destroyBlas(vk, blasBoulder_);
+    destroyBlas(vk, blasBroadCrown_); destroyBlas(vk, blasPalmCrown_); destroyBlas(vk, blasBoulder_);
     ready_ = false;
 }
 
