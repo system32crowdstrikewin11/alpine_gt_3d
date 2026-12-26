@@ -121,6 +121,256 @@ static bool parseSTL(const std::string& fileName, const uint8_t* data, size_t si
     return false;
 }
 
+// ---- Minimal zero-dependency JSON parser for glTF 2.0 (.glb / .gltf) ----
+namespace gltf_mini {
+struct Val {
+    enum Type { Null, Bool, Num, Str, Arr, Obj } t = Null;
+    bool b = false; double n = 0; std::string s;
+    std::vector<Val> a; std::map<std::string, Val> o;
+    const Val* get(const char* k) const {
+        if (t != Obj) return nullptr;
+        auto it = o.find(k); return it == o.end() ? nullptr : &it->second;
+    }
+    double num(double d = 0.0) const { return t == Num ? n : d; }
+    int integer(int d = 0) const { return t == Num ? (int)std::llround(n) : d; }
+    const std::string& str() const { static const std::string e; return t == Str ? s : e; }
+};
+struct P {
+    const char* p; const char* e;
+    void ws() { while (p < e && (*p==' '||*p=='\n'||*p=='\r'||*p=='\t')) ++p; }
+    bool parseStr(std::string& out) {
+        if (p >= e || *p != '"') return false;
+        ++p; out.clear();
+        while (p < e && *p != '"') {
+            if (*p == '\\' && p + 1 < e) { ++p; out.push_back(*p == 'n' ? '\n' : (*p == 't' ? '\t' : *p)); }
+            else out.push_back(*p);
+            ++p;
+        }
+        if (p >= e || *p != '"') return false;
+        ++p; return true;
+    }
+    bool parse(Val& v, int depth = 0) {
+        if (depth > 32) return false;
+        ws(); if (p >= e) return false;
+        if (*p == '{') {
+            ++p; v.t = Val::Obj; ws();
+            if (p < e && *p == '}') { ++p; return true; }
+            while (p < e) {
+                ws(); std::string k; if (!parseStr(k)) return false;
+                ws(); if (p >= e || *p != ':') return false; ++p;
+                Val child; if (!parse(child, depth + 1)) return false;
+                v.o[std::move(k)] = std::move(child);
+                ws(); if (p < e && *p == ',') { ++p; continue; }
+                if (p < e && *p == '}') { ++p; return true; }
+                return false;
+            }
+            return false;
+        }
+        if (*p == '[') {
+            ++p; v.t = Val::Arr; ws();
+            if (p < e && *p == ']') { ++p; return true; }
+            while (p < e) {
+                Val child; if (!parse(child, depth + 1)) return false;
+                v.a.push_back(std::move(child));
+                ws(); if (p < e && *p == ',') { ++p; continue; }
+                if (p < e && *p == ']') { ++p; return true; }
+                return false;
+            }
+            return false;
+        }
+        if (*p == '"') { v.t = Val::Str; return parseStr(v.s); }
+        if (e - p >= 4 && std::memcmp(p, "true", 4) == 0) { v.t = Val::Bool; v.b = true; p += 4; return true; }
+        if (e - p >= 5 && std::memcmp(p, "false", 5) == 0) { v.t = Val::Bool; v.b = false; p += 5; return true; }
+        if (e - p >= 4 && std::memcmp(p, "null", 4) == 0) { v.t = Val::Null; p += 4; return true; }
+        char* endNum = nullptr;
+        double d = std::strtod(p, &endNum);
+        if (endNum == p) return false;
+        v.t = Val::Num; v.n = d; p = endNum; return true;
+    }
+};
+} // namespace gltf_mini
+
+static bool decodeBase64(const std::string& in, std::vector<uint8_t>& out) {
+    static int8_t T[256]; static bool init = false;
+    if (!init) {
+        std::memset(T, -1, 256);
+        const char* chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for (int i = 0; i < 64; ++i) T[(uint8_t)chars[i]] = (int8_t)i;
+        init = true;
+    }
+    int val = 0, valb = -8;
+    out.clear(); out.reserve(in.size() * 3 / 4);
+    for (unsigned char c : in) {
+        if (c == '=') break;
+        if (T[c] < 0) continue;
+        val = (val << 6) + T[c]; valb += 6;
+        if (valb >= 0) { out.push_back((uint8_t)((val >> valb) & 0xFF)); valb -= 8; }
+    }
+    return !out.empty();
+}
+
+static bool parseGltf2(const std::string& fileName, const std::string& jsonStr,
+                       const uint8_t* binPtr, size_t binSize, RawModel& out, std::string& outErr) {
+    if (jsonStr.find("KHR_draco_mesh_compression") != std::string::npos) {
+        outErr = "Draco-compressed GLB is unsupported; export uncompressed GLB/glTF/OBJ/STL";
+        return false;
+    }
+    gltf_mini::Val root;
+    gltf_mini::P parser{jsonStr.data(), jsonStr.data() + jsonStr.size()};
+    if (!parser.parse(root) || root.t != gltf_mini::Val::Obj) {
+        outErr = "Failed to parse glTF JSON";
+        return false;
+    }
+    std::vector<std::vector<uint8_t>> decodedBufs;
+    const auto* bufsV = root.get("buffers");
+    if (bufsV && bufsV->t == gltf_mini::Val::Arr) {
+        decodedBufs.resize(bufsV->a.size());
+        for (size_t i = 0; i < bufsV->a.size(); ++i) {
+            const auto* uriV = bufsV->a[i].get("uri");
+            if (uriV && uriV->t == gltf_mini::Val::Str) {
+                size_t comma = uriV->s.find("base64,");
+                if (comma != std::string::npos) decodeBase64(uriV->s.substr(comma + 7), decodedBufs[i]);
+            }
+        }
+    }
+    auto getBufData = [&](int bufIdx, const uint8_t*& ptr, size_t& sz) -> bool {
+        if (bufIdx == 0 && binPtr && binSize > 0) { ptr = binPtr; sz = binSize; return true; }
+        if (bufIdx >= 0 && bufIdx < (int)decodedBufs.size() && !decodedBufs[bufIdx].empty()) {
+            ptr = decodedBufs[bufIdx].data(); sz = decodedBufs[bufIdx].size(); return true;
+        }
+        return false;
+    };
+    const auto* bvs = root.get("bufferViews");
+    const auto* accs = root.get("accessors");
+    const auto* meshes = root.get("meshes");
+    const auto* mats = root.get("materials");
+    if (!bvs || !accs || !meshes || meshes->t != gltf_mini::Val::Arr) {
+        outErr = "glTF missing meshes/accessors";
+        return false;
+    }
+    auto readAccFloats = [&](int ai, int expectComps, std::vector<float>& dst) -> bool {
+        if (ai < 0 || ai >= (int)accs->a.size()) return false;
+        const auto& a = accs->a[ai];
+        int bvi = a.get("bufferView") ? a.get("bufferView")->integer(-1) : -1;
+        int cnt = a.get("count") ? a.get("count")->integer(0) : 0;
+        int compType = a.get("componentType") ? a.get("componentType")->integer(0) : 0;
+        size_t aOff = a.get("byteOffset") ? (size_t)a.get("byteOffset")->integer(0) : 0;
+        if (bvi < 0 || bvi >= (int)bvs->a.size() || cnt <= 0 || compType != 5126) return false;
+        const auto& bv = bvs->a[bvi];
+        const uint8_t* bp = nullptr; size_t bs = 0;
+        if (!getBufData(bv.get("buffer") ? bv.get("buffer")->integer(0) : 0, bp, bs)) return false;
+        size_t bvOff = bv.get("byteOffset") ? (size_t)bv.get("byteOffset")->integer(0) : 0;
+        size_t stride = bv.get("byteStride") ? (size_t)bv.get("byteStride")->integer(0) : (size_t)expectComps * 4;
+        if (stride == 0) stride = (size_t)expectComps * 4;
+        dst.resize((size_t)cnt * expectComps);
+        for (int i = 0; i < cnt; ++i) {
+            size_t o = bvOff + aOff + (size_t)i * stride;
+            if (o + expectComps * 4 > bs) return false;
+            std::memcpy(&dst[(size_t)i * expectComps], bp + o, expectComps * 4);
+        }
+        return true;
+    };
+    auto readAccIndices = [&](int ai, std::vector<uint32_t>& dst) -> bool {
+        if (ai < 0 || ai >= (int)accs->a.size()) return false;
+        const auto& a = accs->a[ai];
+        int bvi = a.get("bufferView") ? a.get("bufferView")->integer(-1) : -1;
+        int cnt = a.get("count") ? a.get("count")->integer(0) : 0;
+        int compType = a.get("componentType") ? a.get("componentType")->integer(0) : 0;
+        size_t aOff = a.get("byteOffset") ? (size_t)a.get("byteOffset")->integer(0) : 0;
+        if (bvi < 0 || bvi >= (int)bvs->a.size() || cnt <= 0) return false;
+        const auto& bv = bvs->a[bvi];
+        const uint8_t* bp = nullptr; size_t bs = 0;
+        if (!getBufData(bv.get("buffer") ? bv.get("buffer")->integer(0) : 0, bp, bs)) return false;
+        size_t bvOff = bv.get("byteOffset") ? (size_t)bv.get("byteOffset")->integer(0) : 0;
+        size_t szC = (compType == 5125) ? 4 : ((compType == 5123) ? 2 : 1);
+        dst.resize((size_t)cnt);
+        for (int i = 0; i < cnt; ++i) {
+            size_t o = bvOff + aOff + (size_t)i * szC;
+            if (o + szC > bs) return false;
+            if (compType == 5125) { uint32_t v; std::memcpy(&v, bp + o, 4); dst[i] = v; }
+            else if (compType == 5123) { uint16_t v; std::memcpy(&v, bp + o, 2); dst[i] = v; }
+            else { dst[i] = bp[o]; }
+        }
+        return true;
+    };
+
+    out.name = fileName;
+    out.parts.clear();
+    for (size_t mi = 0; mi < meshes->a.size(); ++mi) {
+        const auto& m = meshes->a[mi];
+        std::string mName = m.get("name") ? m.get("name")->str() : ("Mesh_" + std::to_string(mi));
+        const auto* prims = m.get("primitives");
+        if (!prims || prims->t != gltf_mini::Val::Arr) continue;
+        for (size_t pi = 0; pi < prims->a.size(); ++pi) {
+            const auto& pr = prims->a[pi];
+            const auto* attrs = pr.get("attributes");
+            if (!attrs || !attrs->get("POSITION")) continue;
+            std::vector<float> pos, nrm, uv;
+            if (!readAccFloats(attrs->get("POSITION")->integer(-1), 3, pos)) continue;
+            bool hasNrm = attrs->get("NORMAL") && readAccFloats(attrs->get("NORMAL")->integer(-1), 3, nrm);
+            bool hasUv  = attrs->get("TEXCOORD_0") && readAccFloats(attrs->get("TEXCOORD_0")->integer(-1), 2, uv);
+            size_t vc = pos.size() / 3;
+            RawPart rp;
+            rp.name = mName + (prims->a.size() > 1 ? ("_" + std::to_string(pi)) : "");
+            if (mats && pr.get("material")) {
+                int matIdx = pr.get("material")->integer(-1);
+                if (matIdx >= 0 && matIdx < (int)mats->a.size()) {
+                    const auto& mt = mats->a[matIdx];
+                    if (mt.get("name")) rp.name += "_" + mt.get("name")->str();
+                    const auto* pbr = mt.get("pbrMetallicRoughness");
+                    if (pbr) {
+                        const auto* bc = pbr->get("baseColorFactor");
+                        if (bc && bc->t == gltf_mini::Val::Arr && bc->a.size() >= 3) {
+                            rp.baseColor = {(float)bc->a[0].num(0.9), (float)bc->a[1].num(0.9), (float)bc->a[2].num(0.9)};
+                            if (bc->a.size() >= 4 && bc->a[3].num(1.0) < 0.85) rp.isGlass = true;
+                        }
+                        if (pbr->get("metallicFactor")) rp.metallic = (float)pbr->get("metallicFactor")->num(0.5);
+                        if (pbr->get("roughnessFactor")) rp.roughness = (float)pbr->get("roughnessFactor")->num(0.35);
+                    }
+                    if (mt.get("alphaMode") && mt.get("alphaMode")->str() == "BLEND") rp.isGlass = true;
+                }
+            }
+            rp.mesh.verts.resize(vc);
+            for (size_t i = 0; i < vc; ++i) {
+                Vertex v{};
+                v.px = pos[i*3+0]; v.py = pos[i*3+1]; v.pz = pos[i*3+2];
+                if (hasNrm && i*3+2 < nrm.size()) { v.nx = nrm[i*3+0]; v.ny = nrm[i*3+1]; v.nz = nrm[i*3+2]; }
+                else { v.nx = 0; v.ny = 1; v.nz = 0; }
+                if (hasUv && i*2+1 < uv.size()) { v.u = uv[i*2+0]; v.v = uv[i*2+1]; }
+                v.r = 1; v.g = 1; v.b = 1;
+                rp.mesh.verts[i] = v;
+            }
+            if (pr.get("indices")) {
+                readAccIndices(pr.get("indices")->integer(-1), rp.mesh.indices);
+            } else {
+                rp.mesh.indices.resize(vc);
+                for (size_t i = 0; i < vc; ++i) rp.mesh.indices[i] = (uint32_t)i;
+            }
+            if (!hasNrm && rp.mesh.indices.size() >= 3) {
+                for (auto& v : rp.mesh.verts) { v.nx = 0; v.ny = 0; v.nz = 0; }
+                for (size_t k = 0; k + 2 < rp.mesh.indices.size(); k += 3) {
+                    uint32_t i0 = rp.mesh.indices[k], i1 = rp.mesh.indices[k+1], i2 = rp.mesh.indices[k+2];
+                    if (i0 >= vc || i1 >= vc || i2 >= vc) continue;
+                    Vec3 p0{rp.mesh.verts[i0].px, rp.mesh.verts[i0].py, rp.mesh.verts[i0].pz};
+                    Vec3 p1{rp.mesh.verts[i1].px, rp.mesh.verts[i1].py, rp.mesh.verts[i1].pz};
+                    Vec3 p2{rp.mesh.verts[i2].px, rp.mesh.verts[i2].py, rp.mesh.verts[i2].pz};
+                    Vec3 fn = Vec3::cross(p1 - p0, p2 - p0);
+                    for (uint32_t idx : {i0, i1, i2}) {
+                        rp.mesh.verts[idx].nx += fn.x; rp.mesh.verts[idx].ny += fn.y; rp.mesh.verts[idx].nz += fn.z;
+                    }
+                }
+                for (auto& v : rp.mesh.verts) {
+                    Vec3 n = Vec3{v.nx, v.ny, v.nz}.normalized();
+                    v.nx = n.x; v.ny = n.y; v.nz = n.z;
+                }
+            }
+            if (!rp.mesh.indices.empty()) out.parts.push_back(std::move(rp));
+        }
+    }
+    if (out.parts.empty()) { outErr = "glTF/GLB contained no valid triangles"; return false; }
+    return true;
+}
+
 bool parseModelBytes(const std::string& fileName, const uint8_t* data, size_t size, RawModel& out, std::string& outErr) {
     std::string ext = lowerStr(fileName);
     if (ext.size() >= 4 && ext.substr(ext.size() - 4) == ".obj") {
@@ -137,16 +387,25 @@ bool parseModelBytes(const std::string& fileName, const uint8_t* data, size_t si
         uint32_t jLen = 0, jType = 0;
         std::memcpy(&jLen, data + 12, 4);
         std::memcpy(&jType, data + 16, 4);
-        if (jType != 0x4E4F534Au || 20 + jLen > size) { outErr = "GLB JSON chunk missing"; return false; }
+        if (jType != 0x4E4F534Au || 20 + (size_t)jLen > size) { outErr = "GLB JSON chunk missing"; return false; }
         std::string json(reinterpret_cast<const char*>(data + 20), jLen);
-        if (json.find("KHR_draco_mesh_compression") != std::string::npos) {
-            outErr = "Draco-compressed GLB is unsupported; export uncompressed GLB/OBJ/STL";
-            return false;
+        const uint8_t* binPtr = nullptr; size_t binSz = 0;
+        size_t off = 20 + (size_t)jLen;
+        if (off + 8 <= size) {
+            uint32_t bLen = 0, bType = 0;
+            std::memcpy(&bLen, data + off, 4);
+            std::memcpy(&bType, data + off + 4, 4);
+            if (bType == 0x004E4942u && off + 8 + (size_t)bLen <= size) {
+                binPtr = data + off + 8; binSz = bLen;
+            }
         }
-        outErr = "Use .OBJ or .STL on native build (full GLB/FBX supported in web build)";
-        return false;
+        return parseGltf2(fileName, json, binPtr, binSz, out, outErr);
     }
-    outErr = "Unsupported format (native supports .OBJ and .STL)";
+    if (ext.size() >= 5 && ext.substr(ext.size() - 5) == ".gltf") {
+        std::string json(reinterpret_cast<const char*>(data), size);
+        return parseGltf2(fileName, json, nullptr, 0, out, outErr);
+    }
+    outErr = "Unsupported format (supports .OBJ, .STL, .GLB, .glTF)";
     return false;
 }
 

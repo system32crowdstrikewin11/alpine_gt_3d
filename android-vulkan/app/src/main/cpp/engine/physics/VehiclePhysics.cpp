@@ -1,4 +1,5 @@
 #include "VehiclePhysics.h"
+#include "../core/ThreadPool.h"
 #include <cmath>
 #include <algorithm>
 
@@ -9,6 +10,30 @@ const TuningParams kPresetDrift   = {275, 36, 1.55f, 1.4f, 34, 2.60f,  5.2f, 2.6
 const TuningParams kPresetHyper   = {450, 54, 2.15f, 1.5f, 52, 2.25f, 10.6f, 0.9f, 0.018f, 0.72f, 1.32f};
 const TuningParams kPresetRally   = {240, 38, 1.45f, 1.3f, 44, 2.45f,  7.0f, 1.8f, 0.042f, 1.85f, 0.92f};
 const TuningParams kPresetCruiser = {235, 22, 1.35f, 0.9f, 30, 1.45f,  6.8f, 1.0f, 0.045f, 1.40f, 0.78f};
+
+static inline bool isPointInLake(float x, float z) {
+    float ex = (x - kLakeCX) / kLakeRX;
+    float ez = (z - kLakeCZ) / kLakeRZ;
+    return (ex * ex + ez * ez) <= 1.06f;
+}
+
+static inline bool isPointInRiver(float x, float z) {
+    return (x >= kRiverXMin && x <= kRiverXMax &&
+            std::fabs(z - riverCenterZ(x)) < (kRiverHalfW + 24.0f));
+}
+
+static inline float sampleWalkableHeight(float x, float z, const TrackData& track, const TrackQuery& q) {
+    float roadDist = std::fabs((x - q.sample.pos.x) * q.sample.right.x + (z - q.sample.pos.z) * q.sample.right.z);
+    if (roadDist <= kRoadHalfW + 0.6f) {
+        return q.sample.pos.y;
+    }
+    return track.getTerrainHeight(x, z, &q);
+}
+
+static float hashRand(float seed) {
+    float s = std::sin(seed * 12.9898f + 78.233f) * 43758.5453f;
+    return s - std::floor(s);
+}
 
 std::vector<TrafficCar> createTrafficFleet(const TrackData& track) {
     const Vec3 cols[] = {
@@ -33,6 +58,12 @@ std::vector<TrafficCar> createTrafficFleet(const TrackData& track) {
     return out;
 }
 
+void resetBarriers(CarState& car) {
+    car.brokenRails.assign(kTrackN * 2, 0);
+    car.debris.clear();
+    car.brokenBarrierCount = 0;
+}
+
 void resetCarToStart(CarState& car, const TrackData& track) {
     auto sp = track.sampleAtS(12.0f);
     car.x = sp.pos.x + sp.right.x * 1.9f;
@@ -45,10 +76,12 @@ void resetCarToStart(CarState& car, const TrackData& track) {
     car.rpm = 900.0f; car.gear = 1; car.nitro = 1.0f; car.impactCd = 0;
     car.s = 12.0f; car.lap = 1; car.nextCp = 1; car.raceTime = 0; car.lapStart = 0;
     car.nearMisses = 0; car.combo = 0; car.comboTimer = 0; car.physAccum = 0;
+    car.offRoad = false; car.lockedBrakes = false;
     car.inWater = false; car.waterDepth = 0.0f; car.wetness = 0.0f; car.hydroplane = 0.0f;
     car.entrySplash = 0.0f; car.wakeStrength = 0.0f; car.wakeEmitTimer = 0.0f; car.wakeCursor = 0;
     for (int i = 0; i < 4; ++i) car.wheelWaterDepth[i] = 0.0f;
     for (int i = 0; i < CarState::kWakeNodeCount; ++i) car.wakeNodes[i] = {505.0f, kLakeY, 335.0f, 0.0f};
+    if (car.brokenRails.size() != kTrackN * 2) resetBarriers(car);
     car.landmark = track.getLandmarkName(sp.frac);
 }
 
@@ -60,25 +93,153 @@ void respawnCarOnTrack(CarState& car, const TrackData& track) {
     car.z = sp.pos.z + sp.right.z * 1.9f;
     car.yaw = std::atan2(sp.tan.x, sp.tan.z);
     car.pitch = std::asin(clampf(sp.tan.y, -0.4f, 0.4f));
-    car.vx = 0; car.vz = 0; car.speed = 0; car.vForward = 0; car.steer = 0; car.physAccum = 0;
+    car.roll = 0; car.vx = 0; car.vz = 0; car.speed = 0; car.vForward = 0; car.steer = 0; car.physAccum = 0;
+    car.offRoad = false; car.lockedBrakes = false;
     car.inWater = false; car.waterDepth = 0.0f; car.hydroplane = 0.0f; car.entrySplash = 0.0f;
 }
 
-static TrackSample substep(CarState& car, std::vector<TrafficCar>& traffic, std::vector<SmokePuff>& smoke,
+void enterOnFoot(PlayerState& pl, const CarState& car, const TrackData& track) {
+    float rgtX = std::cos(car.yaw), rgtZ = -std::sin(car.yaw);
+    pl.active = true;
+    pl.x = car.x - rgtX * 1.85f;
+    pl.z = car.z - rgtZ * 1.85f;
+    TrackQuery q = track.queryTrackInterpolated(pl.x, pl.z);
+    pl.y = std::max(sampleWalkableHeight(pl.x, pl.z, track, q), kLakeY - 0.55f);
+    pl.vx = pl.vy = pl.vz = 0.0f;
+    pl.yaw = car.yaw;
+    pl.pitch = -0.05f;
+    pl.walkPhase = 0.0f;
+    pl.onGround = true;
+    pl.inWater = false;
+    pl.moving = false;
+    pl.sprinting = false;
+    pl.splashCd = 0.0f;
+}
+
+void stepOnFootPhysics(PlayerState& pl, const CarState& car, const TrackData& track,
+                       std::vector<SmokePuff>& smoke, const VehicleInput& in,
+                       float dt, float smokeDensity) {
+    if (!pl.active) return;
+    dt = std::min(dt, 0.05f);
+    // Turn left/right with A/D (or touch left/right) and walk forward/back with W/S (gas/brk)
+    float turn = (in.left - in.right) * 2.15f;
+    pl.yaw += turn * dt;
+    float fwdX = std::sin(pl.yaw), fwdZ = std::cos(pl.yaw);
+    float moveIn = in.gas - in.brk;
+    pl.sprinting = in.boost && std::fabs(moveIn) > 0.05f;
+    float moveSpd = pl.sprinting ? 10.5f : 5.4f;
+    if (pl.inWater) moveSpd *= 0.65f;
+    float tgtVx = fwdX * moveIn * moveSpd;
+    float tgtVz = fwdZ * moveIn * moveSpd;
+    pl.vx = expLerp(pl.vx, tgtVx, 10.0f, dt);
+    pl.vz = expLerp(pl.vz, tgtVz, 10.0f, dt);
+    pl.x = clampf(pl.x + pl.vx * dt, -980.0f, 980.0f);
+    pl.z = clampf(pl.z + pl.vz * dt, -980.0f, 980.0f);
+
+    // Light collision avoidance against parked player car footprint
+    float dxC = pl.x - car.x, dzC = pl.z - car.z;
+    float dC = std::hypot(dxC, dzC);
+    if (dC < 1.55f && dC > 1e-4f) {
+        pl.x = car.x + (dxC / dC) * 1.55f;
+        pl.z = car.z + (dzC / dC) * 1.55f;
+    }
+
+    TrackQuery q = track.queryTrackInterpolated(pl.x, pl.z);
+    float groundY = sampleWalkableHeight(pl.x, pl.z, track, q);
+    float floorY = std::max(groundY, kLakeY - 0.55f);
+    bool inLake = isPointInLake(pl.x, pl.z) && groundY < kLakeY + 0.05f;
+    bool inRiv = isPointInRiver(pl.x, pl.z) && groundY < kLakeY + 0.05f;
+    pl.inWater = (inLake || inRiv) && pl.y < kLakeY + 0.25f;
+
+    if (in.handbrake && pl.onGround) {
+        pl.vy = 6.2f;
+        pl.onGround = false;
+    }
+    pl.vy -= 16.0f * dt;
+    pl.y += pl.vy * dt;
+    if (pl.y <= floorY) {
+        pl.y = floorY;
+        pl.vy = 0.0f;
+        pl.onGround = true;
+    }
+
+    float spd = std::hypot(pl.vx, pl.vz);
+    pl.moving = spd > 0.25f;
+    if (pl.moving && pl.onGround) {
+        pl.walkPhase += dt * (pl.sprinting ? 11.5f : 7.2f) * clampf(spd / 4.5f, 0.4f, 1.4f);
+    }
+
+    pl.splashCd -= dt;
+    if (pl.inWater && pl.moving && pl.splashCd <= 0.0f && smokeDensity > 0.05f && smoke.size() < 120) {
+        pl.splashCd = pl.sprinting ? 0.08f : 0.14f;
+        for (float s : {-0.22f, 0.22f}) {
+            float rgtX = std::cos(pl.yaw), rgtZ = -std::sin(pl.yaw);
+            smoke.push_back({pl.x + rgtX * s, kLakeY + 0.10f, pl.z + rgtZ * s,
+                             0.0f, 0.42f, 0.35f * clampf(smokeDensity, 0.4f, 1.6f), 1,
+                             rgtX * s * 4.5f, 1.9f, rgtZ * s * 4.5f, 0.86f, 0.94f, 1.0f});
+        }
+    }
+}
+
+static void spawnBarrierShatter(CarState& car, std::vector<SmokePuff>& smoke,
+                                float x, float y, float z, float outNx, float outNz,
+                                float spd, float smokeDensity) {
+    // 3 spinning corrugated steel debris beams flying outward
+    for (int i = 0; i < 3 && car.debris.size() < 36; ++i) {
+        float seed = car.waterSimTime * 19.3f + (float)i * 7.13f + x * 0.11f;
+        float r1 = hashRand(seed) - 0.5f;
+        float r2 = hashRand(seed + 3.7f);
+        float spread = r1 * 6.5f;
+        float tX = -outNz, tZ = outNx;
+        float boostV = clampf(spd * 0.55f, 5.5f, 18.0f);
+        car.debris.push_back({
+            x + tX * (float)(i - 1) * 1.4f, y + 0.55f + r2 * 0.25f, z + tZ * (float)(i - 1) * 1.4f,
+            outNx * (boostV + r2 * 5.0f) + tX * spread,
+            4.5f + r2 * 4.2f,
+            outNz * (boostV + r2 * 5.0f) + tZ * spread,
+            r1 * 2.0f, std::atan2(outNx, outNz), r2 * 1.5f,
+            (hashRand(seed + 5.1f) - 0.5f) * 9.0f,
+            (hashRand(seed + 8.3f) - 0.5f) * 8.0f,
+            (hashRand(seed + 2.9f) - 0.5f) * 10.0f,
+            0.0f, 4.8f
+        });
+    }
+    if (smokeDensity <= 0.05f) return;
+    int spkN = (int)(12 * clampf(smokeDensity, 0.3f, 1.8f));
+    for (int i = 0; i < spkN && smoke.size() < 160; ++i) {
+        float seed = car.waterSimTime * 31.7f + (float)i * 4.19f + z * 0.13f;
+        float r1 = hashRand(seed) - 0.5f;
+        float r2 = hashRand(seed + 1.9f);
+        float r3 = hashRand(seed + 4.3f) - 0.5f;
+        smoke.push_back({
+            x + r1 * 0.8f, y + 0.65f + r2 * 0.25f, z + r3 * 0.8f,
+            0.0f, 0.35f + r2 * 0.35f, 0.32f + r2 * 0.22f, 5,
+            outNx * (4.0f + r2 * 9.0f) + r1 * 7.0f,
+            2.2f + r2 * 6.0f,
+            outNz * (4.0f + r2 * 9.0f) + r3 * 7.0f,
+            1.0f, 0.68f, 0.24f
+        });
+    }
+    for (int i = 0; i < 6 && smoke.size() < 160; ++i) {
+        float r1 = hashRand(car.waterSimTime * 11.1f + i * 2.7f) - 0.5f;
+        smoke.push_back({
+            x + r1 * 1.4f, y + 0.45f, z - r1 * 1.4f,
+            0.0f, 1.05f, 0.85f, 4,
+            outNx * 2.2f + r1 * 2.0f, 1.6f + std::fabs(r1) * 1.4f, outNz * 2.2f - r1 * 2.0f,
+            0.72f, 0.70f, 0.66f
+        });
+    }
+}
+
+static TrackSample substep(CarState& car, std::vector<SmokePuff>& smoke,
                            const TrackData& track, const std::vector<Checkpoint>& checkpoints,
+                           std::vector<TrafficCar>& traffic,
                            const TuningParams& tune, const VehicleInput& in,
                            float halfW, float halfL, float offX, float offZ,
-                           bool racing, bool timeTrial, float dt, bool& outFinished, int& outChimeHz) {
-    for (auto& tc : traffic) {
-        tc.s = std::fmod(tc.s + tc.speed * dt + track.totalLen, track.totalLen);
-        auto sp = track.sampleAtS(tc.s);
-        tc.pos = sp.pos + sp.right * tc.laneOffset;
-        float dir = tc.speed >= 0 ? 1.0f : -1.0f;
-        tc.yaw = std::atan2(sp.tan.x * dir, sp.tan.z * dir);
-        tc.pitch = std::asin(clampf(sp.tan.y * dir, -0.35f, 0.35f));
-        if (tc.nearMissCd > 0) tc.nearMissCd -= dt;
-    }
+                           bool racing, bool timeTrial, float dt, bool& outFinished, int& outChimeHz,
+                           int barrierMode, float smokeDensity, float weatherSnow) {
     if (!racing) return track.queryTrackInterpolated(car.x, car.z).sample;
+    if (car.brokenRails.size() != kTrackN * 2) resetBarriers(car);
 
     bool wantBoost = in.boost && car.nitro > 0.05f && in.gas > 0.0f;
     if (wantBoost) car.nitro = std::max(0.0f, car.nitro - dt * (0.28f / std::max(tune.nitroRegen, 0.25f)));
@@ -89,6 +250,22 @@ static TrackSample substep(CarState& car, std::vector<TrafficCar>& traffic, std:
     float vF = car.vx * fwdX + car.vz * fwdZ;
     float vR = car.vx * rgtX + car.vz * rgtZ;
     float speedAbs = std::hypot(car.vx, car.vz);
+
+    // Pre-query surface to know if we are on asphalt or off-road biome!
+    TrackQuery qPre = track.queryTrackInterpolated(car.x, car.z);
+    float latPre = (car.x - qPre.sample.pos.x) * qPre.sample.right.x + (car.z - qPre.sample.pos.z) * qPre.sample.right.z;
+    bool offRoadNow = std::fabs(latPre) > (kRoadHalfW + 0.65f);
+    car.offRoad = offRoadNow;
+    float terrPreY = offRoadNow ? track.getTerrainHeight(car.x, car.z, &qPre) : qPre.sample.pos.y;
+    bool onSnowOff = offRoadNow && (terrPreY > 56.0f || weatherSnow > 0.35f);
+    bool onJungleOff = offRoadNow && qPre.sample.isJungle;
+    float surfaceGripMul = 1.0f;
+    float surfaceDragMul = 1.0f;
+    if (offRoadNow) {
+        if (onSnowOff) { surfaceGripMul = 0.58f; surfaceDragMul = 1.45f; }
+        else if (onJungleOff) { surfaceGripMul = 0.62f; surfaceDragMul = 1.85f; }
+        else { surfaceGripMul = 0.72f; surfaceDragMul = 1.55f; }
+    }
 
     float topMs = tune.topSpeed / 3.6f;
     float revMaxMs = clampf(35.0f * (tune.topSpeed / 295.0f), 30.0f, 50.0f) / 3.6f;
@@ -106,7 +283,7 @@ static TrackSample substep(CarState& car, std::vector<TrafficCar>& traffic, std:
     }
     if (in.handbrake) vF *= std::exp(-2.2f * dt);
 
-    vF -= vF * (tune.aeroDrag + tune.aeroDrag * 0.052f * std::fabs(vF)) * dt;
+    vF -= vF * (tune.aeroDrag * surfaceDragMul + tune.aeroDrag * 0.052f * std::fabs(vF)) * dt;
     if (vF > effTop * 1.06f) vF = expLerp(vF, effTop * 1.06f, 3.5f, dt);
     if (vF < -revMaxMs) vF = -revMaxMs;
     if (in.gas == 0.0f && in.brk == 0.0f && std::hypot(vF, vR) < 0.15f) { vF = 0; vR = 0; }
@@ -121,7 +298,7 @@ static TrackSample substep(CarState& car, std::vector<TrafficCar>& traffic, std:
 
     float gSteerT = smoothstep(0.08f, 0.55f, std::fabs(car.steer));
     float gSpeedT = smoothstep(22.0f, 58.0f, speedAbs);
-    float normGrip = lerpf(tune.grip, tune.grip * 0.67f, gSteerT * gSpeedT);
+    float normGrip = lerpf(tune.grip, tune.grip * 0.67f, gSteerT * gSpeedT) * surfaceGripMul;
     float grip = in.handbrake ? std::max(1.2f, tune.grip * 0.25f) : normGrip;
     vR *= std::exp(-grip * dt);
     vR -= turnRate * vF * (in.handbrake ? 0.044f : 0.0085f) * tune.driftSlip * dt;
@@ -134,46 +311,89 @@ static TrackSample substep(CarState& car, std::vector<TrafficCar>& traffic, std:
     car.x += car.vx * dt;
     car.z += car.vz * dt;
     car.slip = clampf(std::fabs(vR) / 9.5f, 0.0f, 1.0f);
-    car.drifting = car.slip > 0.32f && speedAbs > 12.0f;
+    car.drifting = car.slip > 0.30f && speedAbs > 10.0f;
+    car.lockedBrakes = (in.brk > 0.60f && vF > 6.5f) || (in.handbrake && speedAbs > 8.5f);
 
-    // Solid 4-corner guardrail containment strictly inside ROAD_HALF_W - 0.15
+    // Soft world heightfield containment so car never drives off the edge
+    if (std::fabs(car.x) > 980.0f) { car.x = clampf(car.x, -980.0f, 980.0f); car.vx *= -0.3f; }
+    if (std::fabs(car.z) > 980.0f) { car.z = clampf(car.z, -980.0f, 980.0f); car.vz *= -0.3f; }
+
+    // Breakable / Solid / Off guardrail handling (4-corner containment only when rail is intact!)
     TrackQuery q = track.queryTrackInterpolated(car.x, car.z);
     TrackSample sp = q.sample;
     float rx = sp.right.x, rz = sp.right.z;
     const float safeWall = kRoadHalfW - 0.15f;
     float maxCenterLat = std::max(1.2f, safeWall - halfW);
-    float latCenter = (car.x - sp.pos.x)*rx + (car.z - sp.pos.z)*rz;
+    float latCenter = (car.x - sp.pos.x) * rx + (car.z - sp.pos.z) * rz;
     float mnC = 1e9f, mxC = -1e9f;
     for (float sx : {-halfW + offX, halfW + offX}) {
         for (float sz : {-halfL + offZ, halfL + offZ}) {
-            float wx = car.x + nrX*sx + nfX*sz, wz = car.z + nrZ*sx + nfZ*sz;
-            float cl = (wx - sp.pos.x)*rx + (wz - sp.pos.z)*rz;
+            float wx = car.x + nrX * sx + nfX * sz, wz = car.z + nrZ * sx + nfZ * sz;
+            float cl = (wx - sp.pos.x) * rx + (wz - sp.pos.z) * rz;
             mnC = std::min(mnC, cl); mxC = std::max(mxC, cl);
         }
     }
-    float push = 0.0f, hitSign = 0.0f;
-    if (mxC > safeWall) { push = safeWall - mxC; hitSign = 1.0f; }
-    else if (mnC < -safeWall) { push = -safeWall - mnC; hitSign = -1.0f; }
-    if (latCenter + push > maxCenterLat) { push = maxCenterLat - latCenter; hitSign = 1.0f; }
-    else if (latCenter + push < -maxCenterLat) { push = -maxCenterLat - latCenter; hitSign = -1.0f; }
-    if (hitSign != 0.0f) {
-        car.hitWallThisStep = true;
-        car.x += rx * push; car.z += rz * push;
-        float vOut = (car.vx * rx + car.vz * rz) * hitSign;
-        if (vOut > 0.0f) {
-            float bounce = vOut > 6.0f ? vOut * 0.16f : 0.0f;
-            car.vx -= rx * hitSign * (vOut + bounce);
-            car.vz -= rz * hitSign * (vOut + bounce);
+
+    // Only collide with guardrail if we are near the road surface band (not already deep off-road returning from far away!)
+    bool inRailBand = (std::fabs(latCenter) < kRoadHalfW + 3.2f) && (std::fabs(car.y - sp.pos.y) < 3.5f);
+    if (barrierMode != 2 && inRailBand) {
+        float push = 0.0f, hitSign = 0.0f;
+        if (mxC > safeWall) { push = safeWall - mxC; hitSign = 1.0f; }
+        else if (mnC < -safeWall) { push = -safeWall - mnC; hitSign = -1.0f; }
+        if (latCenter + push > maxCenterLat && latCenter <= maxCenterLat + 1.4f) { push = maxCenterLat - latCenter; hitSign = 1.0f; }
+        else if (latCenter + push < -maxCenterLat && latCenter >= -maxCenterLat - 1.4f) { push = -maxCenterLat - latCenter; hitSign = -1.0f; }
+
+        if (hitSign != 0.0f) {
+            int sideIdx = (hitSign > 0.0f) ? 1 : 0;
+            bool alreadyBroken = (car.brokenRails[q.idx * 2 + sideIdx] != 0);
+            bool allowBreak = (barrierMode == 0) && !sp.isBridge && !sp.isTunnel;
+            float vOut = (car.vx * rx + car.vz * rz) * hitSign;
+
+            if (!alreadyBroken) {
+                if (allowBreak && vOut > 8.8f) {
+                    // SHATTER barrier segments! Let the car burst straight through into off-road free roam!
+                    for (int di = -1; di <= 1; ++di) {
+                        int segIdx = (q.idx + di + kTrackN) % kTrackN;
+                        if (car.brokenRails[segIdx * 2 + sideIdx] == 0) {
+                            car.brokenRails[segIdx * 2 + sideIdx] = 1;
+                            car.brokenBarrierCount++;
+                        }
+                    }
+                    spawnBarrierShatter(car, smoke,
+                                        sp.pos.x + rx * hitSign * kRoadHalfW, sp.pos.y, sp.pos.z + rz * hitSign * kRoadHalfW,
+                                        rx * hitSign, rz * hitSign, speedAbs, smokeDensity);
+                    car.vx *= 0.80f;
+                    car.vz *= 0.80f;
+                    car.hitWallThisStep = true;
+                    outChimeHz = 140;
+                } else {
+                    // Solid bounce/scrape containment
+                    car.hitWallThisStep = true;
+                    car.x += rx * push; car.z += rz * push;
+                    if (vOut > 0.0f) {
+                        float bounce = vOut > 6.0f ? vOut * 0.16f : 0.0f;
+                        car.vx -= rx * hitSign * (vOut + bounce);
+                        car.vz -= rz * hitSign * (vOut + bounce);
+                        if (vOut > 2.8f && smokeDensity > 0.05f && smoke.size() < 150) {
+                            smoke.push_back({car.x + rx * hitSign * halfW, car.y + 0.5f, car.z + rz * hitSign * halfW,
+                                             0.0f, 0.28f, 0.28f, 5,
+                                             -rx * hitSign * 3.0f - nfX * 2.5f, 2.4f, -rz * hitSign * 3.0f - nfZ * 2.5f,
+                                             1.0f, 0.72f, 0.28f});
+                        }
+                    }
+                    float scrape = std::exp(-3.5f * dt);
+                    car.vx *= scrape; car.vz *= scrape;
+                    float roadYaw = std::atan2(sp.tan.x, sp.tan.z);
+                    float yDiff = wrapAngle(car.yaw - roadYaw);
+                    float align = std::cos(yDiff) >= 0 ? roadYaw : wrapAngle(roadYaw + kPi);
+                    car.yaw += wrapAngle(align - car.yaw) * (1.0f - std::exp(-6.5f * dt));
+                    if (std::hypot(car.vx, car.vz) < 0.25f && in.gas == 0.0f && in.brk == 0.0f) { car.vx = 0; car.vz = 0; }
+                    q = track.queryTrackInterpolated(car.x, car.z);
+                    sp = q.sample;
+                    latCenter = (car.x - sp.pos.x) * sp.right.x + (car.z - sp.pos.z) * sp.right.z;
+                }
+            }
         }
-        float scrape = std::exp(-3.5f * dt);
-        car.vx *= scrape; car.vz *= scrape;
-        float roadYaw = std::atan2(sp.tan.x, sp.tan.z);
-        float yDiff = wrapAngle(car.yaw - roadYaw);
-        float align = std::cos(yDiff) >= 0 ? roadYaw : wrapAngle(roadYaw + kPi);
-        car.yaw += wrapAngle(align - car.yaw) * (1.0f - std::exp(-6.5f * dt));
-        if (std::hypot(car.vx, car.vz) < 0.25f && in.gas == 0.0f && in.brk == 0.0f) { car.vx = 0; car.vz = 0; }
-        q = track.queryTrackInterpolated(car.x, car.z);
-        sp = q.sample;
     }
 
     // Dual-axle sphere collision against AI traffic
@@ -188,9 +408,9 @@ static TrackSample substep(CarState& car, std::vector<TrafficCar>& traffic, std:
         float tfX = std::sin(tc.yaw), tfZ = std::cos(tc.yaw);
         float bestPen = 0.0f, bestNx = 0.0f, bestNz = 0.0f;
         for (float ps : {-pAx, pAx}) {
-            float px = car.x + nfX*ps, pz = car.z + nfZ*ps;
+            float px = car.x + nfX * ps, pz = car.z + nfZ * ps;
             for (float ts : {-tAx, tAx}) {
-                float dx = px - (tc.pos.x + tfX*ts), dz = pz - (tc.pos.z + tfZ*ts);
+                float dx = px - (tc.pos.x + tfX * ts), dz = pz - (tc.pos.z + tfZ * ts);
                 float d = std::hypot(dx, dz);
                 if (d < minSep && (minSep - d) > bestPen) {
                     bestPen = minSep - d;
@@ -203,15 +423,9 @@ static TrackSample substep(CarState& car, std::vector<TrafficCar>& traffic, std:
         if (bestPen > 0.0f) {
             car.x += bestNx * (bestPen + 0.04f);
             car.z += bestNz * (bestPen + 0.04f);
-            float relVn = (car.vx - tfX*tc.speed)*bestNx + (car.vz - tfZ*tc.speed)*bestNz;
-            if (relVn < 0.0f) { car.vx -= bestNx*relVn*1.15f; car.vz -= bestNz*relVn*1.15f; }
+            float relVn = (car.vx - tfX * tc.speed) * bestNx + (car.vz - tfZ * tc.speed) * bestNz;
+            if (relVn < 0.0f) { car.vx -= bestNx * relVn * 1.15f; car.vz -= bestNz * relVn * 1.15f; }
             float drag = std::exp(-3.0f * dt); car.vx *= drag; car.vz *= drag;
-            auto rq = track.queryTrackInterpolated(car.x, car.z);
-            float rLat = (car.x - rq.sample.pos.x)*rq.sample.right.x + (car.z - rq.sample.pos.z)*rq.sample.right.z;
-            if (std::fabs(rLat) > maxCenterLat) {
-                float clp = (rLat > 0 ? maxCenterLat : -maxCenterLat) - rLat;
-                car.x += rq.sample.right.x * clp; car.z += rq.sample.right.z * clp;
-            }
             if (car.impactCd <= 0.0f) { car.impactCd = 0.35f; outChimeHz = 180; }
         } else if (distC < 5.0f && speedAbs > 22.0f && tc.nearMissCd <= 0.0f) {
             tc.nearMissCd = 4.0f; car.nearMisses++; car.combo++; car.comboTimer = 4.2f;
@@ -219,12 +433,31 @@ static TrackSample substep(CarState& car, std::vector<TrafficCar>& traffic, std:
         }
     }
 
-    car.y = expLerp(car.y, sp.pos.y, 22.0f, dt);
+    // Recompute ground height (smooth highway deck on road, terrain height + slope normal off-road!)
+    car.offRoad = (std::fabs(latCenter) > kRoadHalfW + 0.65f);
+    float targetY = sp.pos.y;
+    float targetPitch = std::asin(clampf((sp.tan.x * nfX + sp.tan.z * nfZ) * sp.tan.y, -0.35f, 0.35f));
+    float targetRoll = 0.0f;
+    if (car.offRoad) {
+        float hC = track.getTerrainHeight(car.x, car.z, &q);
+        float hPx = track.getTerrainHeight(car.x + 1.8f, car.z);
+        float hNx = track.getTerrainHeight(car.x - 1.8f, car.z);
+        float hPz = track.getTerrainHeight(car.x, car.z + 1.8f);
+        float hNz = track.getTerrainHeight(car.x, car.z - 1.8f);
+        Vec3 tn = Vec3{hNx - hPx, 3.6f, hNz - hPz}.normalized();
+        // Allow shallow splash wading down to -0.58m below lake water level!
+        targetY = std::max(hC, kLakeY - 0.58f);
+        float slopeFwd = (tn.x * nfX + tn.z * nfZ);
+        float slopeRgt = (tn.x * nrX + tn.z * nrZ);
+        targetPitch = clampf(std::asin(clampf(-slopeFwd, -0.45f, 0.45f)), -0.38f, 0.38f);
+        targetRoll = clampf(std::asin(clampf(slopeRgt, -0.40f, 0.40f)), -0.32f, 0.32f);
+    }
+    car.y = expLerp(car.y, targetY, 20.0f, dt);
     car.waterSimTime += dt;
 
-    // ---- Upgraded 4-Wheel Hydrodynamic Water Physics inside the Alpine River Ford ----
-    bool nearRiver = (car.x >= kRiverXMin && car.x <= kRiverXMax &&
-                      std::fabs(car.z - riverCenterZ(car.x)) < (kRiverHalfW + 28.0f));
+    // ---- Realistic 4-Wheel Hydrodynamic Water Splash Physics (BOTH Alpine Lake AND River Ford!) ----
+    bool nearRiver = isPointInRiver(car.x, car.z);
+    bool nearLake = isPointInLake(car.x, car.z);
     float wheelOffX[4] = {-halfW * 0.86f, halfW * 0.86f, -halfW * 0.88f, halfW * 0.88f};
     float wheelOffZ[4] = { halfL * 0.62f, halfL * 0.62f, -halfL * 0.62f, -halfL * 0.62f};
     float sumDepth = 0.0f, maxDepth = 0.0f;
@@ -233,9 +466,10 @@ static TrackSample substep(CarState& car, std::vector<TrafficCar>& traffic, std:
         float wx = car.x + nrX * wheelOffX[wi] + nfX * wheelOffZ[wi];
         float wz = car.z + nrZ * wheelOffX[wi] + nfZ * wheelOffZ[wi];
         float wSurf = riverWaveHeight(wx, wz, car.waterSimTime);
-        float wRoadY = sp.pos.y - std::sin(car.pitch) * wheelOffZ[wi];
-        bool wInRiv = nearRiver && (std::fabs(wz - riverCenterZ(wx)) < (kRiverHalfW + 20.0f));
-        float wd = (wInRiv && wRoadY < wSurf + 0.02f) ? clampf(wSurf - wRoadY, 0.0f, 0.60f) : 0.0f;
+        float wGroundY = car.y - std::sin(car.pitch) * wheelOffZ[wi];
+        bool wInWaterZone = (nearRiver && std::fabs(wz - riverCenterZ(wx)) < (kRiverHalfW + 22.0f)) ||
+                            (nearLake && isPointInLake(wx, wz));
+        float wd = (wInWaterZone && wGroundY < wSurf + 0.04f) ? clampf(wSurf - wGroundY, 0.0f, 0.65f) : 0.0f;
         car.wheelWaterDepth[wi] = expLerp(car.wheelWaterDepth[wi], wd, 20.0f, dt);
         sumDepth += car.wheelWaterDepth[wi];
         maxDepth = std::max(maxDepth, car.wheelWaterDepth[wi]);
@@ -248,30 +482,28 @@ static TrackSample substep(CarState& car, std::vector<TrafficCar>& traffic, std:
     car.waterDepth = expLerp(car.waterDepth, avgDepth, 16.0f, dt);
     car.entrySplash = std::max(0.0f, car.entrySplash - dt * 2.4f);
 
-    // Decay existing wake trail nodes smoothly
     for (int ni = 0; ni < CarState::kWakeNodeCount; ++ni) {
-        car.wakeNodes[ni].w = std::max(0.0f, car.wakeNodes[ni].w - dt * 0.55f);
+        car.wakeNodes[ni].w = std::max(0.0f, car.wakeNodes[ni].w - dt * 0.52f);
     }
 
     if (car.inWater) {
-        // Tire wetness spikes immediately
         car.wetness = clampf(car.wetness + dt * 4.5f, 0.0f, 1.0f);
-        // Hydrodynamic bow-wave drag proportional to depth * speed^2 + buoyancy wave surge
-        float dragCoeff = car.waterDepth * (2.4f + 0.23f * speedAbs + 0.0014f * speedAbs * speedAbs);
-        float damp = std::exp(-clampf(dragCoeff * dt, 0.0f, 0.48f));
+        float dragCoeff = car.waterDepth * (2.2f + 0.21f * speedAbs + 0.0012f * speedAbs * speedAbs);
+        float damp = std::exp(-clampf(dragCoeff * dt, 0.0f, 0.45f));
         car.vx *= damp; car.vz *= damp;
 
-        // Asymmetrical pull torque when one side dips deeper into the river edge!
-        float asym = (rightDrag - leftDrag); // positive = deeper on right -> pulls right
-        car.yaw -= asym * clampf(speedAbs / 32.0f, 0.0f, 1.2f) * 0.58f * dt;
+        float asym = (rightDrag - leftDrag);
+        car.yaw -= asym * clampf(speedAbs / 32.0f, 0.0f, 1.2f) * 0.55f * dt;
 
-        // Flowing downstream Alpine River current drift force (strongest at lower speed / deeper ford)
-        Vec2 cur = riverCurrentDir(car.x);
-        float curForce = car.waterDepth * (3.8f + 1.4f * std::sin(car.waterSimTime * 2.7f));
-        car.vx += cur.x * curForce * dt;
-        car.vz += cur.y * curForce * dt;
+        // Downstream current force inside the mountain river channel
+        if (nearRiver) {
+            Vec2 cur = riverCurrentDir(car.x);
+            float curForce = car.waterDepth * (3.6f + 1.4f * std::sin(car.waterSimTime * 2.7f));
+            car.vx += cur.x * curForce * dt;
+            car.vz += cur.y * curForce * dt;
+        }
 
-        // Dynamic hydroplaning model: high speed over deeper water breaks lateral tire traction!
+        // Dynamic hydroplaning model
         float critHydro = 13.0f + (1.0f - clampf(car.waterDepth * 3.0f, 0.0f, 0.65f)) * 22.0f;
         float targetHydro = smoothstep(critHydro * 0.72f, critHydro * 1.45f, speedAbs) * clampf(car.waterDepth * 5.2f, 0.0f, 0.85f);
         car.hydroplane = expLerp(car.hydroplane, targetHydro, 9.0f, dt);
@@ -282,94 +514,104 @@ static TrackSample substep(CarState& car, std::vector<TrafficCar>& traffic, std:
             car.vz += nrZ * currLat * (slideMul - 1.0f) * dt * 2.1f;
         }
 
-        // Subtle flowing-water chassis wave bobbing & splash nose-dive impulse on entry
-        float waveBob = (riverWaveHeight(car.x, car.z, car.waterSimTime) - kLakeY) * 0.85f;
-        car.suspRoll += std::sin(car.waterSimTime * 8.3f + car.x * 0.17f) * car.waterDepth * 0.08f * tune.suspScale * dt;
-        car.suspPitch += waveBob * 0.28f * tune.suspScale * dt;
+        float waveBob = (riverWaveHeight(car.x, car.z, car.waterSimTime) - kLakeY) * 0.90f;
+        car.suspRoll += std::sin(car.waterSimTime * 8.3f + car.x * 0.17f) * car.waterDepth * 0.10f * tune.suspScale * dt;
+        car.suspPitch += waveBob * 0.30f * tune.suspScale * dt;
 
         car.wakePos = {car.x, kLakeY, car.z};
-        car.wakeStrength = clampf(car.wakeStrength + dt * (2.2f + speedAbs * 0.09f), 0.0f, 1.0f);
+        car.wakeStrength = clampf(car.wakeStrength + dt * (2.4f + speedAbs * 0.10f), 0.0f, 1.0f);
         car.wakeEmitTimer -= dt;
         if (car.wakeEmitTimer <= 0.0f) {
-            car.wakeEmitTimer = clampf(0.16f - speedAbs * 0.0018f, 0.055f, 0.16f);
-            car.wakeNodes[car.wakeCursor] = {car.x, kLakeY, car.z, clampf(0.45f + speedAbs / 38.0f, 0.45f, 1.0f)};
+            car.wakeEmitTimer = clampf(0.14f - speedAbs * 0.0016f, 0.05f, 0.14f);
+            car.wakeNodes[car.wakeCursor] = {car.x, kLakeY, car.z, clampf(0.48f + speedAbs / 34.0f, 0.48f, 1.0f)};
             car.wakeCursor = (car.wakeCursor + 1) % CarState::kWakeNodeCount;
         }
-        if (!wasInWater && speedAbs > 6.0f) {
-            car.entrySplash = clampf(speedAbs / 42.0f, 0.35f, 1.0f);
-            car.suspPitch -= (0.022f + car.entrySplash * 0.016f) * tune.suspScale;
+        if (!wasInWater && speedAbs > 5.0f) {
+            car.entrySplash = clampf(speedAbs / 38.0f, 0.45f, 1.0f);
+            car.suspPitch -= (0.025f + car.entrySplash * 0.018f) * tune.suspScale;
+            // Big initial splash burst crown!
+            if (smokeDensity > 0.05f) {
+                int burstN = (int)(10 * clampf(smokeDensity, 0.3f, 1.6f));
+                for (int i = 0; i < burstN && smoke.size() < 160; ++i) {
+                    float a = ((float)i / burstN) * kTwoPi;
+                    smoke.push_back({car.x + std::cos(a) * 1.4f, kLakeY + 0.22f, car.z + std::sin(a) * 1.4f,
+                                     0.0f, 0.72f, 0.88f * car.entrySplash, 1,
+                                     std::cos(a) * (4.5f + speedAbs * 0.14f), 4.6f + car.entrySplash * 2.8f, std::sin(a) * (4.5f + speedAbs * 0.14f),
+                                     0.90f, 0.96f, 1.0f});
+                }
+            }
         }
     } else {
         car.wakeStrength = std::max(0.0f, car.wakeStrength - dt * 0.55f);
         car.hydroplane = expLerp(car.hydroplane, 0.0f, 7.0f, dt);
-        // Tires dry out progressively over ~6 seconds on dry asphalt
         car.wetness = std::max(0.0f, car.wetness - dt * (0.12f + speedAbs * 0.0022f));
     }
 
-    // Subtle AI traffic river wakes when oncoming traffic crosses the ford!
-    if (std::fmod(car.waterSimTime, 0.18f) < dt) {
-        for (const auto& tc : traffic) {
-            if (tc.pos.x >= kRiverXMin && tc.pos.x <= kRiverXMax && tc.pos.y < kLakeY + 0.02f &&
-                std::fabs(tc.pos.z - riverCenterZ(tc.pos.x)) < (kRiverHalfW + 18.0f) &&
-                std::hypot(tc.pos.x - car.x, tc.pos.z - car.z) < 95.0f) {
-                car.wakeNodes[car.wakeCursor] = {tc.pos.x, kLakeY, tc.pos.z, 0.62f};
-                car.wakeCursor = (car.wakeCursor + 1) % CarState::kWakeNodeCount;
-            }
-        }
-    }
-
-    float targetPitch = std::asin(clampf((sp.tan.x*nfX + sp.tan.z*nfZ)*sp.tan.y, -0.35f, 0.35f));
     car.pitch = expLerp(car.pitch, targetPitch, 14.0f, dt);
+    car.roll = expLerp(car.roll, targetRoll, 12.0f, dt);
     float accelG = in.gas - in.brk * 1.4f + (wantBoost ? 0.55f : 0.0f) - (car.inWater ? 0.42f : 0.0f);
     car.suspPitch = expLerp(car.suspPitch, -accelG * 0.022f * tune.suspScale, 10.0f, dt);
     car.suspRoll = expLerp(car.suspRoll, -car.steer * clampf(speedAbs / 55.0f, 0.0f, 1.0f) * 0.055f * tune.suspScale, 10.0f, dt);
 
-    // Emit directional ±45 deg bow-wave V-sheets + arcing rooster-tail spray (~28 Hz cadence so crisp splashes reveal V-wake!)
-    if (car.inWater && speedAbs > 2.2f && smoke.size() < 72 && std::fmod(car.waterSimTime, 0.036f) < dt) {
-        float sprayScale = clampf(0.42f + speedAbs / 32.0f + car.entrySplash * 0.45f, 0.42f, 1.65f);
-        for (float s : {-1.0f, 1.0f}) {
-            float outSpd = (3.4f + speedAbs * 0.16f) * s;
-            smoke.push_back({car.x + nfX*1.38f + nrX*s*1.12f, kLakeY + 0.14f, car.z + nfZ*1.38f + nrZ*s*1.12f,
-                             0.0f, 0.48f, 0.52f * sprayScale, 1,
-                             nrX*outSpd - nfX*1.8f, 2.8f + speedAbs*0.045f, nrZ*outSpd - nfZ*1.8f});
-            smoke.push_back({car.x - nfX*1.65f + nrX*s*0.95f, kLakeY + 0.22f, car.z - nfZ*1.65f + nrZ*s*0.95f,
-                             0.0f, 0.62f, 0.66f * sprayScale, 1,
-                             nrX*s*1.5f - nfX*3.2f, 3.4f + speedAbs*0.055f, nrZ*s*1.5f - nfZ*3.2f});
+    // ---- Rich Multi-Kind Particle Emission (Scaled by smokeDensity; disabled at 0.0 for Potato!) ----
+    if (smokeDensity > 0.04f) {
+        size_t maxPuffs = (size_t)std::clamp(135.0f * smokeDensity, 24.0f, 190.0f);
+        // 1) Water splash plumes & bow-wave droplets (Lake + River!)
+        if (car.inWater && speedAbs > 2.0f && smoke.size() < maxPuffs && std::fmod(car.waterSimTime, 0.032f) < dt) {
+            float sprayScale = clampf(0.45f + speedAbs / 30.0f + car.entrySplash * 0.50f, 0.45f, 1.75f);
+            for (float s : {-1.0f, 1.0f}) {
+                float outSpd = (3.8f + speedAbs * 0.18f) * s;
+                smoke.push_back({car.x + nfX * 1.42f + nrX * s * 1.15f, kLakeY + 0.15f, car.z + nfZ * 1.42f + nrZ * s * 1.15f,
+                                 0.0f, 0.54f, 0.56f * sprayScale, 1,
+                                 nrX * outSpd - nfX * 1.8f, 3.2f + speedAbs * 0.052f, nrZ * outSpd - nfZ * 1.8f,
+                                 0.88f, 0.95f, 1.0f});
+                smoke.push_back({car.x - nfX * 1.65f + nrX * s * 0.95f, kLakeY + 0.24f, car.z - nfZ * 1.65f + nrZ * s * 0.95f,
+                                 0.0f, 0.66f, 0.70f * sprayScale, 1,
+                                 nrX * s * 1.8f - nfX * 3.4f, 3.8f + speedAbs * 0.06f, nrZ * s * 1.8f - nfZ * 3.4f,
+                                 0.90f, 0.97f, 1.0f});
+            }
+        } else if (!car.inWater && car.wetness > 0.15f && speedAbs > 14.0f && smoke.size() < maxPuffs && std::fmod(car.waterSimTime, 0.055f) < dt) {
+            for (float s : {-0.92f, 0.92f}) {
+                smoke.push_back({car.x - nfX * 1.65f + nrX * s, car.y + 0.18f, car.z - nfZ * 1.65f + nrZ * s,
+                                 0.0f, 0.48f, 0.52f * car.wetness, 2,
+                                 -nfX * 1.2f, 0.85f, -nfZ * 1.2f, 0.86f, 0.92f, 0.98f});
+            }
         }
-    } else if (!car.inWater && car.wetness > 0.15f && speedAbs > 14.0f && smoke.size() < 72 && std::fmod(car.waterSimTime, 0.055f) < dt) {
-        // Subtle residual tire mist trail drying off on the highway after exiting the ford
-        for (float s : {-0.92f, 0.92f}) {
-            smoke.push_back({car.x - nfX*1.65f + nrX*s, car.y + 0.18f, car.z - nfZ*1.65f + nrZ*s,
-                             0.0f, 0.46f, 0.48f * car.wetness, 2,
-                             -nfX*1.2f, 0.75f, -nfZ*1.2f});
+        // 2) Billowing Drift & Burnout tyre smoke (kind=0)
+        if ((car.drifting || (wantBoost && speedAbs < 34.0f)) && !car.inWater && smoke.size() < maxPuffs && std::fmod(car.waterSimTime, 0.025f) < dt) {
+            float sz = clampf(0.75f + car.slip * 0.55f, 0.75f, 1.35f) * clampf(smokeDensity, 0.6f, 1.4f);
+            for (float s : {-0.92f, 0.92f}) {
+                float jx = (hashRand(car.waterSimTime * 29.1f + s) - 0.5f) * 0.25f;
+                smoke.push_back({car.x - nfX * 1.45f + nrX * s + jx, car.y + 0.24f, car.z - nfZ * 1.45f + nrZ * s,
+                                 0.0f, 1.25f, sz, 0,
+                                 -nfX * 1.4f + nrX * s * 0.45f, 1.45f + car.slip * 0.6f, -nfZ * 1.4f + nrZ * s * 0.45f,
+                                 0.92f, 0.93f, 0.96f});
+            }
         }
-    }
-    if ((car.drifting || (wantBoost && speedAbs < 32.0f)) && !car.inWater && smoke.size() < 96) {
-        for (float s : {-0.88f, 0.88f}) {
-            smoke.push_back({car.x - nfX*1.45f + nrX*s, car.y + 0.25f, car.z - nfZ*1.45f + nrZ*s, 0.0f, 0.85f, 0.65f, 0, 0, 1.25f, 0});
+        // 3) Hard-Braking Lockup Tyre Smoke (kind=3 — billows off BOTH front & rear locked tires!)
+        if (car.lockedBrakes && !car.inWater && smoke.size() < maxPuffs && std::fmod(car.waterSimTime, 0.028f) < dt) {
+            float sz = clampf(0.68f + speedAbs / 60.0f, 0.68f, 1.30f) * clampf(smokeDensity, 0.6f, 1.4f);
+            for (float ax : {1.30f, -1.34f}) {
+                for (float s : {-0.92f, 0.92f}) {
+                    smoke.push_back({car.x + nfX * ax + nrX * s, car.y + 0.22f, car.z + nfZ * ax + nrZ * s,
+                                     0.0f, 1.05f, sz, 3,
+                                     -nfX * 0.8f + nrX * s * 0.55f, 1.35f + speedAbs * 0.02f, -nfZ * 0.8f + nrZ * s * 0.55f,
+                                     0.86f, 0.87f, 0.90f});
+                }
+            }
         }
-    }
-    for (int i = (int)smoke.size() - 1; i >= 0; --i) {
-        smoke[i].age += dt;
-        if (smoke[i].kind == 1) {
-            // Ballistic water spray arcs with gravity & air drag
-            smoke[i].x += smoke[i].vx * dt;
-            smoke[i].z += smoke[i].vz * dt;
-            smoke[i].y += smoke[i].vy * dt;
-            smoke[i].vy -= 9.4f * dt;
-            smoke[i].vx *= std::exp(-2.2f * dt);
-            smoke[i].vz *= std::exp(-2.2f * dt);
-            smoke[i].size += dt * 1.85f;
-        } else if (smoke[i].kind == 2) {
-            smoke[i].x += smoke[i].vx * dt;
-            smoke[i].z += smoke[i].vz * dt;
-            smoke[i].y += smoke[i].vy * dt;
-            smoke[i].size += dt * 2.4f;
-        } else {
-            smoke[i].y += dt * 1.25f;
-            smoke[i].size += dt * 2.1f;
+        // 4) Off-Road Biome Dust / Mud / Snow Rooster-Tail (kind=4)
+        if (car.offRoad && !car.inWater && speedAbs > 4.5f && smoke.size() < maxPuffs && std::fmod(car.waterSimTime, 0.042f) < dt) {
+            float dr = 0.72f, dg = 0.63f, db = 0.46f; // meadow dust
+            if (onSnowOff) { dr = 0.94f; dg = 0.96f; db = 1.0f; }
+            else if (onJungleOff) { dr = 0.40f; dg = 0.30f; db = 0.19f; }
+            for (float s : {-0.92f, 0.92f}) {
+                smoke.push_back({car.x - nfX * 1.50f + nrX * s, car.y + 0.26f, car.z - nfZ * 1.50f + nrZ * s,
+                                 0.0f, 0.95f, 0.72f + clampf(speedAbs / 45.0f, 0.0f, 0.75f), 4,
+                                 -nfX * 1.8f + nrX * s * 0.9f, 1.7f + speedAbs * 0.03f, -nfZ * 1.8f + nrZ * s * 0.9f,
+                                 dr, dg, db});
+            }
         }
-        if (smoke[i].age >= smoke[i].life) smoke.erase(smoke.begin() + i);
     }
 
     car.raceTime += dt; car.s = sp.s;
@@ -396,10 +638,96 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
                         const TuningParams& tune, const VehicleInput& in,
                         float halfW, float halfL, float offX, float offZ, float wheelR,
                         bool racing, bool timeTrial, float dt, bool& outFinished, int& outChimeHz,
-                        float weatherGripMul) {
+                        float weatherGripMul, int barrierMode, float smokeDensity, float weatherSnow) {
     outFinished = false;
     outChimeHz = 0;
     car.hitWallThisStep = false;
+    float clampedDt = std::min(dt, 0.05f);
+
+    // True multi-threaded outer-frame AI traffic integration!
+    ThreadPool::global().parallelFor(traffic.size(), 3, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            auto& tc = traffic[i];
+            tc.s = std::fmod(tc.s + tc.speed * clampedDt + track.totalLen, track.totalLen);
+            auto sp = track.sampleAtS(tc.s);
+            tc.pos = sp.pos + sp.right * tc.laneOffset;
+            float dir = tc.speed >= 0 ? 1.0f : -1.0f;
+            tc.yaw = std::atan2(sp.tan.x * dir, sp.tan.z * dir);
+            tc.pitch = std::asin(clampf(sp.tan.y * dir, -0.35f, 0.35f));
+            if (tc.nearMissCd > 0) tc.nearMissCd -= clampedDt;
+        }
+    });
+
+    // Update debris chunks (spinning gravity physics + ground bounce)
+    for (int i = (int)car.debris.size() - 1; i >= 0; --i) {
+        auto& d = car.debris[i];
+        d.age += clampedDt;
+        d.x += d.vx * clampedDt;
+        d.y += d.vy * clampedDt;
+        d.z += d.vz * clampedDt;
+        d.vy -= 14.5f * clampedDt;
+        d.rx += d.vrx * clampedDt;
+        d.ry += d.vry * clampedDt;
+        d.rz += d.vrz * clampedDt;
+        float gY = track.getTerrainHeight(d.x, d.z) + 0.20f;
+        if (d.y < gY) {
+            d.y = gY;
+            if (d.vy < -1.0f) d.vy *= -0.32f;
+            else d.vy = 0.0f;
+            d.vx *= 0.78f; d.vz *= 0.78f;
+            d.vrx *= 0.78f; d.vry *= 0.78f; d.vrz *= 0.78f;
+        }
+        if (d.age >= d.life) car.debris.erase(car.debris.begin() + i);
+    }
+
+    // Parallel smoke/spray/spark advection when pool is active
+    if (smoke.size() >= 32) {
+        ThreadPool::global().parallelFor(smoke.size(), 16, [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                auto& p = smoke[i];
+                p.age += clampedDt;
+                if (p.kind == 1 || p.kind == 5) {
+                    p.x += p.vx * clampedDt; p.z += p.vz * clampedDt; p.y += p.vy * clampedDt;
+                    p.vy -= (p.kind == 5 ? 12.5f : 9.4f) * clampedDt;
+                    p.vx *= std::exp(-2.0f * clampedDt); p.vz *= std::exp(-2.0f * clampedDt);
+                    p.size += clampedDt * (p.kind == 5 ? 0.15f : 1.95f);
+                } else {
+                    p.x += p.vx * clampedDt; p.z += p.vz * clampedDt; p.y += p.vy * clampedDt;
+                    p.vx *= std::exp(-1.2f * clampedDt); p.vz *= std::exp(-1.2f * clampedDt);
+                    p.size += clampedDt * (p.kind == 2 ? 2.4f : 2.25f);
+                }
+            }
+        });
+    } else {
+        for (auto& p : smoke) {
+            p.age += clampedDt;
+            if (p.kind == 1 || p.kind == 5) {
+                p.x += p.vx * clampedDt; p.z += p.vz * clampedDt; p.y += p.vy * clampedDt;
+                p.vy -= (p.kind == 5 ? 12.5f : 9.4f) * clampedDt;
+                p.vx *= std::exp(-2.0f * clampedDt); p.vz *= std::exp(-2.0f * clampedDt);
+                p.size += clampedDt * (p.kind == 5 ? 0.15f : 1.95f);
+            } else {
+                p.x += p.vx * clampedDt; p.z += p.vz * clampedDt; p.y += p.vy * clampedDt;
+                p.vx *= std::exp(-1.2f * clampedDt); p.vz *= std::exp(-1.2f * clampedDt);
+                p.size += clampedDt * (p.kind == 2 ? 2.4f : 2.25f);
+            }
+        }
+    }
+    for (int i = (int)smoke.size() - 1; i >= 0; --i) {
+        if (smoke[i].age >= smoke[i].life) smoke.erase(smoke.begin() + i);
+    }
+
+    // Subtle AI traffic river wakes when oncoming traffic crosses the ford!
+    if (std::fmod(car.waterSimTime + clampedDt, 0.18f) < clampedDt) {
+        for (const auto& tc : traffic) {
+            if (isPointInRiver(tc.pos.x, tc.pos.z) && tc.pos.y < kLakeY + 0.02f &&
+                std::hypot(tc.pos.x - car.x, tc.pos.z - car.z) < 95.0f) {
+                car.wakeNodes[car.wakeCursor] = {tc.pos.x, kLakeY, tc.pos.z, 0.62f};
+                car.wakeCursor = (car.wakeCursor + 1) % CarState::kWakeNodeCount;
+            }
+        }
+    }
+
     bool wantBoost = in.boost && car.nitro > 0.05f && in.gas > 0.0f;
     car.braking = in.brk > 0.0f;
     car.boosting = wantBoost;
@@ -409,17 +737,19 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
     effTune.brakeForce *= lerpf(0.84f, 1.0f, clampf(weatherGripMul, 0.55f, 1.0f));
 
     if (!racing) {
-        substep(car, traffic, smoke, track, checkpoints, effTune, in, halfW, halfL, offX, offZ, false, timeTrial, dt, outFinished, outChimeHz);
+        substep(car, smoke, track, checkpoints, traffic, effTune, in, halfW, halfL, offX, offZ,
+                false, timeTrial, clampedDt, outFinished, outChimeHz, barrierMode, smokeDensity, weatherSnow);
         return;
     }
 
     constexpr float kFixedDt = 1.0f / 120.0f;
     float prevX = car.x, prevZ = car.z;
-    car.physAccum = std::min(car.physAccum + dt, 0.05f);
+    car.physAccum = std::min(car.physAccum + clampedDt, 0.05f);
     int steps = 0;
     TrackSample lastSp;
     while (car.physAccum >= kFixedDt) {
-        lastSp = substep(car, traffic, smoke, track, checkpoints, effTune, in, halfW, halfL, offX, offZ, true, timeTrial, kFixedDt, outFinished, outChimeHz);
+        lastSp = substep(car, smoke, track, checkpoints, traffic, effTune, in, halfW, halfL, offX, offZ,
+                         true, timeTrial, kFixedDt, outFinished, outChimeHz, barrierMode, smokeDensity, weatherSnow);
         car.physAccum -= kFixedDt;
         steps++;
     }
@@ -428,7 +758,7 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
         float dx = car.x - prevX, dz = car.z - prevZ;
         float rawMs = std::hypot(dx, dz) / std::max(totDt, 1e-4f);
         float nfX = std::sin(car.yaw), nfZ = std::cos(car.yaw);
-        float rawFwd = (dx*nfX + dz*nfZ) / std::max(totDt, 1e-4f);
+        float rawFwd = (dx * nfX + dz * nfZ) / std::max(totDt, 1e-4f);
         if (rawMs < 0.18f) {
             car.speed = 0.0f; car.vForward = 0.0f;
             if (in.gas == 0.0f && in.brk == 0.0f && std::hypot(car.vx, car.vz) < 0.18f) { car.vx = 0; car.vz = 0; }
@@ -441,7 +771,7 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
         car.wheelSpin += (car.vForward / std::max(wheelR, 0.15f)) * totDt;
 
         float gScale = tune.topSpeed / 295.0f;
-        float gearMax[7] = {0, 48*gScale, 86*gScale, 128*gScale, 174*gScale, 224*gScale, 295*gScale};
+        float gearMax[7] = {0, 48 * gScale, 86 * gScale, 128 * gScale, 174 * gScale, 224 * gScale, 295 * gScale};
         float absKmh = std::fabs(car.vForward) * 3.6f;
         int g = 1;
         if (car.vForward >= 0.4f) {

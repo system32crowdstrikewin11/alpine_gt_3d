@@ -33,6 +33,7 @@ public:
     void onPointerUp(int32_t pointerId, float x, float y);
     void onKey(int keyCode, bool down); // ASCII/simple codes or AKEYCODE
     void onModelPicked(const std::string& fileName, std::vector<uint8_t> bytes);
+    void onDriverImported(const std::string& driverId);
     void onP2pConnected(const std::string& ip, bool isGroupOwner);
     void onP2pStatus(const std::string& msg);
 
@@ -42,12 +43,21 @@ public:
     void setStateForCapture(int gameState, int todIdx, bool corrMode, bool garageOpen, float sOffset, float orbitYaw, float orbitPitch, float orbitDist);
     void setWeatherForCapture(int weatherIdx, float lightningFlash = 0.0f);
     void setGradeForCapture(int gradeMode, bool vxgiOn);
+    void setGarageTabForCapture(int tabIdx) { hudSnap_.garageTab = std::clamp(tabIdx, 0, 3); }
+    void setPotatoForCapture(bool enabled);
+    void setOnFootForCapture(bool onFoot, bool firstPerson = false);
+    void setPhotoModeForCapture(bool on, float fovDeg = 50.0f, float rollDeg = 0.0f, int ptSamples = 8);
+    void triggerPhotoSnapForCapture(bool ptRender, const std::string& outPath);
+    bool exportPendingPhotoSync(const std::string& outPath);
     void stepSimOnly(float dt, const VehicleInput& input);
 
     const CarState& car() const { return car_; }
+    CarState& carMut() { return car_; }
+    const PlayerState& player() const { return player_; }
     const TrackData& track() const { return track_; }
     const HudSnapshot& hudState() const { return hudSnap_; }
     const ApexRenderer& renderer() const { return renderer_; }
+    const std::vector<SmokePuff>& smoke() const { return smoke_; }
     FitOptions& fitOptions() { return fit_; }
     TuningParams& tuning() { return tune_; }
     NetSession& netSession() { return net_; }
@@ -61,11 +71,14 @@ private:
     void loadGfxSettings();
     void saveModelFix();
     bool loadModelFix(const std::string& name);
+    void syncDriversToHud(const VkContext* vkOpt = nullptr);
     void updateCamera(float dt);
     void dispatchUIAction(VkContext* vkOpt, UIAction act, int param);
     void syncNetToHud();
     void recordWallFrame(bool isRealFrame);
     void syncVrrHint(VkContext* vkOpt);
+    void applyPotatoPreset(bool on);
+    void finishAndSavePhoto(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, const std::string& prefix, bool forceSync = false);
 
     PlatformIO io_;
     TextureSet tex_;
@@ -89,6 +102,7 @@ private:
     std::vector<TrafficCar> traffic_;
     std::vector<SmokePuff> smoke_;
     CarState car_;
+    PlayerState player_;
     HudSnapshot hudSnap_;
     FitOptions fit_;
     TuningParams tune_ = kPresetStock;
@@ -97,9 +111,23 @@ private:
     std::optional<AdaptedCar> customCar_;
     bool pendingRebuild_ = false;
     std::mutex modelMtx_;
-    bool hasPendingModel_ = false;
+    bool hasPendingParsedModel_ = false;
+    std::string pendingModelErr_;
+    std::optional<RawModel> pendingParsedModel_;
     std::string pendingModelName_;
-    std::vector<uint8_t> pendingModelBytes_;
+    std::string pendingDriverId_;
+    bool hasPendingDriver_ = false;
+
+    // Photo Mode / Multi-Sample PT Screenshot state
+    bool photoSnapPending_ = false;
+    bool photoPtPending_ = false;
+    int photoPtPrevRtMode_ = 1;
+    std::string photoOverridePath_;
+    std::vector<float> photoAccumRgb_;
+    uint32_t photoAccumW_ = 0, photoAccumH_ = 0;
+    std::vector<uint8_t> lastSavedPhotoRgba_;
+    uint32_t lastSavedPhotoW_ = 0, lastSavedPhotoH_ = 0;
+    int photoCounter_ = 0;
 
     // Camera state (zero-lag car-relative chase cam!)
     Vec3 camPos_{0,16,500}, camTarget_{0,15,495};
@@ -126,7 +154,7 @@ private:
     uint64_t lastRealFrameNs_ = 16666666ull;
     uint64_t heldStepNs_ = 8333333ull;
     uint64_t nextHeldPresentNs_ = 0;
-    std::vector<int> heldQueue_; // slots: 1..2 = fgMid_[slot], -1 = fgImg_[fgCur_] (real frame!)
+    std::vector<int> heldQueue_;
     bool qualityDirty_ = false;
     bool upscalerDirty_ = false;
     bool resizeDirty_ = false;

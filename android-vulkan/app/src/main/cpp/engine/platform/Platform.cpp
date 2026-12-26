@@ -104,6 +104,12 @@ void PlatformIO::copyText(const std::string& text) const {
     APEX_LOGI("Clipboard copy (headless stub): %s", text.c_str());
 }
 std::string PlatformIO::readClipboard() const { return ""; }
+void PlatformIO::requestOpenDriverPicker() const {
+    APEX_LOGI("Custom Vulkan driver .zip picker requested (headless stub).");
+}
+void PlatformIO::saveScreenshotToGallery(const std::string& fileName, const std::vector<uint8_t>& pngBytes) const {
+    APEX_LOGI("Screenshot saved locally (%s, %zu bytes; MediaStore stub on desktop).", fileName.c_str(), pngBytes.size());
+}
 #endif
 
 } // namespace apex

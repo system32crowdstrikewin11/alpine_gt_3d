@@ -1,6 +1,7 @@
 #include "VkContext.h"
 #include "../assets/AstcEncoder.h"
 #include "../assets/BcnEncoder.h"
+#include "../assets/Etc2Encoder.h"
 #if defined(__ANDROID__)
 #include <vulkan/vulkan_android.h>
 #include <android/native_window.h>
@@ -48,18 +49,19 @@ bool VkContext::createInstanceCommon(const std::vector<const char*>& baseExts, b
         }
     }
 
+    auto rootGipa = customGipa ? customGipa : vkGetInstanceProcAddr;
     uint32_t instVer = VK_API_VERSION_1_1;
     auto fnEnumVer = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
-        vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
+        rootGipa(nullptr, "vkEnumerateInstanceVersion"));
     if (fnEnumVer) fnEnumVer(&instVer);
     apiVersionUsed = (instVer >= VK_API_VERSION_1_2) ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1;
 
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     appInfo.pApplicationName = "APEX PASS";
-    appInfo.applicationVersion = VK_MAKE_VERSION(1, 2, 0);
+    appInfo.applicationVersion = VK_MAKE_VERSION(1, 8, 0);
     appInfo.pEngineName = "ApexEngine";
-    appInfo.engineVersion = VK_MAKE_VERSION(1, 2, 0);
+    appInfo.engineVersion = VK_MAKE_VERSION(1, 8, 0);
     appInfo.apiVersion = apiVersionUsed;
 
     VkInstanceCreateInfo ci{};
@@ -70,7 +72,20 @@ bool VkContext::createInstanceCommon(const std::vector<const char*>& baseExts, b
     ci.enabledLayerCount = static_cast<uint32_t>(layers.size());
     ci.ppEnabledLayerNames = layers.data();
 
-    VkResult r = vkCreateInstance(&ci, nullptr, &instance);
+    VkResult r = VK_ERROR_INITIALIZATION_FAILED;
+    if (customGipa) {
+        auto fnCreate = reinterpret_cast<PFN_vkCreateInstance>(customGipa(nullptr, "vkCreateInstance"));
+        if (fnCreate) r = fnCreate(&ci, nullptr, &instance);
+        if (r != VK_SUCCESS) {
+            APEX_LOGW("Custom Vulkan driver vkCreateInstance failed (%d); falling back to SYSTEM VULKAN.", (int)r);
+            customGipa = nullptr;
+            customDriverActive = false;
+            customDriverStatus = "FALLBACK TO SYSTEM (INIT ERR)";
+        }
+    }
+    if (r != VK_SUCCESS) {
+        r = vkCreateInstance(&ci, nullptr, &instance);
+    }
     if (r != VK_SUCCESS) {
         APEX_LOGE("vkCreateInstance failed: %d", (int)r);
         return false;
@@ -235,8 +250,31 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
         feats.shaderInt16 = VK_TRUE;
     }
     if (availFeats.textureCompressionETC2) {
-        feats.textureCompressionETC2 = VK_TRUE;
-        etc2Supported = true;
+        VkFormatProperties eRgb{}, eSrgb{}, eRg{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK, &eRgb);
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK, &eSrgb);
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_EAC_R11G11_UNORM_BLOCK, &eRg);
+        const VkFormatFeatureFlags eReq = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        if ((eRgb.optimalTilingFeatures & eReq) == eReq &&
+            (eSrgb.optimalTilingFeatures & eReq) == eReq &&
+            (eRg.optimalTilingFeatures & eReq) == eReq) {
+            feats.textureCompressionETC2 = VK_TRUE;
+            etc2Supported = true;
+        }
+    }
+    {
+        VkPhysicalDeviceMemoryProperties mp{};
+        vkGetPhysicalDeviceMemoryProperties(physicalDevice, &mp);
+        for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+            VkMemoryPropertyFlags pf = mp.memoryTypes[i].propertyFlags;
+            if ((pf & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
+                (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+                umaZeroCopy = true;
+            }
+            if ((pf & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) != 0) {
+                lazyTransientSupported = true;
+            }
+        }
     }
     if (availFeats.textureCompressionASTC_LDR) {
         VkFormatProperties apSrgb{}, apUnorm{};
@@ -354,13 +392,14 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
     // Probe Android Display Timing (VK_GOOGLE_display_timing — tear-free VRR & even FG half-frame spacing!)
     displayTimingSupported = needSurface && hasExt(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
 
-    APEX_LOGI("GPU vendor=0x%04x (%s) depthFmt=%d hdr=%d r11=%d mip=%d r32ui=%d gather=%d noFmtRW=%d/%d sg=%d aniso=%.1f rt=%d align=%u astc=%d(dec=%d) bc=%d etc2=%d vrs=%d(att=%d,%ux%u) dt=%d",
+    APEX_LOGI("GPU vendor=0x%04x (%s) depthFmt=%d hdr=%d r11=%d mip=%d r32ui=%d gather=%d noFmtRW=%d/%d sg=%d aniso=%.1f rt=%d align=%u astc=%d(dec=%d) bc=%d etc2=%d uma=%d lazy=%d vrs=%d(att=%d,%ux%u) dt=%d",
               vendorID, isMali ? "Mali" : (isAdreno ? "Adreno" : "Other"),
               (int)depthFormat, hdrSupported ? 1 : 0, b10g11r11Supported ? 1 : 0, hdrMipSupported ? 1 : 0,
               storageR32uiSupported ? 1 : 0, imageGatherExtended ? 1 : 0,
               storageReadNoFmt ? 1 : 0, storageWriteNoFmt ? 1 : 0, subgroupComputeOk ? 1 : 0,
               maxAnisotropy, rtSupported ? 1 : 0, asScratchAlign,
               astcLdrSupported ? 1 : 0, astcDecodeModeExt ? 1 : 0, bcSupported ? 1 : 0, etc2Supported ? 1 : 0,
+              umaZeroCopy ? 1 : 0, lazyTransientSupported ? 1 : 0,
               vrsSupported ? 1 : 0, vrsAttachmentSupported ? 1 : 0, vrsTexelSize.width, vrsTexelSize.height,
               displayTimingSupported ? 1 : 0);
 
@@ -819,7 +858,23 @@ GpuBuffer VkContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, V
     VkMemoryAllocateFlagsInfo afi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = req.size;
-    mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, props);
+    VkMemoryPropertyFlags wantProps = props;
+    // Zero-copy UMA / ReBAR optimization: for CPU-updated UBOs, instance buffers & UI verts,
+    // prefer DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT memory directly!
+    if (umaZeroCopy && (props & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+        !(props & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+        !(usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
+        VkPhysicalDeviceMemoryProperties mp{};
+        vkGetPhysicalDeviceMemoryProperties(physicalDevice, &mp);
+        VkMemoryPropertyFlags zc = props | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+            if ((req.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & zc) == zc) {
+                wantProps = zc;
+                break;
+            }
+        }
+    }
+    mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, wantProps);
     if (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) {
         afi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
         mai.pNext = &afi;
@@ -872,10 +927,16 @@ VkImageView VkContext::createImageView(VkImage img, VkFormat fmt, VkImageAspectF
 }
 
 GpuImage VkContext::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usage,
-                                VkImageAspectFlags aspect, uint32_t mips, uint32_t layers, bool isCube) {
+                                VkImageAspectFlags aspect, uint32_t mips, uint32_t layers,
+                                bool isCube, bool lazyTransient) {
     GpuImage img{};
     img.width = w; img.height = h; img.format = fmt;
     img.mipLevels = mips; img.layers = layers; img.isCube = isCube;
+    VkImageUsageFlags finalUsage = usage;
+    const bool canLazy = lazyTransient && lazyTransientSupported && mips == 1 &&
+                         !(usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
+                                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT));
+    if (canLazy) finalUsage |= VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
     ici.extent = {w, h, 1};
@@ -884,7 +945,7 @@ GpuImage VkContext::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsa
     ici.format = fmt;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    ici.usage = usage;
+    ici.usage = finalUsage;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (isCube) ici.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
@@ -895,7 +956,19 @@ GpuImage VkContext::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsa
     vkGetImageMemoryRequirements(device, img.image, &req);
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     mai.allocationSize = req.size;
-    mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    VkMemoryPropertyFlags imgMemProps = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    if (canLazy) {
+        VkPhysicalDeviceMemoryProperties mp{};
+        vkGetPhysicalDeviceMemoryProperties(physicalDevice, &mp);
+        VkMemoryPropertyFlags lz = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
+        for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+            if ((req.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & lz) == lz) {
+                imgMemProps = lz;
+                break;
+            }
+        }
+    }
+    mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, imgMemProps);
     r = vkAllocateMemory(device, &mai, nullptr, &img.memory);
     if (r != VK_SUCCESS) { APEX_LOGE("vkAllocateMemory(img) failed: %d (%ux%u)", (int)r, w, h); vkDestroyImage(device, img.image, nullptr); return {}; }
     r = vkBindImageMemory(device, img.image, img.memory, 0);
@@ -1091,6 +1164,7 @@ GpuImage VkContext::uploadTextureRGBA8(const uint8_t* pixels, uint32_t w, uint32
 const char* VkContext::texFormatLabel() const {
     if (bcSupported && (isAdreno || !astcLdrSupported)) return "BC1/BC5";
     if (astcLdrSupported) return "ASTC 4X4";
+    if (etc2Supported) return "ETC2/EAC";
     return "RGBA8";
 }
 
@@ -1129,8 +1203,11 @@ void VkContext::savePipelineCache(const std::string& path) const {
 }
 
 GpuImage VkContext::uploadTextureAutoCompressed(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps) {
-    // Prefer BC1/BC5 on Adreno/desktop GPUs exposing textureCompressionBC (8:1 color, 4:1 RG normals!),
-    // ASTC 4x4 LDR on ARM Mali & mobile Snapdragon Adreno, else uncompressed RGBA8 mipmaps.
+    // Universal hardware block-compression cascade:
+    //  1) BC1/BC5 (8:1 color, 4:1 RG normals) on Adreno/desktop exposing textureCompressionBC
+    //  2) ASTC 4x4 LDR (8 bpp, high quality) on ARM Mali & Snapdragon exposing textureCompressionASTC_LDR
+    //  3) ETC2 RGB8 / EAC RG11 (8:1 color, 4:1 RG normals) on GPUs exposing textureCompressionETC2
+    //  4) Uncompressed RGBA8 mipmaps fallback
     if (bcSupported && (isAdreno || !astcLdrSupported)) {
         std::vector<BcnMipLevel> chain = isNormalMap
             ? encodeBc5MipChain(pixels, w, h, true, mipmaps)
@@ -1176,11 +1253,63 @@ GpuImage VkContext::uploadTextureAutoCompressed(const uint8_t* pixels, uint32_t 
             }
         }
     }
-    return uploadTextureAutoASTC(pixels, w, h, srgb, isNormalMap, mipmaps);
+    if (astcLdrSupported) return uploadTextureAutoASTC(pixels, w, h, srgb, isNormalMap, mipmaps);
+    if (etc2Supported) return uploadTextureAutoETC2(pixels, w, h, srgb, isNormalMap, mipmaps);
+    return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
+}
+
+GpuImage VkContext::uploadTextureAutoETC2(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps) {
+    if (!etc2Supported) {
+        return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
+    }
+    std::vector<Etc2MipLevel> chain = isNormalMap
+        ? encodeEacRg11MipChain(pixels, w, h, true, mipmaps)
+        : encodeEtc2RgbMipChain(pixels, w, h, srgb, mipmaps);
+    if (chain.empty()) return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
+
+    uint32_t mips = (uint32_t)chain.size();
+    VkFormat fmt = isNormalMap
+        ? VK_FORMAT_EAC_R11G11_UNORM_BLOCK
+        : (srgb ? VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK : VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK);
+    GpuImage img = createImage(w, h, fmt,
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        VK_IMAGE_ASPECT_COLOR_BIT, mips, 1, false);
+    if (!img.image) return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
+
+    VkDeviceSize totalBytes = 0;
+    for (const auto& lv : chain) totalBytes += lv.data.size();
+    GpuBuffer stage = createBuffer(totalBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+    uint8_t* dst = static_cast<uint8_t*>(stage.mapped);
+    std::vector<VkBufferImageCopy> regions;
+    regions.reserve(mips);
+    VkDeviceSize off = 0;
+    for (uint32_t m = 0; m < mips; ++m) {
+        const auto& lv = chain[m];
+        std::memcpy(dst + off, lv.data.data(), lv.data.size());
+        VkBufferImageCopy rg{};
+        rg.bufferOffset = off;
+        rg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
+        rg.imageExtent = {lv.width, lv.height, 1};
+        regions.push_back(rg);
+        off += lv.data.size();
+    }
+    VkCommandBuffer cmd = beginOneShot();
+    transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, mips, 0, 1);
+    vkCmdCopyBufferToImage(cmd, stage.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           (uint32_t)regions.size(), regions.data());
+    transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, mips, 0, 1);
+    img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    endOneShot(cmd);
+    destroyBuffer(stage);
+    return img;
 }
 
 GpuImage VkContext::uploadTextureAutoASTC(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps) {
     if (!astcLdrSupported) {
+        if (etc2Supported) return uploadTextureAutoETC2(pixels, w, h, srgb, isNormalMap, mipmaps);
         return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
     }
     std::vector<AstcMipLevel> chain = encodeAstc4x4MipChain(pixels, w, h, srgb, isNormalMap, mipmaps);
@@ -1261,17 +1390,47 @@ GpuMesh VkContext::uploadMesh(const MeshData& data, bool keepCpu) {
     if (keepCpu) m.cpuData = data;
 
     VkDeviceSize vbSz = sizeof(Vertex) * m.vertexCount;
-    GpuBuffer vStage = createBuffer(vbSz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
-    std::memcpy(vStage.mapped, data.verts.data(), vbSz);
+    VkDeviceSize ibSz = sizeof(uint32_t) * m.indexCount;
     VkBufferUsageFlags rtFlags = rtSupported
         ? (VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
         : 0;
+
+    // Zero-copy UMA / ReBAR direct mesh upload (skips staging buffer, vkCmdCopyBuffer & GPU fence stall!)
+    if (umaZeroCopy) {
+        const VkMemoryPropertyFlags zcProps = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        m.vb = createBuffer(vbSz, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags, zcProps, true);
+        if (m.vb.mapped) {
+            std::memcpy(m.vb.mapped, data.verts.data(), vbSz);
+            vkUnmapMemory(device, m.vb.memory);
+            m.vb.mapped = nullptr;
+            bool okIb = true;
+            if (m.indexed) {
+                m.ib = createBuffer(ibSz, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtFlags, zcProps, true);
+                if (m.ib.mapped) {
+                    std::memcpy(m.ib.mapped, data.indices.data(), ibSz);
+                    vkUnmapMemory(device, m.ib.memory);
+                    m.ib.mapped = nullptr;
+                } else {
+                    okIb = false;
+                }
+            }
+            if (okIb) return m;
+            destroyBuffer(m.vb);
+            destroyBuffer(m.ib);
+        } else {
+            destroyBuffer(m.vb);
+        }
+    }
+
+    GpuBuffer vStage = createBuffer(vbSz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+    std::memcpy(vStage.mapped, data.verts.data(), vbSz);
     m.vb = createBuffer(vbSz, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
 
     GpuBuffer iStage{};
-    VkDeviceSize ibSz = sizeof(uint32_t) * m.indexCount;
     if (m.indexed) {
         iStage = createBuffer(ibSz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
@@ -1750,14 +1909,40 @@ static void writeChunk(std::vector<uint8_t>& out, const char type[4], const std:
     uint32_t crc = ~crc32Update(0xFFFFFFFFu, out.data() + start, out.size() - start);
     writeBE32(out, crc);
 }
-bool VkContext::writeSimplePNG(const std::string& path, const uint8_t* rgba, uint32_t w, uint32_t h) {
+bool VkContext::readbackImageRGBA(VkImage img, uint32_t w, uint32_t h, VkImageLayout currLayout, VkFormat fmt, std::vector<uint8_t>& outPixels) {
+    if (!img || w == 0 || h == 0) return false;
+    vkDeviceWaitIdle(device);
+    VkDeviceSize sz = (VkDeviceSize)w * h * 4;
+    GpuBuffer dst = createBuffer(sz, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+    if (!dst.buffer || !dst.mapped) { destroyBuffer(dst); return false; }
+    VkCommandBuffer cmd = beginOneShot();
+    transitionImage(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, currLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy reg{};
+    reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    reg.imageExtent = {w, h, 1};
+    vkCmdCopyImageToBuffer(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.buffer, 1, &reg);
+    transitionImage(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, currLayout);
+    endOneShot(cmd);
+    outPixels.resize(sz);
+    std::memcpy(outPixels.data(), dst.mapped, sz);
+    destroyBuffer(dst);
+    // Swizzle BGRA -> RGBA if swapchain uses BGRA8
+    if (fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt == VK_FORMAT_B8G8R8A8_SRGB) {
+        for (size_t i = 0; i < sz; i += 4) std::swap(outPixels[i + 0], outPixels[i + 2]);
+    }
+    return true;
+}
+
+void VkContext::encodeSimplePNG(const uint8_t* rgba, uint32_t w, uint32_t h, std::vector<uint8_t>& outPng) {
     std::vector<uint8_t> raw;
-    raw.reserve((w * 4 + 1) * h);
+    raw.reserve((size_t)(w * 4 + 1) * h);
     for (uint32_t y = 0; y < h; ++y) {
         raw.push_back(0); // filter none
-        raw.insert(raw.end(), rgba + y * w * 4, rgba + (y + 1) * w * 4);
+        raw.insert(raw.end(), rgba + (size_t)y * w * 4, rgba + (size_t)(y + 1) * w * 4);
     }
     std::vector<uint8_t> zdata;
+    zdata.reserve(raw.size() + 64);
     zdata.push_back(0x78); zdata.push_back(0x01); // zlib header
     size_t off = 0;
     while (off < raw.size()) {
@@ -1774,13 +1959,18 @@ bool VkContext::writeSimplePNG(const std::string& path, const uint8_t* rgba, uin
     for (uint8_t b : raw) { s1 = (s1 + b) % 65521; s2 = (s2 + s1) % 65521; }
     writeBE32(zdata, (s2 << 16) | s1);
 
-    std::vector<uint8_t> png = {0x89,'P','N','G',0x0D,0x0A,0x1A,0x0A};
+    outPng = {0x89,'P','N','G',0x0D,0x0A,0x1A,0x0A};
     std::vector<uint8_t> ihdr;
     writeBE32(ihdr, w); writeBE32(ihdr, h);
     ihdr.push_back(8); ihdr.push_back(6); ihdr.push_back(0); ihdr.push_back(0); ihdr.push_back(0);
-    writeChunk(png, "IHDR", ihdr);
-    writeChunk(png, "IDAT", zdata);
-    writeChunk(png, "IEND", {});
+    writeChunk(outPng, "IHDR", ihdr);
+    writeChunk(outPng, "IDAT", zdata);
+    writeChunk(outPng, "IEND", {});
+}
+
+bool VkContext::writeSimplePNG(const std::string& path, const uint8_t* rgba, uint32_t w, uint32_t h) {
+    std::vector<uint8_t> png;
+    encodeSimplePNG(rgba, w, h, png);
     std::ofstream ofs(path, std::ios::binary);
     if (!ofs.is_open()) return false;
     ofs.write(reinterpret_cast<const char*>(png.data()), png.size());

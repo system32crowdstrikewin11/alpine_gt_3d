@@ -26,7 +26,13 @@ enum class UIAction {
     RetryRace, FreeCruise, ToggleRT, ToggleSSR, CycleUpscaler, CycleResScale, ToggleFG,
     CycleWeather, CycleLocation, ToggleHalfResAoRefl, ToggleVrs, ToggleVrr, ToggleDrs,
     CycleGrade, ToggleVxgi, TabMulti, OpenMulti,
-    HostLan, ScanLan, JoinLanRoom, HostP2p, JoinP2pClip, StartWifiDirect, NetDisconnect
+    HostLan, ScanLan, JoinLanRoom, HostP2p, JoinP2pClip, StartWifiDirect, NetDisconnect,
+    // v1.8.0 actions
+    SelectPotato, SelectLowQual, TabGfx, ToggleShadow, ToggleBloom, ToggleVolFog, ToggleWaterRefl,
+    CycleBarrierMode, ResetBarriers, ResetGfxDefaults,
+    PickDriver, ActivateDriver, RemoveDriver, UseSystemDriver,
+    ToggleOnFoot, ToggleFirstPerson,
+    OpenPhotoMode, ExitPhotoMode, PhotoSnapPng, PhotoStartPt, PhotoCyclePtSamples, PhotoToggleHideUi
 };
 
 struct UIHitRect {
@@ -55,6 +61,13 @@ struct NetPeerView {
     int lap = 1;
 };
 
+struct DriverEntryView {
+    std::string id;
+    std::string name;
+    std::string vendor;
+    bool active = false;
+};
+
 struct HudSnapshot {
     int gameState = 0; // 0 title, 1 racing, 2 finished
     bool timeTrial = true;
@@ -63,9 +76,25 @@ struct HudSnapshot {
     int locIdx = 0;     // 0=START, 1=PLAZA, 2=FORD, 3=JUNGLE, 4=AIRPORT, 5=GALLERY, 6=CITY, 7=OVERLOOK
     int paintIdx = 0;
     int quality = 1;
+    bool potatoMode = false;
     int camMode = 0;
     bool aoOn = true;
     bool cloudsOn = true;
+    bool shadowOn = true;
+    bool bloomOn = true;
+    bool volFogOn = true;
+    bool waterReflOn = true;
+    int barrierMode = 0; // 0=BREAK, 1=SOLID, 2=OFF
+    int brokenBarriers = 0;
+    bool offRoad = false;
+    float motionBlur = 0.45f;
+    float clearcoatBoost = 1.0f;
+    float waterDetail = 1.0f;
+    float drawDistScale = 1.0f;
+    float grassDensity = 1.0f;
+    float smokeDensity = 1.0f;
+    float bloomStrength = 1.0f;
+    float exposureMul = 1.0f;
     bool rtSupported = false;
     bool ptSupported = false;
     bool computeSupported = false;
@@ -97,8 +126,17 @@ struct HudSnapshot {
     bool sfxMuted = false;
     bool bgmMuted = false;
     bool garageOpen = false;
-    int garageTab = 0; // 0 model, 1 tune, 2 multi
+    int garageTab = 0; // 0=MODEL, 1=TUNE, 2=GFX/DRV, 3=MULTI
     bool corrMode = false;
+    bool onFoot = false;
+    bool firstPerson = false;
+    bool photoMode = false;
+    bool photoHideUi = false;
+    float photoFovDeg = 50.0f;
+    float photoRollDeg = 0.0f;
+    int photoPtSamples = 8;
+    bool photoPtRunning = false;
+    int photoPtProgress = 0;
     float fps = 60.0f;
     float baseFps = 60.0f;
     std::string toast;
@@ -107,6 +145,9 @@ struct HudSnapshot {
     uint32_t modelTris = 0;
     int modelWheels = 4;
     Vec3 modelDims{2.0f, 1.2f, 4.6f};
+    std::string activeDriverStatus = "SYSTEM VULKAN";
+    bool customDriverActive = false;
+    std::vector<DriverEntryView> installedDrivers;
     bool leftPressed = false, rightPressed = false, brkPressed = false, nosPressed = false, gasPressed = false;
     bool touchVisible = true;
     // Zero-server LAN / P2P / Wi-Fi Direct state
@@ -122,7 +163,7 @@ class HudRenderer {
 public:
     bool init(VkContext& vk);
     void destroy(VkContext& vk);
-    void build(float W, float H, const HudSnapshot& hs, const CarState& car,
+    void build(float W, float H, HudSnapshot& hs, const CarState& car,
                const TrackData& track, const std::vector<TrafficCar>& traffic,
                FitOptions& fit, TuningParams& tune, float& resScaleRef);
 

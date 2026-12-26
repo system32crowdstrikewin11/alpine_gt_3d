@@ -43,6 +43,8 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uWeatherParams;   // x = roadWetness, y = snowCover, z = weatherIdx (0..4), w = lightningFlash
     vec4 uVoxelOriginSz;
     vec4 uGradeVxParams;
+    vec4 uMblurParams;
+    vec4 uCustomGfxParams;
 } g;
 
 layout(push_constant) uniform DrawPush {
@@ -197,19 +199,18 @@ float rtTraceSoftSunShadow(vec3 wPos, vec3 N, vec3 sunDir, bool selfIgnoreCar) {
     vec3 up = abs(sunDir.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 T = normalize(cross(up, sunDir));
     vec3 B = cross(sunDir, T);
-    // Clean single ray on BAL/HIGH (zero screen-door ignHash hatching!), 2 soft rays on ULT
-    int samples = (g.uRtParams.z > 1.5) ? 2 : 1;
-    if (samples == 1) {
-        return rtTraceShadow(orig, sunDir, 0.08, 200.0, mask);
-    }
-    float ang = ignHash(gl_FragCoord.xy) * 6.2831853;
+    float sunDiskR = mix(0.020, 0.036, smoothstep(0.45, 0.08, sunDir.y));
+    int samples = (g.uRtParams.z > 1.5) ? 8 : ((g.uRtParams.z > 0.5) ? 6 : 4);
     float sum = 0.0;
-    for (int i = 0; i < 2; ++i) {
-        float a = ang + float(i) * 3.14159;
-        vec3 jDir = normalize(sunDir + (T * cos(a) + B * sin(a)) * 0.008);
-        sum += rtTraceShadow(orig, jDir, 0.08, 200.0, mask);
+    const float kGolden = 2.39996323;
+    for (int i = 0; i < 8; ++i) {
+        if (i >= samples) break;
+        float r = sqrt((float(i) + 0.5) / float(samples)) * sunDiskR;
+        float a = float(i) * kGolden;
+        vec3 jDir = normalize(sunDir + (T * cos(a) + B * sin(a)) * r);
+        sum += rtTraceShadow(orig, jDir, 0.08, 220.0, mask);
     }
-    return sum * 0.5;
+    return smoothstep(0.0, 1.0, sum / float(samples));
 }
 
 float rtTraceAO(vec3 wPos, vec3 N, bool selfIgnoreCar) {
@@ -260,7 +261,16 @@ vec3 rtTraceReflection(vec3 origin, vec3 dir, float rough, bool includePlayerCar
 
     vec3 hitPos = origin + dir * hitT;
     float NdotL = max(dot(hitN, sunDir), 0.0);
-    float lit = (NdotL > 0.01 && hitT < 130.0) ? rtTraceShadow(hitPos + hitN * 0.09, sunDir, 0.08, 180.0, mask) : 0.0;
+    float lit = 0.0;
+    if (NdotL > 0.01 && hitT < 130.0) {
+        vec3 upS = abs(sunDir.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 Ts = normalize(cross(upS, sunDir));
+        vec3 Bs = cross(sunDir, Ts);
+        float aS = ignHash(gl_FragCoord.xy + hitPos.xz) * 6.2831853;
+        float rS = mix(0.022, 0.042, smoothstep(0.45, 0.08, sunDir.y));
+        lit = 0.5 * (rtTraceShadow(hitPos + hitN * 0.09, normalize(sunDir + (Ts * cos(aS) + Bs * sin(aS)) * rS), 0.08, 180.0, mask)
+                   + rtTraceShadow(hitPos + hitN * 0.09, normalize(sunDir - (Ts * cos(aS) + Bs * sin(aS)) * rS), 0.08, 180.0, mask));
+    }
     float kind = m.baseKind.w;
     vec3 base = (kind == 4.0) ? vcol : m.baseKind.rgb * (0.35 + 0.65 * vcol);
     if (kind == 1.0) {
@@ -563,25 +573,30 @@ void main() {
         rough = 0.12; metal = 0.12; clearcoat = 0.80;
         emissive = screen * scan * nightG * 0.85;
     } else if (matMode == 2) {
-        // Pushed Automotive Metallic Clearcoat Paint (dual-lobe flake sparkle + orange-peel micro-normal + pearlescent flop!)
+        // Pushed Automotive Metallic Clearcoat Paint (dual-lobe flake sparkle + orange-peel micro-normal + raindrop sheen + pearlescent flop!)
         float NdotV = max(dot(N, V), 0.0);
-        vec3 flakeCoord = vWPos * 240.0;
+        vec3 flakeCoord = vWPos * 260.0;
         float flake1 = hash21(floor(flakeCoord.xz + flakeCoord.y * 1.37));
         float flake2 = hash21(floor(flakeCoord.xy * 1.13 - flakeCoord.z));
-        float glint = pow(max(flake1 * flake2, 0.0), 1.8) * mix(1.0, 0.0, smoothstep(5.0, 18.0, distCam));
-        // Subtle clearcoat micro orange-peel perturbation close up
-        if (distCam < 10.0) {
+        float glint = pow(max(flake1 * flake2, 0.0), 1.65) * mix(1.0, 0.0, smoothstep(5.0, 20.0, distCam));
+        if (distCam < 12.0) {
             vec2 peel = texture(uNoiseTex, vWPos.xz * 2.8 + vWPos.y * 2.8).rg * 2.0 - 1.0;
-            N = normalize(N + vec3(peel.x, 0.0, peel.y) * 0.018 * (1.0 - distCam * 0.1));
+            float wetDrops = (g.uWeatherParams.x > 0.15) ? g.uWeatherParams.x : 0.0;
+            if (wetDrops > 0.01 && N.y > 0.25) {
+                vec2 dp = texture(uNoiseTex, vWPos.xz * 14.0).ba * 2.0 - 1.0;
+                peel = mix(peel, dp * 2.2, wetDrops * 0.65);
+            }
+            N = normalize(N + vec3(peel.x, 0.0, peel.y) * 0.019 * (1.0 - distCam / 12.0));
         }
-        float flop = pow(max(1.0 - NdotV, 1e-6), 2.1);
-        albedo = mix(pc.uBaseMetal.rgb, pc.uFlakeRough.rgb, flop * 0.48 + glint * 0.28) * vCol;
+        float flop = pow(max(1.0 - NdotV, 1e-6), 2.0);
+        albedo = mix(pc.uBaseMetal.rgb, pc.uFlakeRough.rgb, flop * 0.52 + glint * 0.34) * vCol;
         if (useTex > 0) {
             albedo *= pow(max(texture(uAlbedoTex, vUv).rgb, 0.0), vec3(2.2));
         }
-        rough = max(pc.uFlakeRough.w * 0.90, 0.14);
-        metal = min(pc.uBaseMetal.w + 0.12, 0.95);
-        clearcoat = 1.0;
+        float ccBoost = clamp(g.uMblurParams.w, 0.0, 1.8);
+        rough = max(pc.uFlakeRough.w * mix(1.0, 0.78, clamp(ccBoost * 0.7, 0.0, 1.0)), 0.10);
+        metal = min(pc.uBaseMetal.w + 0.15, 0.96);
+        clearcoat = clamp(ccBoost, 0.0, 1.5);
     } else if (matMode == 3) {
         albedo = pc.uBaseMetal.rgb * vCol;
         if (useTex > 0) {
@@ -591,16 +606,26 @@ void main() {
         metal = pc.uBaseMetal.w;
         clearcoat = pc.uEmissiveCC.w;
     } else if (matMode == 4) {
-        // Crystal-Clear Flowing Alpine Lake & Shallow River Ford Water (Planar + HW-RT / CS-Proxy + Caustics + 6-Node Kelvin V-Wake!)
+        // Realistic Beer-Lambert Alpine Lake & Shallow River Ford Water (Planar + HW-RT + Caustics + Multi-Octave Ripples + Foam + 6-Node Kelvin V-Wake!)
+        float wDet = clamp(g.uCustomGfxParams.x, 0.0, 1.6);
         float riverBand = smoothstep(140.0, 310.0, vWPos.x);
-        vec2 flowVel = mix(vec2(0.020, 0.013), vec2(-0.220, 0.026), riverBand);
+        vec2 flowVel = mix(vec2(0.022, 0.014), vec2(-0.235, 0.028), riverBand);
         vec2 p1 = vWPos.xz * mix(0.0068, 0.025, riverBand) + flowVel * time;
-        vec2 p2 = vWPos.xz * mix(0.0138, 0.052, riverBand) - flowVel * time * 0.72 + vec2(3.7, -1.9);
+        vec2 p2 = vWPos.xz * mix(0.0150, 0.056, riverBand) - flowVel * time * 0.74 + vec2(3.7, -1.9);
         vec4 wn1 = texture(uNoiseTex, p1);
         vec4 wn2 = texture(uNoiseTex, p2);
-        float h1 = wn1.r * 0.68 + wn1.b * 0.32;
-        float h2 = wn2.g * 0.68 + wn2.a * 0.32;
-        vec2 nGrad = vec2((h1 - 0.5) * 0.24 + (h2 - 0.5) * 0.16, (h2 - 0.5) * 0.24 - (h1 - 0.5) * 0.16);
+        float h1 = wn1.r * 0.65 + wn1.b * 0.35;
+        float h2 = wn2.g * 0.65 + wn2.a * 0.35;
+        vec2 nGrad = vec2((h1 - 0.5) * 0.25 + (h2 - 0.5) * 0.17, (h2 - 0.5) * 0.25 - (h1 - 0.5) * 0.17);
+        float h3 = 0.5;
+        if (wDet > 0.55) {
+            // High-frequency capillary wave octave for shimmering close-up water
+            vec2 p3 = vWPos.xz * mix(0.048, 0.14, riverBand) + vec2(flowVel.y, -flowVel.x) * time * 1.9 + vec2(-2.3, 5.1);
+            vec4 wn3 = texture(uNoiseTex, p3);
+            h3 = wn3.r * 0.5 + wn3.g * 0.5;
+            float amp3 = 0.13 * smoothstep(0.55, 1.15, wDet) * (1.0 - smoothstep(40.0, 220.0, distCam));
+            nGrad += vec2((wn3.r - 0.5), (wn3.g - 0.5)) * amp3;
+        }
 
         // Multi-node Kelvin V-wake + organic concentric ripples across car & oncoming traffic!
         float wakeFoam = 0.0;
@@ -610,12 +635,12 @@ void main() {
             if (str < 0.02) continue;
             vec2 wd = vWPos.xz - g.uWakeNodes[ni].xz;
             float wDist = length(wd);
-            if (wDist < 16.0) {
-                float ringWave = sin(wDist * 3.1 - time * 11.5 + wn2.r * 2.3 + float(ni));
-                float env = exp(-wDist * 0.24) * str;
-                nGrad += normalize(wd + vec2(1e-4)) * ringWave * env * 0.22 * turb;
-                float crest = pow(max(ringWave, 0.0), 4.2);
-                wakeFoam += crest * exp(-wDist * 0.30) * str * turb * 0.34;
+            if (wDist < 19.0) {
+                float ringWave = sin(wDist * 3.2 - time * 11.8 + wn2.r * 2.4 + float(ni));
+                float env = exp(-wDist * 0.21) * str;
+                nGrad += normalize(wd + vec2(1e-4)) * ringWave * env * 0.26 * turb;
+                float crest = pow(max(ringWave, 0.0), 3.6);
+                wakeFoam += crest * exp(-wDist * 0.26) * str * turb * 0.44;
             }
         }
         // Instant sharp bow V-wave directly flanking the live car hull
@@ -623,61 +648,71 @@ void main() {
             vec3 relC = vWPos - g.uCarPosWaterY.xyz;
             float lz = dot(relC.xz, g.uCarFwdClipY.xz);
             float lx = abs(dot(relC.xz, g.uCarRightHalfW.xz));
-            if (lz < 3.5 && lz > -14.0 && lx < 12.0) {
-                float vTarget = max(0.95, 1.05 + max(2.2 - lz, 0.0) * 0.46);
-                float vBand = exp(-pow((lx - vTarget) * 1.45, 2.0)) * smoothstep(3.2, 1.2, lz) * smoothstep(-13.5, -2.5, lz);
-                wakeFoam += vBand * g.uWaterWakePosStr.w * turb * 0.55;
-                nGrad += normalize(relC.xz + vec2(1e-4)) * vBand * g.uWaterWakePosStr.w * 0.28;
+            if (lz < 3.8 && lz > -16.0 && lx < 14.0) {
+                float vTarget = max(0.95, 1.05 + max(2.2 - lz, 0.0) * 0.48);
+                float vBand = exp(-pow((lx - vTarget) * 1.4, 2.0)) * smoothstep(3.4, 1.1, lz) * smoothstep(-15.5, -2.5, lz);
+                wakeFoam += vBand * g.uWaterWakePosStr.w * turb * 0.72;
+                nGrad += normalize(relC.xz + vec2(1e-4)) * vBand * g.uWaterWakePosStr.w * 0.34;
             }
         }
-        wakeFoam = clamp(wakeFoam, 0.0, 0.88);
+        wakeFoam = clamp(wakeFoam, 0.0, 0.94);
 
         vec3 nW = normalize(vec3(nGrad.x, 1.0, nGrad.y));
         float NdotV = max(dot(nW, V), 0.0);
         vec3 R = reflect(-V, nW);
         R.y = max(R.y, 0.015);
-        vec3 envRefl = sampleEnvLod(R, 0.03, isCubePass, zenith, horizon, ground);
+        vec3 envRefl = sampleEnvLod(R, 0.025, isCubePass, zenith, horizon, ground);
         vec3 refl = envRefl;
 
         // 1) Half-res planar reflection (reflects terrain, sky, viaduct, trees, car!)
         if (usePlanar > 0.5 && isCubePass < 0.5) {
             vec4 rp = vReflClip;
-            vec2 ruv = (rp.xy / max(rp.w, 0.001)) * 0.5 + 0.5 + nW.xz * 0.042;
+            vec2 ruv = (rp.xy / max(rp.w, 0.001)) * 0.5 + 0.5 + nW.xz * 0.046;
             float edge = smoothstep(0.0, 0.08, ruv.x) * smoothstep(1.0, 0.92, ruv.x)
                        * smoothstep(0.0, 0.08, ruv.y) * smoothstep(1.0, 0.92, ruv.y) * step(0.0, rp.w);
             refl = mix(refl, texture(uPlanarRefl, clamp(ruv, 0.002, 0.998)).rgb, edge);
         }
         // 2) Hardware Ray Query RT reflection across trees, viaduct, Mirror Plaza, car & moving traffic!
 #ifdef USE_RAY_QUERY
-        if (rtActive > 0.5 && isCubePass < 0.5) {
+        if (rtActive > 0.5 && isCubePass < 0.5 && wDet > 0.35) {
             vec3 rtCol = rtTraceReflection(vWPos + vec3(0.0, 0.08, 0.0), R, 0.04, true,
                 sunDir, sunColor, sunInt, zenith, horizon, ground, skyAmb, fogColor, fogDens, isCubePass);
-            // When planar reflection is skipped/far, HW-RT carries 100% of world-space water reflections!
             float rtBlend = (usePlanar > 0.5) ? 0.55 : 0.92;
             refl = mix(refl, rtCol, rtBlend);
         }
 #endif
 
-        // Shallow riverbed refraction tint + animated dual-layer Worley caustics
-        float caust = evalCaustics(vWPos.xz + nW.xz * 3.5 - vec2(time * 0.85 * riverBand, 0.0), time);
-        vec3 deepCol = vec3(0.022, 0.095, 0.145);
-        vec3 shallowTint = vec3(0.07, 0.28, 0.26) + sunColor * vec3(0.45, 0.85, 0.72) * caust * 0.26 * smoothstep(-0.02, 0.12, sunDir.y);
-        vec3 baseWater = mix(deepCol, shallowTint, 0.25 + 0.65 * riverBand);
+        // Beer-Lambert optical absorption (shallow turquoise -> glacial sapphire deep!)
+        vec2 lakeRel = (vWPos.xz - vec2(-135.0, 365.0)) / vec2(250.0, 195.0);
+        float lakeNorm = length(lakeRel);
+        float estDepth = mix(clamp((1.02 - lakeNorm) * 11.5, 0.25, 9.5), 0.72, riverBand);
+        vec3 absorb = exp(-estDepth * vec3(0.58, 0.20, 0.11));
+        vec3 deepCol = vec3(0.012, 0.068, 0.135);
+        vec3 caustCol = vec3(0.0);
+        if (wDet > 0.25) {
+            float caust = evalCaustics(vWPos.xz + nW.xz * 3.8 - vec2(time * 0.9 * riverBand, 0.0), time);
+            caustCol = sunColor * vec3(0.45, 0.90, 0.78) * caust * 0.34 * smoothstep(-0.02, 0.12, sunDir.y) * exp(-estDepth * 0.28);
+        }
+        vec3 shallowBed = vec3(0.11, 0.36, 0.32) + caustCol;
+        vec3 baseWater = mix(deepCol, shallowBed, clamp(absorb.g * 0.85, 0.0, 1.0));
 
-        float fres = 0.06 + 0.94 * pow(max(1.0 - NdotV, 1e-6), 3.8);
+        float fres = 0.05 + 0.95 * pow(max(1.0 - NdotV, 1e-6), 4.0);
         vec3 H = normalize(V + sunDir);
-        float spec = D_GGX(max(dot(nW, H), 0.0), 0.04) * 0.62;
-        vec3 col = mix(baseWater, refl * 1.04, clamp(fres * 1.12, 0.22, 0.94));
-        col += sunColor * sunInt * spec * smoothstep(-0.01, 0.08, sunDir.y);
+        float NdotH = max(dot(nW, H), 0.0);
+        float specTight = D_GGX(NdotH, 0.024) * 0.85;
+        float specGlint = D_GGX(NdotH, 0.085) * 0.22 * (0.5 + 0.5 * h3);
+        vec3 col = mix(baseWater, refl * 1.06, clamp(fres * 1.15, 0.20, 0.95));
+        col += sunColor * sunInt * (specTight + specGlint) * smoothstep(-0.01, 0.08, sunDir.y);
 
-        // Rushing river foam streaks + multi-node Kelvin V-wake froth!
-        float foam = smoothstep(0.69, 0.85, h1 * 0.6 + h2 * 0.4) * (0.08 + 0.24 * riverBand) + wakeFoam;
-        col = mix(col, vec3(0.86, 0.94, 0.98), clamp(foam, 0.0, 0.92));
+        // Lacy shoreline white foam + rushing river streaks + multi-node Kelvin V-wake froth!
+        float shoreEdge = smoothstep(1.25, 0.35, estDepth) * smoothstep(0.48, 0.72, h1 * 0.55 + h3 * 0.45) * (0.45 * smoothstep(0.3, 1.0, wDet));
+        float foam = smoothstep(0.67, 0.84, h1 * 0.52 + h2 * 0.34 + h3 * 0.14) * (0.10 + 0.28 * riverBand) + wakeFoam + shoreEdge;
+        col = mix(col, vec3(0.88, 0.96, 1.0), clamp(foam, 0.0, 0.94));
         col = applyAerialFog(col, vWPos, camPos, sunDir, sunColor, fogColor, fogDens);
 
         float fordSpot = smoothstep(465.0, 492.0, vWPos.x) * smoothstep(545.0, 518.0, vWPos.x)
                        * smoothstep(395.0, 362.0, vWPos.z) * smoothstep(275.0, 308.0, vWPos.z);
-        float waterAlpha = mix(0.92, 0.56 + clamp(fres * 0.30 + wakeFoam * 0.32, 0.0, 0.38), fordSpot);
+        float waterAlpha = mix(mix(0.80, 0.95, clamp(estDepth * 0.22, 0.0, 1.0)), 0.52 + clamp(fres * 0.34 + wakeFoam * 0.35, 0.0, 0.42), fordSpot);
         fragColor = vec4(max(col, 0.0), waterAlpha);
         return;
     } else if (matMode == 5) {
@@ -691,23 +726,26 @@ void main() {
     float NdotV = max(dot(N, V), 0.001);
     float NdotL = max(dot(N, sunDir), 0.0);
     vec3 F0 = mix(vec3(0.04), albedo, metal);
-    float shadow = 0.0;
-    if (NdotL > 0.0) {
+    float shadow = 1.0;
+    if (g.uCustomGfxParams.y > 0.5) {
+        shadow = 0.0;
+        if (NdotL > 0.0) {
 #ifdef USE_RAY_QUERY
-        if (rtActive > 0.5 && isCubePass < 0.5 && distCam < 130.0) {
-            float rtSh = rtTraceSoftSunShadow(vWPos, N, sunDir, matMode == 2 || matMode == 3);
-            if (distCam > 96.0) {
-                float pcfSh = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, shadowTexel);
-                shadow = mix(rtSh, pcfSh, smoothstep(96.0, 130.0, distCam));
+            if (rtActive > 0.5 && isCubePass < 0.5 && distCam < 130.0) {
+                float rtSh = rtTraceSoftSunShadow(vWPos, N, sunDir, matMode == 2 || matMode == 3);
+                if (distCam > 96.0) {
+                    float pcfSh = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, shadowTexel);
+                    shadow = mix(rtSh, pcfSh, smoothstep(96.0, 130.0, distCam));
+                } else {
+                    shadow = rtSh;
+                }
             } else {
-                shadow = rtSh;
+                shadow = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, shadowTexel);
             }
-        } else {
-            shadow = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, shadowTexel);
-        }
 #else
-        shadow = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, shadowTexel);
+            shadow = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, shadowTexel);
 #endif
+        }
     }
 
     vec3 H = normalize(V + sunDir);
@@ -752,9 +790,9 @@ void main() {
 
     // Dual-lobe automotive clearcoat specular (sharp wet lobe + soft orange-peel shoulder)
     if (clearcoat > 0.01) {
-        float ccD = D_GGX(NdotH, 0.038) * 0.75 + D_GGX(NdotH, 0.14) * 0.25;
-        float ccF = 0.04 + 0.96 * pow(max(1.0 - VdotH, 1e-6), 5.0);
-        direct += sunRad * ccD * ccF * clearcoat * 0.34 * NdotL * shadow;
+        float ccD = D_GGX(NdotH, 0.028) * 0.78 + D_GGX(NdotH, 0.13) * 0.22;
+        float ccF = 0.04 + 0.96 * pow(max(1.0 - VdotH, 1e-6), 4.8);
+        direct += sunRad * ccD * ccF * clearcoat * 0.42 * NdotL * shadow;
     }
 
     // Dynamic headlights + Nitro exhaust bounce on asphalt
@@ -843,10 +881,11 @@ void main() {
     vec3 ambient = kDenv * albedo * envDiff * totalAO + envSpec * min(Fenv, vec3(1.0)) * specAO * specScale;
     if (clearcoat > 0.01) {
         float ccFres = isPureMirror ? (0.45 + 0.55 * pow(max(1.0 - NdotV, 1e-6), 3.2))
-                                    : (0.04 + 0.90 * pow(max(1.0 - NdotV, 1e-6), 4.0));
+                                    : (0.04 + 0.90 * pow(max(1.0 - NdotV, 1e-6), 3.8));
         float rimGlow = mix(0.68 + 0.32 * smoothstep(-0.2, 0.5, R.y), 1.0, step(0.65, metal));
-        ambient = ambient * (1.0 - ccFres * clearcoat * (isPureMirror ? 0.16 : 0.36))
-                + ccEnv * ccFres * clearcoat * specAO * (isPureMirror ? 1.04 : 0.98) * rimGlow;
+        float ccAtten = clamp(ccFres * clearcoat * (isPureMirror ? 0.16 : 0.36), 0.0, 0.85);
+        ambient = ambient * (1.0 - ccAtten)
+                + ccEnv * min(ccFres * clearcoat, 1.35) * specAO * (isPureMirror ? 1.04 : 1.06) * rimGlow;
     }
 
     // Atmospheric grazing-angle Fresnel rim light

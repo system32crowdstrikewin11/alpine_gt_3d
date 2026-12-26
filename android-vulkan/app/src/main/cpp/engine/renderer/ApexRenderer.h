@@ -59,6 +59,23 @@ struct RenderState {
     bool vrsOn = false;        // Optional foveated VRS (VK_KHR_fragment_shading_rate)
     int gradeMode = 0;         // 0=CINEMA, 1=VIVID, 2=NOIR, 3=CLEAN
     bool vxgiOn = true;        // Real 3D Voxel Lighting / Radiance Clipmap
+    bool shadowOn = true;
+    bool bloomOn = true;
+    bool volFogOn = true;
+    bool waterReflOn = true;
+    bool potatoMode = false;
+    float motionBlur = 0.45f;      // 0..1 GPU velocity motion blur
+    float clearcoatBoost = 1.0f;   // 0..1.8 automotive clearcoat intensity
+    float waterDetail = 1.0f;      // 0..1.5 water wave/caustics/foam richness
+    float drawDistScale = 1.0f;    // 0.35..1.5 scenery draw distance multiplier
+    float grassDensity = 1.0f;     // 0..1 grass/shrub density
+    float smokeDensity = 1.0f;     // 0..1.8 tire/brake/splash/dust particle density
+    float bloomStrength = 1.0f;    // 0..1.8 bloom multiplier
+    float exposureMul = 1.0f;      // 0.5..1.8 exposure tweak
+    float camRoll = 0.0f;          // radians (Photo Mode dutch tilt)
+    Vec2 photoJitNdc{0.0f, 0.0f};  // subpixel Halton jitter for PT photo mode
+    bool captureToPhoto = false;   // render UI-free comp pass into fgImg_[0] for readback
+    const PlayerState* player = nullptr;
     float frameDtSec = 0.016f; // Real elapsed frame dt for FSR 3.1.4 & OF v5 pacing
     float lightningFlash = 0.0f;
     bool corrMode = false;
@@ -95,6 +112,7 @@ public:
     void renderGeneratedPresent(VkContext& vk, uint32_t swapImgIdx, int slot, const HudRenderer& hud);
     bool hasValidFgMid() const { return fgValid_ && ffx_.fgReady(); }
     bool copyFgMidToSwapchain(VkContext& vk, uint32_t swapImgIdx, int midIdx, const HudRenderer& hud);
+    bool readbackPhotoRGBA(VkContext& vk, std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH);
 
     void markCubeDirty() { cubeDirty_ = true; prevValid_ = false; fgFrames_ = 0; fgValid_ = false; }
     bool rtReady() const { return rt_.ready(); }
@@ -138,11 +156,13 @@ private:
     void recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const CarMeshes& cm, const AdaptedCar* customCar,
                        const FitOptions& fit, const CarState& car, const RenderState& rs,
                        int paintIdx, const Mat4& matCar, bool gbufOrShadow);
+    void recordDrawDriver(VkCommandBuffer cmd, VkPipelineLayout pl, const CarMeshes& cm,
+                          const PlayerState& plState, bool gbufOrShadow);
     void recordDrawForestCulled(VkCommandBuffer cmd, const ForestMeshes& forest,
                                 const Frustum& frustum, const Vec3& camPos,
                                 bool isShadow, bool isCube, bool isRefl,
                                 VkPipeline pipeStd, VkPipeline pipeGrass, VkPipelineLayout pl,
-                                bool drawGrassAndShrubs);
+                                bool drawGrassAndShrubs, float drawDistScale = 1.0f, float grassDensity = 1.0f);
     void recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, uint32_t frameIdx,
                          const WorldMeshes& world, const ForestMeshes& forest,
                          const CarMeshes& cm, const AdaptedCar* customCar,
@@ -213,6 +233,7 @@ private:
     VkDescriptorSetLayout dslPost1_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslPost2_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslPost3_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dslPost4_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslRtComp_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslPtTrace_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslDenoise_ = VK_NULL_HANDLE;
@@ -221,7 +242,7 @@ private:
 
     VkPipelineLayout plPbr_ = VK_NULL_HANDLE, plInst_ = VK_NULL_HANDLE;
     VkPipelineLayout plPbrRt_ = VK_NULL_HANDLE, plInstRt_ = VK_NULL_HANDLE;
-    VkPipelineLayout plPost1_ = VK_NULL_HANDLE, plPost2_ = VK_NULL_HANDLE, plPost3_ = VK_NULL_HANDLE;
+    VkPipelineLayout plPost1_ = VK_NULL_HANDLE, plPost2_ = VK_NULL_HANDLE, plPost3_ = VK_NULL_HANDLE, plPost4_ = VK_NULL_HANDLE;
     VkPipelineLayout plShadow_ = VK_NULL_HANDLE, plGbuf_ = VK_NULL_HANDLE, plFx_ = VK_NULL_HANDLE, plUI_ = VK_NULL_HANDLE;
     VkPipelineLayout plRtComp_ = VK_NULL_HANDLE, plRtCompHw_ = VK_NULL_HANDLE, plPtTrace_ = VK_NULL_HANDLE, plDenoise_ = VK_NULL_HANDLE;
     VkPipelineLayout plVxInject_ = VK_NULL_HANDLE, plVxDiff_ = VK_NULL_HANDLE;

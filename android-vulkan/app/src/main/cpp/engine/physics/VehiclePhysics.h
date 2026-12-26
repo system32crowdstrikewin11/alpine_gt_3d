@@ -29,13 +29,31 @@ struct TrafficCar {
 
 struct SmokePuff {
     float x, y, z, age, life, size;
-    int kind = 0; // 0 = tire smoke, 1 = water splash / rooster-tail spray, 2 = wet-tire road mist
+    int kind = 0; // 0 = drift/burnout smoke, 1 = water splash, 2 = wet mist, 3 = hard-brake lockup, 4 = off-road dust/mud/snow, 5 = barrier sparks
     float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+    float r = 0.90f, g = 0.92f, b = 0.95f;
+};
+
+struct RailDebris {
+    float x, y, z, vx, vy, vz;
+    float rx, ry, rz, vrx, vry, vrz;
+    float age = 0.0f, life = 4.5f;
 };
 
 struct VehicleInput {
     float gas = 0, brk = 0, left = 0, right = 0;
     bool handbrake = false, boost = false;
+};
+
+struct PlayerState {
+    bool active = false;
+    bool firstPerson = false;
+    float x = 0, y = 0, z = 0;
+    float vx = 0, vy = 0, vz = 0;
+    float yaw = 0, pitch = 0;
+    float walkPhase = 0;
+    bool onGround = true, inWater = false, sprinting = false, moving = false;
+    float splashCd = 0;
 };
 
 struct CarState {
@@ -48,6 +66,8 @@ struct CarState {
     int gear = 1;
     float nitro = 1.0f;
     bool braking = false, boosting = false, drifting = false;
+    bool offRoad = false;
+    bool lockedBrakes = false;
     float slip = 0, suspPitch = 0, suspRoll = 0, backfire = 0;
     bool prevBoost = false;
     float impactCd = 0;
@@ -71,6 +91,9 @@ struct CarState {
     float comboTimer = 0;
     float physAccum = 0;
     bool hitWallThisStep = false;
+    int brokenBarrierCount = 0;
+    std::vector<uint8_t> brokenRails; // size kTrackN * 2 (side 0 = left -1, side 1 = right +1)
+    std::vector<RailDebris> debris;
     const char* landmark = "START STRAIGHT";
     const char* gearLabel() const {
         if (speed < 1.5f) return "N";
@@ -92,11 +115,17 @@ extern const TuningParams kPresetCruiser;
 std::vector<TrafficCar> createTrafficFleet(const TrackData& track);
 void resetCarToStart(CarState& car, const TrackData& track);
 void respawnCarOnTrack(CarState& car, const TrackData& track);
+void resetBarriers(CarState& car);
+void enterOnFoot(PlayerState& pl, const CarState& car, const TrackData& track);
+void stepOnFootPhysics(PlayerState& pl, const CarState& car, const TrackData& track,
+                       std::vector<SmokePuff>& smoke, const VehicleInput& in,
+                       float dt, float smokeDensity = 1.0f);
 void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::vector<SmokePuff>& smoke,
                         const TrackData& track, const std::vector<Checkpoint>& checkpoints,
                         const TuningParams& tune, const VehicleInput& in,
                         float halfW, float halfL, float offX, float offZ, float wheelR,
                         bool racing, bool timeTrial, float dt, bool& outFinished, int& outChimeHz,
-                        float weatherGripMul = 1.0f);
+                        float weatherGripMul = 1.0f, int barrierMode = 0, float smokeDensity = 1.0f,
+                        float weatherSnow = 0.0f);
 
 } // namespace apex

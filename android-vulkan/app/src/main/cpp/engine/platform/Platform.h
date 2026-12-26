@@ -37,6 +37,8 @@ struct PlatformIO {
     void startWifiDirect() const;
     void copyText(const std::string& text) const;
     std::string readClipboard() const;
+    void requestOpenDriverPicker() const;
+    void saveScreenshotToGallery(const std::string& fileName, const std::vector<uint8_t>& pngBytes) const;
 };
 
 } // namespace apex

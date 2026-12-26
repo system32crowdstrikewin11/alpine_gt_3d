@@ -40,6 +40,10 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uWakeNodes[6];
     vec4 uRtExtra;       // x=rtMode, y=fsrMode, z=frameIdxF, w=prevValid
     vec4 uWeatherParams; // x=roadWetness, y=snowCover, z=weatherIdx, w=lightningFlash
+    vec4 uVoxelOriginSz;
+    vec4 uGradeVxParams;
+    vec4 uMblurParams;
+    vec4 uCustomGfxParams;
 } g;
 
 // PURE WORLD-SPACE COMPUTE RAY TRACER — ZERO screen-space SSR! Reflections NEVER vanish at screen borders!
@@ -183,14 +187,18 @@ float marchTerrain(vec3 ro, vec3 rd, float maxT, int steps, out vec4 outSamp) {
 }
 
 float terrainSunShadow(vec3 p, vec3 sunDir) {
+    float res = 1.0;
     float t = 2.5;
-    for (int i = 0; i < 8; ++i) {
+    float k = mix(6.5, 4.0, smoothstep(0.45, 0.08, sunDir.y));
+    for (int i = 0; i < 10; ++i) {
         vec3 sp = p + sunDir * t;
         if (sp.y > 240.0 || abs(sp.x) > kTerrHalf || abs(sp.z) > kTerrHalf) break;
-        if (sampleTerrain(sp.xz).x > sp.y + 0.35) return 0.12;
-        t *= 1.75;
+        float dh = sp.y - sampleTerrain(sp.xz).x;
+        res = min(res, clamp(k * dh / max(t, 1.0), 0.0, 1.0));
+        if (res < 0.04) return 0.08;
+        t *= 1.62;
     }
-    return 1.0;
+    return mix(0.08, 1.0, res);
 }
 
 vec3 sampleSky(vec3 dir, float rough, vec3 sunDir, vec3 sunCol, float sunInt) {

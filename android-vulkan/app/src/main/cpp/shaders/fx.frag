@@ -28,8 +28,18 @@ void main() {
     vec4 col = pc.uBaseMetal;
     float a = col.a;
     if (fxMode == 1) {
-        float d = length(vUv - 0.5) * 2.0;
-        a *= smoothstep(1.0, 0.1, d);
+        // Multi-lobe billowing volumetric-feel tyre/drift/brake/dust smoke puff
+        vec2 c = (vUv - 0.5) * 2.0;
+        float d = length(c);
+        float w1 = sin(c.x * 3.7 + c.y * 2.9 + time * 1.4);
+        float w2 = sin(c.x * 6.3 - c.y * 5.1 - time * 1.9);
+        float lobe = 0.78 + 0.16 * w1 + 0.10 * w2;
+        float puff = smoothstep(lobe, 0.12, d);
+        float core = smoothstep(0.62, 0.0, d) * 0.35;
+        float lit = mix(0.78, 1.18, clamp(0.5 - c.y * 0.5 + core * 0.5, 0.0, 1.0));
+        a *= clamp(puff + core * 0.25, 0.0, 1.0);
+        fragColor = vec4(col.rgb * lit * a, a);
+        return;
     } else if (fxMode == 2) {
         float edge = smoothstep(0.0, 0.12, vUv.x) * smoothstep(1.0, 0.88, vUv.x);
         float scan = 0.65 + 0.35 * sin(vUv.y * 22.0 - time * 6.0);
@@ -48,12 +58,14 @@ void main() {
         fragColor = vec4(flameCol * col.rgb * hdrPower * fade, fade * col.a);
         return;
     } else if (fxMode == 5) {
-        // Crisp splashing water droplet / rooster-tail spray puff
-        vec2 c = vUv - 0.5;
-        float d = length(c) * 2.0;
-        float spark = 0.78 + 0.22 * sin((vUv.x * 18.0 + vUv.y * 14.0) + time * 11.0);
-        a *= smoothstep(1.0, 0.05, d) * spark;
-        fragColor = vec4(col.rgb * (0.95 + 0.25 * (1.0 - d)), a);
+        // Crisp splashing water droplet / bow-wave plume with glistening droplets
+        vec2 c = (vUv - 0.5) * 2.0;
+        float d = length(c);
+        float spray = smoothstep(0.96, 0.08, d);
+        float glints = smoothstep(0.62, 0.96, sin(c.x * 14.0 + time * 8.0) * sin(c.y * 12.0 - time * 9.0)) * (1.0 - d * 0.5);
+        float alpha = clamp((spray * 0.85 + glints * 0.45) * col.a, 0.0, 1.0);
+        vec3 sc = mix(col.rgb * 0.88, vec3(0.98, 1.0, 1.04), clamp(glints * 0.7 + (1.0 - d) * 0.25, 0.0, 1.0));
+        fragColor = vec4(sc * alpha, alpha);
         return;
     } else if (fxMode == 6) {
         // Diagonal falling rain streak sheet (camera-anchored parallax layers!)
@@ -76,6 +88,16 @@ void main() {
         float flake = smoothstep(0.18, 0.02, length(f - off)) * step(0.45, rnd);
         float edge = smoothstep(0.0, 0.12, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
         fragColor = vec4(col.rgb * flake * col.a * edge, flake * col.a * edge);
+        return;
+    } else if (fxMode == 8) {
+        // Hot orange-white metallic barrier shatter / scrape spark (HDR bloom-ready!)
+        vec2 c = (vUv - 0.5) * 2.0;
+        float d = length(vec2(c.x * 2.2, c.y));
+        float core = exp(-d * d * 5.0);
+        float streak = smoothstep(1.0, 0.0, abs(c.y)) * smoothstep(0.55, 0.0, abs(c.x));
+        float intensity = (core * 3.8 + streak * 1.6) * col.a;
+        vec3 sc = mix(vec3(1.0, 0.42, 0.08), vec3(1.0, 0.96, 0.78), clamp(core, 0.0, 1.0)) * col.rgb;
+        fragColor = vec4(sc * intensity, clamp(intensity, 0.0, 1.0));
         return;
     }
     fragColor = vec4(col.rgb * a, a);

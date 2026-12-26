@@ -39,14 +39,21 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uWeatherParams;
     vec4 uVoxelOriginSz;
     vec4 uGradeVxParams; // x = gradeMode (0=CINEMA,1=VIVID,2=NOIR,3=CLEAN), y = todIdx, z = vxgiActive, w = bloomBoost
+    vec4 uMblurParams;   // x = motionBlur (0..1), y = speedBlur, z = isOnFoot, w = clearcoatBoost
+    vec4 uCustomGfxParams; // x = waterDetail, y = shadowEnabled, z = bloomEnabled, w = exposureMul
 } g;
 
 layout(set = 1, binding = 0) uniform sampler2D uScene;
 layout(set = 1, binding = 1) uniform sampler2D uBloom;
 layout(set = 1, binding = 2) uniform sampler2D uBloomWide;
+layout(set = 1, binding = 3) uniform sampler2D uDepth;
 
 layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 fragColor;
+
+float ignHash(vec2 fc) {
+    return fract(52.9829189 * fract(dot(fc, vec2(0.06711056, 0.00583715))));
+}
 
 vec3 acesToneMap(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
@@ -120,12 +127,60 @@ void main() {
     } else {
         scene = texture(uScene, vUv).rgb;
     }
-    vec3 bloomTight = clamp(texture(uBloom, vUv).rgb, 0.0, 8.0);
-    vec3 bloomWide  = clamp(texture(uBloomWide, vUv).rgb, 0.0, 8.0);
-    float bMul = clamp(g.uGradeVxParams.w, 0.45, 0.95);
-    vec3 bloom = (bloomTight * 0.34 + bloomWide * 0.22) * bMul;
 
-    vec3 hdr = (clamp(scene, 0.0, 24.0) + bloom) * g.uSunColorExp.w;
+    // Per-pixel GPU velocity motion blur via depth reprojection (uPrevVP * uInvVP) + boost radial streak
+    float mbStr = clamp(g.uMblurParams.x, 0.0, 1.0);
+    float radStr = clamp(g.uMblurParams.y, 0.0, 1.0);
+    if (mbStr > 0.01 && g.uRtExtra.w > 0.5) {
+        float dz = texture(uDepth, vUv).r;
+        vec2 vel = vec2(0.0);
+        if (dz < 0.99995) {
+            vec4 clip = vec4(vUv * 2.0 - 1.0, min(dz, 0.9999), 1.0);
+            vec4 wp = g.uInvVP * clip;
+            wp.xyz /= (abs(wp.w) > 1e-4 ? wp.w : 1e-4);
+            vec4 pclip = g.uPrevVP * vec4(wp.xyz, 1.0);
+            if (pclip.w > 1e-3) {
+                vec2 pUv = (pclip.xy / pclip.w) * 0.5 + 0.5;
+                vel = (vUv - pUv) * mbStr * 0.58;
+            }
+            // Keep player vehicle sharp in chase camera while streaking background/road/foliage
+            if (g.uMblurParams.z < 0.5) {
+                float carDist = length(wp.xyz - g.uCarPosWaterY.xyz);
+                float isCar = 1.0 - smoothstep(2.05, 3.35, carDist);
+                vel *= mix(1.0, 0.08, isCar);
+            }
+            if (dz > 0.9997) vel *= 0.28;
+        }
+        // Subtle radial speed/boost tunnel streak concentrated at edges
+        vel += cen * (radStr * 0.019 + bo * 0.010) * mbStr * smoothstep(0.10, 0.65, d);
+        float vLen = length(vel);
+        if (vLen > 0.036) vel *= (0.036 / vLen);
+        if (vLen > 0.00045) {
+            float jit = ignHash(gl_FragCoord.xy) - 0.5;
+            vec3 acc = scene;
+            float wSum = 1.0;
+            const int kTaps = 8;
+            for (int i = 0; i < kTaps; ++i) {
+                float t = ((float(i) + 0.5 + jit * 0.75) / float(kTaps)) * 2.0 - 1.0;
+                vec2 suv = clamp(vUv + vel * t, vec2(0.001), vec2(0.999));
+                float w = 1.0 - abs(t) * 0.42;
+                acc += clamp(texture(uScene, suv).rgb, 0.0, 16.0) * w;
+                wSum += w;
+            }
+            scene = acc / wSum;
+        }
+    }
+
+    vec3 bloom = vec3(0.0);
+    if (g.uCustomGfxParams.z > 0.5) {
+        vec3 bloomTight = clamp(texture(uBloom, vUv).rgb, 0.0, 8.0);
+        vec3 bloomWide  = clamp(texture(uBloomWide, vUv).rgb, 0.0, 8.0);
+        float bMul = clamp(g.uGradeVxParams.w, 0.0, 1.4);
+        bloom = (bloomTight * 0.34 + bloomWide * 0.22) * bMul;
+    }
+
+    float expMul = clamp(g.uCustomGfxParams.w, 0.35, 2.5);
+    vec3 hdr = (clamp(scene, 0.0, 24.0) + bloom) * g.uSunColorExp.w * expMul;
     vec3 col = acesToneMap(hdr);
 
     int gradeMode = int(g.uGradeVxParams.x + 0.5);

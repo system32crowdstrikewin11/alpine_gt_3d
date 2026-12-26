@@ -817,8 +817,16 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
             if (i % 12 == 0) bh += 24.0f; // hero skyline spires!
             Vec3 bPos = a.pos + a.right * (side * (distOut + bw));
             Vec3 tint = (cRand() > 0.5f) ? Vec3{0.84f, 0.91f, 0.98f} : Vec3{0.94f, 0.90f, 0.86f};
-            // Ground floor glossy mirror-glass lobby + projecting entrance awning reflecting car & streetlights!
-            addOBB(glassG, bPos + Vec3{0, 3.4f, 0}, a.right, {0,1,0}, a.tan, bw + 0.15f, 3.4f, bd + 0.15f, {0.72f, 0.84f, 0.96f});
+            // Ground floor solid structural podium + 4 stone colonnade corner pillars framing the glossy mirror-glass lobby!
+            addOBB(cityPlazaG, bPos + Vec3{0, 3.4f, 0}, a.right, {0,1,0}, a.tan, bw - 0.15f, 3.4f, bd - 0.15f, {0.20f, 0.22f, 0.26f});
+            addOBB(cityPlazaG, bPos + Vec3{0, 6.85f, 0}, a.right, {0,1,0}, a.tan, bw + 0.35f, 0.32f, bd + 0.35f, {0.30f, 0.33f, 0.38f});
+            for (float sx : {-1.0f, 1.0f}) {
+                for (float sz : {-1.0f, 1.0f}) {
+                    Vec3 cp = bPos + a.right * (sx * (bw + 0.05f)) + a.tan * (sz * (bd + 0.05f)) + Vec3{0, 3.4f, 0};
+                    addOBB(cityPlazaG, cp, a.right, {0,1,0}, a.tan, 0.58f, 3.45f, 0.58f, {0.28f, 0.31f, 0.36f});
+                }
+            }
+            addOBB(glassG, bPos + Vec3{0, 3.35f, 0}, a.right, {0,1,0}, a.tan, bw + 0.08f, 3.1f, bd + 0.08f, {0.42f, 0.52f, 0.64f});
             addOBB(chromeG, bPos + a.right * (-side * (bw + 1.15f)) + Vec3{0, 4.15f, 0}, a.right, {0,1,0}, a.tan, 1.35f, 0.14f, bd * 0.72f, {0.26f, 0.30f, 0.36f});
             addOBB(glowG,   bPos + a.right * (-side * (bw + 2.38f)) + Vec3{0, 4.02f, 0}, a.right, {0,1,0}, a.tan, 0.08f, 0.07f, bd * 0.68f,
                    side > 0 ? Vec3{0.18f, 0.88f, 1.0f} : Vec3{1.0f, 0.58f, 0.18f});

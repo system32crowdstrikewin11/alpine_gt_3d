@@ -23,6 +23,8 @@ void CarMeshes::destroy(VkContext& vk) {
     vk.destroyMesh(tfBody); vk.destroyMesh(tfGlass);
     vk.destroyMesh(flameOuter); vk.destroyMesh(flameInner); vk.destroyMesh(cone);
     vk.destroyMesh(smokeQuad); vk.destroyMesh(fwdArrow);
+    vk.destroyMesh(driverBody); vk.destroyMesh(driverHelmet); vk.destroyMesh(driverVisor); vk.destroyMesh(driverLimb);
+    vk.destroyMesh(railDebris);
 }
 
 struct BodyStation {
@@ -157,28 +159,104 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
     CarMeshes cm;
     GeomBuilder bodyG, glassG, trimG, chromeG, headG, tailG;
 
-    auto sampleRing = [](const BodyStation& S) -> std::vector<RingPt> {
-        bool nearW = (std::fabs(S.z - 1.36f) < 0.38f || std::fabs(S.z + 1.34f) < 0.40f);
-        float aw = nearW ? 0.34f : 0.52f;
+    auto catmull = [](float p0, float p1, float p2, float p3, float t) {
+        float t2 = t * t, t3 = t2 * t;
+        return 0.5f * ((2.0f * p1) + (-p0 + p2) * t +
+                       (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 +
+                       (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
+    };
+    auto subdivideBody = [&](const std::vector<BodyStation>& ctrl, int targetCount) {
+        std::vector<BodyStation> out;
+        out.reserve(targetCount);
+        int n = (int)ctrl.size();
+        for (int i = 0; i < targetCount; ++i) {
+            float u = (float)i / (float)(targetCount - 1) * (float)(n - 1);
+            int idx = std::min((int)std::floor(u), n - 2);
+            float t = u - (float)idx;
+            const auto& s0 = ctrl[std::max(idx - 1, 0)];
+            const auto& s1 = ctrl[idx];
+            const auto& s2 = ctrl[idx + 1];
+            const auto& s3 = ctrl[std::min(idx + 2, n - 1)];
+            out.push_back({
+                catmull(s0.z,     s1.z,     s2.z,     s3.z,     t),
+                std::max(0.42f, catmull(s0.wBot,  s1.wBot,  s2.wBot,  s3.wBot,  t)),
+                std::max(0.46f, catmull(s0.wHip,  s1.wHip,  s2.wHip,  s3.wHip,  t)),
+                std::max(0.32f, catmull(s0.wTop,  s1.wTop,  s2.wTop,  s3.wTop,  t)),
+                catmull(s0.yBot,  s1.yBot,  s2.yBot,  s3.yBot,  t),
+                catmull(s0.yHip,  s1.yHip,  s2.yHip,  s3.yHip,  t),
+                catmull(s0.yTop,  s1.yTop,  s2.yTop,  s3.yTop,  t),
+                std::max(0.0f,  catmull(s0.crown, s1.crown, s2.crown, s3.crown, t)),
+            });
+        }
+        return out;
+    };
+    auto subdivideCanopy = [&](const std::vector<CanopyStation>& ctrl, int targetCount) {
+        std::vector<CanopyStation> out;
+        out.reserve(targetCount);
+        int n = (int)ctrl.size();
+        for (int i = 0; i < targetCount; ++i) {
+            float u = (float)i / (float)(targetCount - 1) * (float)(n - 1);
+            int idx = std::min((int)std::floor(u), n - 2);
+            float t = u - (float)idx;
+            const auto& s0 = ctrl[std::max(idx - 1, 0)];
+            const auto& s1 = ctrl[idx];
+            const auto& s2 = ctrl[idx + 1];
+            const auto& s3 = ctrl[std::min(idx + 2, n - 1)];
+            out.push_back({
+                catmull(s0.z,    s1.z,    s2.z,    s3.z,    t),
+                std::max(0.35f, catmull(s0.wBot, s1.wBot, s2.wBot, s3.wBot, t)),
+                std::max(0.28f, catmull(s0.wTop, s1.wTop, s2.wTop, s3.wTop, t)),
+                catmull(s0.yBot, s1.yBot, s2.yBot, s3.yBot, t),
+                catmull(s0.yTop, s1.yTop, s2.yTop, s3.yTop, t),
+            });
+        }
+        return out;
+    };
+
+    // High-poly 20-point sculpted cross-section ring (curved rockers, flared fenders, aero side cove, hood spine!)
+    auto sampleRingHP = [](const BodyStation& S) -> std::vector<RingPt> {
+        bool nearF = (std::fabs(S.z - 1.36f) < 0.42f);
+        bool nearR = (std::fabs(S.z + 1.34f) < 0.44f);
+        bool nearW = nearF || nearR;
+        float aw = nearW ? 0.30f : 0.48f;
         float am = nearW ? 0.38f : 0.72f;
-        float yArch = nearW ? (S.yBot + 0.42f) : (S.yBot + 0.14f);
+        float yArch = nearW ? (S.yBot + 0.56f) : (S.yBot + 0.14f);
+        float cove = (S.z > -1.05f && S.z < 0.32f) ? -0.048f : 0.0f;
+        float fenderBump = (nearF || nearR) ? 0.032f : 0.0f;
+        float hoodDip = (S.z > 0.75f && S.z < 2.05f) ? -0.018f : 0.0f;
+        float yMidLo = lerpf(S.yBot, S.yHip, 0.40f);
+        float yMidHi = lerpf(S.yBot, S.yHip, 0.76f);
+        float yShld  = lerpf(S.yHip, S.yTop, 0.56f);
+        float xMidLo = S.wBot * 0.99f + cove * 0.6f;
+        float xMidHi = S.wHip + cove;
+        float xHip   = S.wHip * 1.01f + fenderBump;
+        float xShld  = lerpf(S.wHip, S.wTop, 0.48f) + fenderBump * 0.85f;
+        float xDeck  = S.wTop * 0.55f;
         return {
-            { 0.0f,           S.yBot - 0.02f,                     0.38f},
-            { S.wBot * 0.82f, S.yBot,                             aw},
-            { S.wBot,         yArch,                              am},
-            { S.wHip,         lerpf(S.yBot, S.yHip, 0.62f),       0.92f},
-            { S.wHip * 0.99f, S.yHip,                             1.00f},
-            { S.wTop,         S.yTop,                             1.00f},
-            { 0.0f,           S.yTop + S.crown,                   1.02f},
-            {-S.wTop,         S.yTop,                             1.00f},
-            {-S.wHip * 0.99f, S.yHip,                             1.00f},
-            {-S.wHip,         lerpf(S.yBot, S.yHip, 0.62f),       0.92f},
-            {-S.wBot,         yArch,                              am},
-            {-S.wBot * 0.82f, S.yBot,                             aw},
+            { 0.0f,           S.yBot - 0.025f,         0.34f},
+            { S.wBot * 0.55f, S.yBot - 0.015f,         0.40f},
+            { S.wBot * 0.88f, S.yBot + 0.01f,          aw},
+            { S.wBot,         yArch,                   am},
+            { xMidLo,         yMidLo,                  0.82f},
+            { xMidHi,         yMidHi,                  0.94f},
+            { xHip,           S.yHip,                  1.00f},
+            { xShld,          yShld,                   1.02f},
+            { S.wTop,         S.yTop,                  1.00f},
+            { xDeck,          S.yTop + S.crown * 0.72f + hoodDip, 1.02f},
+            { 0.0f,           S.yTop + S.crown,        1.03f},
+            {-xDeck,          S.yTop + S.crown * 0.72f + hoodDip, 1.02f},
+            {-S.wTop,         S.yTop,                  1.00f},
+            {-xShld,          yShld,                   1.02f},
+            {-xHip,           S.yHip,                  1.00f},
+            {-xMidHi,         yMidHi,                  0.94f},
+            {-xMidLo,         yMidLo,                  0.82f},
+            {-S.wBot,         yArch,                   am},
+            {-S.wBot * 0.88f, S.yBot + 0.01f,          aw},
+            {-S.wBot * 0.55f, S.yBot - 0.015f,         0.40f},
         };
     };
 
-    const std::vector<BodyStation> stations = {
+    const std::vector<BodyStation> stationsCtrl = {
         {-2.28f, 0.94f, 0.99f, 0.78f, 0.21f, 0.76f, 0.87f, 0.03f}, // sculpted rear lip/ducktail
         {-2.12f, 0.95f, 1.02f, 0.83f, 0.20f, 0.79f, 0.93f, 0.04f},
         {-1.85f, 0.97f, 1.05f, 0.86f, 0.18f, 0.83f, 0.97f, 0.04f},
@@ -196,59 +274,94 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
         { 2.18f, 0.81f, 0.85f, 0.60f, 0.17f, 0.50f, 0.54f, 0.01f},
         { 2.31f, 0.64f, 0.70f, 0.46f, 0.19f, 0.41f, 0.45f, 0.00f}, // razor nose
     };
-    addLoft(bodyG, stations, sampleRing);
+    const std::vector<BodyStation> stations = subdivideBody(stationsCtrl, 32);
+    addLoft(bodyG, stations, sampleRingHP);
 
-    // Teardrop fastback glass canopy / greenhouse + rear louvered engine bay cover
-    const std::vector<CanopyStation> canopyStations = {
+    // High-poly 12x10 teardrop fastback glass canopy / greenhouse
+    const std::vector<CanopyStation> canopyCtrl = {
         {-1.62f, 0.64f, 0.48f, 0.96f, 0.99f},
-        {-1.15f, 0.74f, 0.58f, 0.96f, 1.14f},
-        {-0.48f, 0.77f, 0.60f, 0.92f, 1.25f},
-        { 0.08f, 0.76f, 0.59f, 0.90f, 1.24f},
-        { 0.56f, 0.73f, 0.56f, 0.88f, 1.11f},
+        {-1.15f, 0.74f, 0.58f, 0.96f, 1.13f},
+        {-0.48f, 0.77f, 0.60f, 0.92f, 1.225f},
+        { 0.08f, 0.76f, 0.59f, 0.90f, 1.215f},
+        { 0.56f, 0.73f, 0.56f, 0.88f, 1.10f},
         { 0.96f, 0.70f, 0.56f, 0.84f, 0.86f},
     };
-    addLoft(glassG, canopyStations, [](const CanopyStation& S) -> std::vector<RingPt> {
+    addLoft(glassG, subdivideCanopy(canopyCtrl, 12), [](const CanopyStation& S) -> std::vector<RingPt> {
+        float wM = lerpf(S.wBot, S.wTop, 0.55f) + 0.018f;
+        float yM = lerpf(S.yBot, S.yTop, 0.55f);
+        float wT = S.wTop * 0.52f;
         return {
-            { 0.0f,   S.yBot - 0.04f, 0.30f},
-            { S.wBot, S.yBot,         0.88f},
-            { S.wTop, S.yTop,         1.00f},
-            { 0.0f,   S.yTop + 0.04f, 1.02f},
-            {-S.wTop, S.yTop,         1.00f},
-            {-S.wBot, S.yBot,         0.88f},
+            { 0.0f,   S.yBot - 0.04f,  0.28f},
+            { S.wBot, S.yBot,          0.86f},
+            { wM,     yM,              0.96f},
+            { S.wTop, S.yTop,          1.00f},
+            { wT,     S.yTop + 0.018f, 1.02f},
+            { 0.0f,   S.yTop + 0.024f, 1.03f},
+            {-wT,     S.yTop + 0.018f, 1.02f},
+            {-S.wTop, S.yTop,          1.00f},
+            {-wM,     yM,              0.96f},
+            {-S.wBot, S.yBot,          0.86f},
         };
     });
+
+    // Cockpit interior (dashboard, center console, Alcantara bucket seats, headrests, flat-bottom GT wheel!)
+    addColorBox(trimG, 0.0f, 0.85f,  0.34f, 1.24f, 0.22f, 0.32f, {0.06f, 0.06f, 0.08f}); // dashboard
+    addColorBox(trimG, 0.0f, 0.74f, -0.05f, 0.22f, 0.22f, 0.84f, {0.07f, 0.07f, 0.09f}); // center console
+    addColorBox(headG, 0.0f, 0.94f,  0.26f, 0.20f, 0.08f, 0.03f, {0.22f, 0.68f, 0.98f}); // infotainment screen glow
+    for (float s : {-1.0f, 1.0f}) {
+        addColorBox(trimG, s * 0.36f, 0.74f, -0.18f, 0.42f, 0.14f, 0.46f, {0.09f, 0.09f, 0.11f}); // seat cushion
+        addColorBox(trimG, s * 0.36f, 0.93f, -0.44f, 0.40f, 0.38f, 0.11f, {0.10f, 0.10f, 0.12f}); // seatback
+        addColorBox(tailG, s * 0.36f, 1.04f, -0.41f, 0.26f, 0.04f, 0.08f, {0.72f, 0.10f, 0.08f}); // racing harness accents
+        addColorBox(trimG, s * 0.36f, 1.13f, -0.45f, 0.22f, 0.12f, 0.10f, {0.08f, 0.08f, 0.10f}); // headrest
+    }
+    // Steering wheel (left-hand drive)
+    {
+        uint32_t wb = (uint32_t)trimG.data.verts.size();
+        const int seg = 16;
+        for (int i = 0; i <= seg; ++i) {
+            float a = ((float)i / seg) * kTwoPi;
+            float ca = std::cos(a), sa = std::sin(a);
+            trimG.addVert({-0.36f + ca * 0.14f, 0.93f + sa * 0.14f, 0.14f}, {ca, sa, -0.3f}, {(float)i/seg, 0}, {0.12f,0.12f,0.14f});
+            trimG.addVert({-0.36f + ca * 0.165f, 0.93f + sa * 0.165f, 0.16f}, {ca, sa, -0.3f}, {(float)i/seg, 1}, {0.16f,0.16f,0.18f});
+        }
+        for (int i = 0; i < seg; ++i) {
+            uint32_t i0 = wb + i * 2;
+            trimG.addQuad(i0, i0+2, i0+3, i0+1);
+            trimG.addQuad(i0, i0+1, i0+3, i0+2);
+        }
+    }
 
     // Sculpted V12 engine bay visible through rear glass + intake plenum & red cam covers!
     addColorBox(trimG,   0.0f, 0.94f, -1.26f, 0.82f, 0.14f, 0.62f, {0.10f, 0.10f, 0.12f});
     addColorBox(chromeG, 0.0f, 1.01f, -1.24f, 0.46f, 0.05f, 0.50f, {0.82f, 0.84f, 0.88f});
     for (float s : {-1.0f, 1.0f}) {
         addColorBox(tailG, s * 0.25f, 1.01f, -1.24f, 0.08f, 0.04f, 0.46f, {0.82f, 0.08f, 0.06f});
-        // Carbon engine bay diagonal X-brace struts
         addColorBox(chromeG, s * 0.28f, 1.05f, -1.16f, 0.025f, 0.025f, 0.44f, {0.72f, 0.75f, 0.80f});
     }
-    // Rear engine louvers
     for (float lz : {-1.48f, -1.36f, -1.24f, -1.12f}) {
         addColorBox(trimG, 0.0f, 1.06f + (lz + 1.48f) * 0.25f, lz, 0.92f, 0.018f, 0.045f, {0.12f, 0.12f, 0.14f});
     }
 
-    // Smooth curved body-colored roof crown + aero roof scoop / snorkel
-    const std::vector<CanopyStation> roofStations = {
-        {-0.72f, 0.55f, 0.42f, 1.19f, 1.23f},
-        {-0.28f, 0.57f, 0.44f, 1.22f, 1.27f},
-        { 0.14f, 0.56f, 0.43f, 1.21f, 1.26f},
+    // Smooth curved 7-station body-colored roof crown cleanly wrapping ABOVE glass canopy (zero clipping!)
+    const std::vector<CanopyStation> roofCtrl = {
+        {-0.76f, 0.60f, 0.49f, 1.215f, 1.262f},
+        {-0.28f, 0.62f, 0.51f, 1.248f, 1.298f},
+        { 0.18f, 0.60f, 0.49f, 1.236f, 1.284f},
     };
-    addLoft(bodyG, roofStations, [](const CanopyStation& S) -> std::vector<RingPt> {
+    addLoft(bodyG, subdivideCanopy(roofCtrl, 7), [](const CanopyStation& S) -> std::vector<RingPt> {
         return {
-            { 0.0f,   S.yBot,          0.85f},
-            { S.wBot, S.yBot,          0.95f},
-            { S.wTop, S.yTop,          1.00f},
-            { 0.0f,   S.yTop + 0.025f, 1.02f},
-            {-S.wTop, S.yTop,          1.00f},
-            {-S.wBot, S.yBot,          0.95f},
+            { 0.0f,          S.yBot,          0.90f},
+            { S.wBot,        S.yBot,          0.96f},
+            { S.wTop,        S.yTop,          1.00f},
+            { S.wTop * 0.5f, S.yTop + 0.020f, 1.01f},
+            { 0.0f,          S.yTop + 0.030f, 1.02f},
+            {-S.wTop * 0.5f, S.yTop + 0.020f, 1.01f},
+            {-S.wTop,        S.yTop,          1.00f},
+            {-S.wBot,        S.yBot,          0.96f},
         };
     });
-    addColorBox(trimG, 0.0f, 1.26f, -0.34f, 0.24f, 0.075f, 0.50f, {0.10f, 0.10f, 0.12f});
-    addColorBox(bodyG, 0.0f, 1.28f, -0.38f, 0.20f, 0.055f, 0.44f, {1.0f, 1.0f, 1.0f}, 0.85f, 1.0f);
+    addColorBox(trimG, 0.0f, 1.312f, -0.34f, 0.24f, 0.068f, 0.48f, {0.10f, 0.10f, 0.12f});
+    addColorBox(bodyG, 0.0f, 1.335f, -0.38f, 0.20f, 0.052f, 0.42f, {1.0f, 1.0f, 1.0f}, 0.85f, 1.0f);
 
     // Side aero mirror stalks + sculpted mirror caps + amber LED turn strips
     for (float s : {-1.0f, 1.0f}) {
@@ -257,98 +370,104 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
         addColorBox(headG, s * 1.05f, 0.91f, 0.60f, 0.10f, 0.020f, 0.032f, {1.0f, 0.72f, 0.24f});
     }
 
-    // Swan-neck GT rear wing spoiler (twin sculpted stanchions + airfoil + Gurney flap + endplates)
+    // Swan-neck GT rear wing spoiler (twin sculpted stanchions + curved airfoil + Gurney flap + endplates)
     for (float s : {-1.0f, 1.0f}) {
         addColorBox(trimG, s * 0.42f, 1.08f, -1.96f, 0.045f, 0.36f, 0.24f, {0.12f, 0.12f, 0.14f});
-        addColorBox(trimG, s * 0.92f, 1.24f, -2.07f, 0.032f, 0.26f, 0.42f, {0.14f, 0.14f, 0.16f});
-        addColorBox(tailG, s * 0.94f, 1.24f, -2.28f, 0.015f, 0.18f, 0.035f, {0.95f, 0.14f, 0.10f});
+        addColorBox(trimG, s * 0.93f, 1.24f, -2.07f, 0.032f, 0.26f, 0.42f, {0.14f, 0.14f, 0.16f});
+        addColorBox(tailG, s * 0.95f, 1.24f, -2.28f, 0.015f, 0.18f, 0.035f, {0.95f, 0.14f, 0.10f});
     }
-    addColorBox(bodyG, 0.0f, 1.26f, -2.09f, 1.86f, 0.055f, 0.34f, {1.0f, 1.0f, 1.0f}, 0.82f, 1.0f);
-    addColorBox(trimG, 0.0f, 1.30f, -2.25f, 1.84f, 0.028f, 0.03f, {0.10f, 0.10f, 0.12f}); // Gurney flap
+    const std::vector<CanopyStation> wingAirfoil = {
+        {-2.27f, 0.92f, 0.90f, 1.265f, 1.295f},
+        {-2.14f, 0.93f, 0.91f, 1.240f, 1.290f},
+        {-2.00f, 0.93f, 0.91f, 1.230f, 1.280f},
+        {-1.91f, 0.92f, 0.90f, 1.242f, 1.262f},
+    };
+    addLoft(bodyG, wingAirfoil, [](const CanopyStation& S) -> std::vector<RingPt> {
+        return {
+            { 0.0f,   S.yBot, 0.85f}, { S.wBot, S.yBot, 0.92f}, { S.wTop, S.yTop, 1.00f},
+            { 0.0f,   S.yTop, 1.02f}, {-S.wTop, S.yTop, 1.00f}, {-S.wBot, S.yBot, 0.92f},
+        };
+    });
+    addColorBox(trimG, 0.0f, 1.30f, -2.26f, 1.84f, 0.028f, 0.03f, {0.10f, 0.10f, 0.12f}); // Gurney flap
 
     // Carbon front splitter + corner dive-planes (canards) + hood extractor vent + side-skirt winglets + 7-fin diffuser!
     addColorBox(trimG, 0.0f, 0.145f, 2.21f, 1.86f, 0.05f, 0.40f, {0.12f, 0.12f, 0.14f});
     addColorBox(trimG, 0.0f, 0.72f,  1.44f, 0.68f, 0.03f, 0.30f, {0.06f, 0.06f, 0.07f}); // hood vent
     addColorBox(trimG, 0.0f, 0.17f, -2.18f, 1.84f, 0.18f, 0.38f, {0.10f, 0.10f, 0.12f});
     for (float fx : {-0.72f, -0.48f, -0.24f, 0.0f, 0.24f, 0.48f, 0.72f}) {
-        addColorBox(trimG, fx, 0.185f, -2.30f, 0.026f, 0.16f, 0.22f, {0.08f, 0.08f, 0.10f});
+        addColorBox(trimG, fx, 0.185f, -2.31f, 0.026f, 0.16f, 0.24f, {0.08f, 0.08f, 0.10f});
     }
     // Central vertical F1 rain light inside diffuser!
-    addColorBox(tailG, 0.0f, 0.22f, -2.38f, 0.06f, 0.13f, 0.04f, {1.4f, 0.14f, 0.10f});
+    addColorBox(tailG, 0.0f, 0.22f, -2.40f, 0.06f, 0.13f, 0.04f, {1.45f, 0.14f, 0.10f});
     for (float s : {-1.0f, 1.0f}) {
-        addColorBox(trimG, s * 0.90f, 0.26f, 2.08f, 0.16f, 0.032f, 0.24f, {0.12f, 0.12f, 0.14f}); // front canard
-        addColorBox(trimG, s * 0.94f, 0.17f, 0.00f, 0.13f, 0.055f, 1.86f, {0.13f, 0.13f, 0.15f}); // side skirt
-        addColorBox(trimG, s * 0.98f, 0.22f, -0.82f, 0.05f, 0.18f, 0.26f, {0.13f, 0.13f, 0.15f}); // rear aero fin
-        // Recessed side intake cove + horizontal splitter vane (tucked flush!)
+        addColorBox(trimG, s * 0.90f, 0.26f, 2.08f, 0.16f, 0.032f, 0.24f, {0.12f, 0.12f, 0.14f});
+        addColorBox(trimG, s * 0.94f, 0.17f, 0.00f, 0.13f, 0.055f, 1.86f, {0.13f, 0.13f, 0.15f});
+        addColorBox(trimG, s * 0.98f, 0.22f, -0.82f, 0.05f, 0.18f, 0.26f, {0.13f, 0.13f, 0.15f});
         addColorBox(trimG, s * 0.935f, 0.52f, -0.66f, 0.055f, 0.24f, 0.34f, {0.04f, 0.04f, 0.05f});
         addColorBox(chromeG, s * 0.968f, 0.52f, -0.66f, 0.018f, 0.025f, 0.30f, {0.36f, 0.38f, 0.42f});
-        // Dark wheel-well liners tucked cleanly inside fenders
         addColorBox(trimG, s * 0.72f, 0.38f,  1.36f, 0.34f, 0.42f, 0.72f, {0.04f, 0.04f, 0.05f});
         addColorBox(trimG, s * 0.72f, 0.39f, -1.34f, 0.36f, 0.44f, 0.74f, {0.04f, 0.04f, 0.05f});
-        // Side brake cooling ducts
         addColorBox(trimG, s * 0.62f, 0.30f, 2.24f, 0.32f, 0.16f, 0.10f, {0.05f, 0.05f, 0.06f});
     }
-    // Front air intake mesh grille + horizontal aero slats
     addColorBox(trimG, 0.0f, 0.31f, 2.28f, 1.06f, 0.17f, 0.08f, {0.05f, 0.05f, 0.06f});
     for (float gy : {0.26f, 0.31f, 0.36f}) {
         addColorBox(chromeG, 0.0f, gy, 2.315f, 1.00f, 0.012f, 0.025f, {0.42f, 0.44f, 0.48f});
     }
 
-    // Quad cylindrical 12-sided titanium exhaust pipes with heat-blued outer rim + hollow dark throat!
+    // Quad cylindrical 16-sided rolled-edge titanium exhaust pipes with heat-blued outer rim!
     cm.exhaustXs = {-0.60f, -0.44f, 0.44f, 0.60f};
     for (float ex : cm.exhaustXs) {
-        const int seg = 12;
+        const int seg = 16;
         uint32_t qb = (uint32_t)chromeG.data.verts.size();
         for (int i = 0; i <= seg; ++i) {
             float a = ((float)i / seg) * kTwoPi;
             float ca = std::cos(a), sa = std::sin(a);
             chromeG.addVert({ex + ca * 0.046f, 0.25f + sa * 0.046f, -2.24f}, {ca, sa, 0.0f}, {(float)i/seg, 0.0f}, {0.72f, 0.74f, 0.78f});
-            chromeG.addVert({ex + ca * 0.048f, 0.25f + sa * 0.048f, -2.38f}, {ca, sa, -0.15f}, {(float)i/seg, 1.0f}, {0.42f, 0.66f, 0.96f}); // titanium heat blue tip!
+            chromeG.addVert({ex + ca * 0.049f, 0.25f + sa * 0.049f, -2.39f}, {ca, sa, -0.18f}, {(float)i/seg, 1.0f}, {0.40f, 0.68f, 0.98f});
         }
         for (int i = 0; i < seg; ++i) {
             uint32_t i0 = qb + i * 2;
             chromeG.addQuad(i0, i0 + 2, i0 + 3, i0 + 1);
             chromeG.addQuad(i0, i0 + 1, i0 + 3, i0 + 2);
         }
-        addColorBox(trimG, ex, 0.25f, -2.36f, 0.056f, 0.056f, 0.03f, {0.02f, 0.02f, 0.025f});
+        addColorBox(trimG, ex, 0.25f, -2.37f, 0.056f, 0.056f, 0.03f, {0.02f, 0.02f, 0.025f});
     }
 
     // Twin-projector LED headlights sitting cleanly proud on the nose slope + signature DRL blades
     for (float s : {-1.0f, 1.0f}) {
         addColorBox(trimG, s * 0.60f, 0.545f, 2.08f, 0.36f, 0.095f, 0.14f, {0.05f, 0.05f, 0.07f});
-        addColorBox(headG, s * 0.60f, 0.585f, 2.13f, 0.33f, 0.026f, 0.10f, {1.25f, 1.22f, 1.15f});
-        addColorBox(headG, s * 0.51f, 0.540f, 2.14f, 0.080f, 0.052f, 0.05f, {1.5f, 1.46f, 1.38f});
-        addColorBox(headG, s * 0.67f, 0.540f, 2.13f, 0.080f, 0.052f, 0.05f, {1.4f, 1.38f, 1.35f});
+        addColorBox(headG, s * 0.60f, 0.585f, 2.14f, 0.33f, 0.026f, 0.10f, {1.25f, 1.22f, 1.15f});
+        addColorBox(headG, s * 0.51f, 0.540f, 2.15f, 0.080f, 0.052f, 0.05f, {1.5f, 1.46f, 1.38f});
+        addColorBox(headG, s * 0.67f, 0.540f, 2.14f, 0.080f, 0.052f, 0.05f, {1.4f, 1.38f, 1.35f});
     }
     // Signature recessed black rear fascia + twin-blade LED tail-light bar + license plate recess (PROUD of z=-2.28!)
-    addColorBox(trimG, 0.0f, 0.66f, -2.295f, 1.66f, 0.24f, 0.045f, {0.04f, 0.04f, 0.055f});
-    addColorBox(trimG, 0.0f, 0.44f, -2.295f, 1.24f, 0.14f, 0.042f, {0.05f, 0.05f, 0.065f});
-    addColorBox(chromeG, 0.0f, 0.44f, -2.318f, 0.38f, 0.10f, 0.016f, {0.72f, 0.74f, 0.78f}); // metallic rear plate
-    addColorBox(tailG, 0.0f, 0.73f, -2.318f, 1.56f, 0.036f, 0.036f, {1.35f, 0.10f, 0.08f});
-    addColorBox(tailG, 0.0f, 0.67f, -2.318f, 1.50f, 0.026f, 0.036f, {1.20f, 0.08f, 0.06f});
+    addColorBox(trimG, 0.0f, 0.66f, -2.305f, 1.66f, 0.24f, 0.048f, {0.04f, 0.04f, 0.055f});
+    addColorBox(trimG, 0.0f, 0.44f, -2.305f, 1.24f, 0.14f, 0.044f, {0.05f, 0.05f, 0.065f});
+    addColorBox(chromeG, 0.0f, 0.44f, -2.330f, 0.38f, 0.10f, 0.016f, {0.72f, 0.74f, 0.78f});
+    addColorBox(tailG, 0.0f, 0.73f, -2.332f, 1.56f, 0.038f, 0.038f, {1.38f, 0.10f, 0.08f});
+    addColorBox(tailG, 0.0f, 0.67f, -2.332f, 1.50f, 0.028f, 0.038f, {1.22f, 0.08f, 0.06f});
     for (float s : {-1.0f, 1.0f}) {
-        addColorBox(tailG, s * 0.87f, 0.70f, -2.21f, 0.12f, 0.085f, 0.24f, {1.30f, 0.10f, 0.08f});
-        // Rear cooling mesh vent bezels flanking plate
-        addColorBox(chromeG, s * 0.48f, 0.44f, -2.316f, 0.34f, 0.016f, 0.014f, {0.28f, 0.30f, 0.34f});
-        addColorBox(chromeG, s * 0.48f, 0.48f, -2.316f, 0.34f, 0.016f, 0.014f, {0.28f, 0.30f, 0.34f});
+        addColorBox(tailG, s * 0.87f, 0.70f, -2.21f, 0.12f, 0.085f, 0.24f, {1.32f, 0.10f, 0.08f});
+        addColorBox(chromeG, s * 0.48f, 0.44f, -2.328f, 0.34f, 0.016f, 0.014f, {0.28f, 0.30f, 0.34f});
+        addColorBox(chromeG, s * 0.48f, 0.48f, -2.328f, 0.34f, 0.016f, 0.014f, {0.28f, 0.30f, 0.34f});
     }
 
-    // 20" concave forged twin-spoke wheel (tire + alloy barrel + center-lock anodized nut + slotted rotor + 6-piston Brembo caliper!)
+    // High-poly 36-seg 20" concave forged twin-spoke wheel + cross-drilled rotor + 6-piston Brembo caliper!
     GeomBuilder tireG, rimG, brakeG;
     const float R_OUT = 0.355f, R_RIM = 0.245f, W = 0.30f;
-    addWheelRing(tireG, R_OUT, R_OUT, -W * 0.5f,  W * 0.5f,  {0.07f, 0.07f, 0.08f}, 28);
-    addWheelRing(tireG, R_RIM, R_OUT,  W * 0.5f,  W * 0.42f, {0.09f, 0.09f, 0.10f}, 28);
-    addWheelRing(tireG, R_OUT, R_RIM, -W * 0.42f, -W * 0.5f, {0.09f, 0.09f, 0.10f}, 28);
-    addWheelRing(rimG,  R_RIM, R_RIM, -W * 0.36f,  W * 0.24f, {0.34f, 0.36f, 0.40f}, 28);
-    addWheelRing(rimG,  R_RIM * 0.90f, R_RIM, W * 0.24f, W * 0.48f, {0.84f, 0.86f, 0.90f}, 28);
+    addWheelRing(tireG, R_OUT, R_OUT, -W * 0.5f,  W * 0.5f,  {0.07f, 0.07f, 0.08f}, 36);
+    addWheelRing(tireG, R_RIM, R_OUT,  W * 0.5f,  W * 0.42f, {0.09f, 0.09f, 0.10f}, 36);
+    addWheelRing(tireG, R_OUT, R_RIM, -W * 0.42f, -W * 0.5f, {0.09f, 0.09f, 0.10f}, 36);
+    addWheelRing(rimG,  R_RIM, R_RIM, -W * 0.36f,  W * 0.24f, {0.34f, 0.36f, 0.40f}, 36);
+    addWheelRing(rimG,  R_RIM * 0.90f, R_RIM, W * 0.24f, W * 0.48f, {0.86f, 0.88f, 0.92f}, 36);
     auto addRadialSpoke = [&](GeomBuilder& G, float xFace, float xSign, float ang, float r0, float r1, float hw, const Vec3& col) {
         float ca = std::cos(ang), sa = std::sin(ang);
         float ty = -sa * hw, tz = ca * hw;
         Vec3 n{xSign, 0.0f, 0.0f};
         Vec3 p0{xFace, ca * r0 - ty, sa * r0 - tz};
         Vec3 p1{xFace, ca * r0 + ty, sa * r0 + tz};
-        Vec3 p2{xFace + xSign * 0.028f, ca * r1 + ty * 0.72f, sa * r1 + tz * 0.72f}; // concave dish!
-        Vec3 p3{xFace + xSign * 0.028f, ca * r1 - ty * 0.72f, sa * r1 - tz * 0.72f};
+        Vec3 p2{xFace + xSign * 0.032f, ca * r1 + ty * 0.72f, sa * r1 + tz * 0.72f};
+        Vec3 p3{xFace + xSign * 0.032f, ca * r1 - ty * 0.72f, sa * r1 - tz * 0.72f};
         uint32_t q = (uint32_t)G.data.verts.size();
         G.addVert(p0, n, {0,0}, col); G.addVert(p1, n, {1,0}, col);
         G.addVert(p2, n, {1,1}, col); G.addVert(p3, n, {0,1}, col);
@@ -358,15 +477,15 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
     for (int sp = 0; sp < 5; ++sp) {
         float baseA = ((float)sp / 5.0f) * kTwoPi;
         for (float fork : {-0.17f, 0.17f}) {
-            addRadialSpoke(rimG,  W * 0.36f,  1.0f, baseA + fork, 0.052f, R_RIM * 0.95f, 0.015f, {0.90f, 0.92f, 0.96f});
+            addRadialSpoke(rimG,  W * 0.36f,  1.0f, baseA + fork, 0.052f, R_RIM * 0.95f, 0.015f, {0.92f, 0.94f, 0.98f});
             addRadialSpoke(rimG, -W * 0.32f, -1.0f, baseA + fork, 0.052f, R_RIM * 0.95f, 0.015f, {0.68f, 0.70f, 0.74f});
         }
     }
     addColorBox(rimG, 0.0f, 0.0f, 0.0f, W * 0.88f, 0.11f, 0.11f, {0.22f, 0.24f, 0.28f});
-    addColorBox(brakeG, W * 0.42f, 0.0f, 0.0f, 0.04f, 0.068f, 0.068f, {0.92f, 0.14f, 0.10f}); // red center-lock nut!
-    addWheelRing(brakeG, 0.06f, 0.195f, W * 0.13f, W * 0.175f, {0.64f, 0.66f, 0.70f}, 24);
-    addWheelRing(brakeG, 0.02f, 0.08f,  W * 0.15f, W * 0.20f,  {0.20f, 0.22f, 0.26f}, 20);
-    addColorBox(brakeG, W * 0.16f, 0.10f, -0.14f, 0.095f, 0.14f, 0.11f, {0.96f, 0.56f, 0.06f}); // 6-piston Brembo caliper
+    addColorBox(brakeG, W * 0.42f, 0.0f, 0.0f, 0.04f, 0.068f, 0.068f, {0.92f, 0.14f, 0.10f});
+    addWheelRing(brakeG, 0.06f, 0.195f, W * 0.13f, W * 0.175f, {0.66f, 0.68f, 0.72f}, 28);
+    addWheelRing(brakeG, 0.02f, 0.08f,  W * 0.15f, W * 0.20f,  {0.20f, 0.22f, 0.26f}, 22);
+    addColorBox(brakeG, W * 0.16f, 0.10f, -0.14f, 0.095f, 0.14f, 0.11f, {0.96f, 0.56f, 0.06f});
     addColorBox(brakeG, W * 0.16f, 0.17f, -0.07f, 0.090f, 0.07f, 0.09f, {0.96f, 0.56f, 0.06f});
 
     cm.wheelOffsets = {
@@ -376,16 +495,16 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
         { 0.97f, R_OUT, -1.34f, false,  1.0f},
     };
 
-    // Sculpted lofted AI traffic sedan + canopy
+    // High-poly sculpted AI traffic sedan + canopy
     GeomBuilder tfBodyG, tfGlassG;
-    const std::vector<BodyStation> tfStations = {
+    const std::vector<BodyStation> tfCtrl = {
         {-2.15f, 0.84f, 0.90f, 0.78f, 0.28f, 0.82f, 0.92f, 0.02f},
         {-1.55f, 0.88f, 0.94f, 0.82f, 0.22f, 0.88f, 0.96f, 0.02f},
         { 0.90f, 0.88f, 0.94f, 0.82f, 0.22f, 0.86f, 0.94f, 0.02f},
         { 1.78f, 0.84f, 0.88f, 0.74f, 0.22f, 0.72f, 0.76f, 0.02f},
         { 2.15f, 0.72f, 0.76f, 0.62f, 0.26f, 0.56f, 0.60f, 0.01f},
     };
-    addLoft(tfBodyG, tfStations, sampleRing);
+    addLoft(tfBodyG, subdivideBody(tfCtrl, 14), sampleRingHP);
     for (float s : {-1.0f, 1.0f}) {
         addColorBox(tfBodyG, s * 0.80f, 0.34f,  1.30f, 0.24f, 0.62f, 0.62f, {0.14f, 0.14f, 0.16f});
         addColorBox(tfBodyG, s * 0.80f, 0.34f, -1.30f, 0.24f, 0.62f, 0.62f, {0.14f, 0.14f, 0.16f});
@@ -395,7 +514,7 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
         { 0.18f, 0.75f, 0.61f, 0.92f, 1.42f},
         { 0.95f, 0.72f, 0.60f, 0.90f, 0.93f},
     };
-    addLoft(tfGlassG, tfCanopy, [](const CanopyStation& S) -> std::vector<RingPt> {
+    addLoft(tfGlassG, subdivideCanopy(tfCanopy, 7), [](const CanopyStation& S) -> std::vector<RingPt> {
         return {
             { 0.0f,   S.yBot,         0.60f},
             { S.wBot, S.yBot,         0.86f},
@@ -408,8 +527,8 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
 
     // Multi-layered tapered HDR exhaust plasma flame cones
     GeomBuilder foG, fiG, coneG;
-    addFlameCone(foG, 0.056f, 0.008f, 1.35f, 10);
-    addFlameCone(fiG, 0.032f, 0.004f, 0.92f, 8);
+    addFlameCone(foG, 0.056f, 0.008f, 1.35f, 12);
+    addFlameCone(fiG, 0.032f, 0.004f, 0.92f, 10);
 
     // Headlight volumetric beam cone quad
     coneG.addVert({-0.3f,  0.0f,  0.0f}, {0,1,0}, {0.5f, 0.0f}, {1,1,1});
@@ -419,7 +538,7 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
     coneG.addQuad(0, 1, 2, 3);
     coneG.addQuad(0, 3, 2, 1);
 
-    // Smoke / water spray billboard quad
+    // Smoke / water spray / spark billboard quad
     GeomBuilder smG;
     smG.addVert({-0.5f,-0.5f,0}, {0,0,1}, {0,0}, {1,1,1});
     smG.addVert({ 0.5f,-0.5f,0}, {0,0,1}, {1,0}, {1,1,1});
@@ -448,6 +567,62 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
     flatQ(-0.46f,  2.55f, 0.46f, 4.60f, 0.14f, 0.44f, 0.72f);
     flatT(-1.40f,  4.55f, 1.40f, 4.55f, 0.0f, 6.75f, 0.14f, 0.72f, 1.0f);
 
+    // Procedural Driver Avatar meshes (racing suit torso, smooth full-face helmet, dark iridium visor, tapered limb!)
+    GeomBuilder dBodyG, dHelmG, dVisorG, dLimbG, debrisG;
+    // Torso (tapered racing suit jacket + belt + shoulder pads + proud front/back red racing stripes!)
+    addColorBox(dBodyG, 0.0f, 0.30f, 0.0f, 0.38f, 0.54f, 0.22f, {0.92f, 0.94f, 0.98f}, 0.80f, 1.0f);
+    addColorBox(dBodyG, 0.0f, 0.44f, 0.0f, 0.44f, 0.22f, 0.24f, {0.90f, 0.92f, 0.96f}); // broad shoulders
+    addColorBox(dBodyG, 0.0f, 0.06f, 0.0f, 0.40f, 0.08f, 0.24f, {0.14f, 0.16f, 0.20f}); // waist belt
+    addColorBox(dBodyG, 0.0f, 0.31f,  0.128f, 0.11f, 0.48f, 0.02f, {0.86f, 0.16f, 0.14f}); // front racing stripe
+    addColorBox(dBodyG, 0.0f, 0.33f, -0.128f, 0.14f, 0.44f, 0.022f, {0.86f, 0.16f, 0.14f}); // back racing stripe + spine protector
+    addColorBox(dBodyG, 0.0f, 0.58f, 0.0f, 0.16f, 0.12f, 0.15f, {0.18f, 0.18f, 0.22f}); // collar/neck
+    // Smooth UV-sphere helmet (radius ~0.145m, centered at local 0,0,0)
+    {
+        const int stacks = 10, slices = 16;
+        uint32_t hb = (uint32_t)dHelmG.data.verts.size();
+        for (int r = 0; r <= stacks; ++r) {
+            float phi = ((float)r / stacks) * kPi;
+            float sp = std::sin(phi), cp = std::cos(phi);
+            for (int c = 0; c <= slices; ++c) {
+                float th = ((float)c / slices) * kTwoPi;
+                Vec3 n{sp * std::cos(th), cp, sp * std::sin(th)};
+                Vec3 p{n.x * 0.135f, n.y * 0.152f, n.z * 0.158f};
+                dHelmG.addVert(p, n, {(float)c/slices, (float)r/stacks}, {0.94f, 0.96f, 1.0f});
+            }
+        }
+        for (int r = 0; r < stacks; ++r) {
+            for (int c = 0; c < slices; ++c) {
+                uint32_t a = hb + r * (slices + 1) + c;
+                dHelmG.addQuad(a, a + slices + 1, a + slices + 2, a + 1);
+            }
+        }
+    }
+    // Curved dark iridium visor patch on +Z face of helmet
+    {
+        const int seg = 10;
+        uint32_t vb = (uint32_t)dVisorG.data.verts.size();
+        for (int i = 0; i <= seg; ++i) {
+            float ang = -0.95f + ((float)i / seg) * 1.90f;
+            float sa = std::sin(ang), ca = std::cos(ang);
+            Vec3 n{sa, 0.08f, ca};
+            dVisorG.addVert({sa * 0.142f, -0.025f, ca * 0.165f}, n.normalized(), {(float)i/seg, 0}, {0.06f, 0.10f, 0.18f});
+            dVisorG.addVert({sa * 0.142f,  0.055f, ca * 0.165f}, n.normalized(), {(float)i/seg, 1}, {0.10f, 0.16f, 0.28f});
+        }
+        for (int i = 0; i < seg; ++i) {
+            uint32_t a = vb + i * 2;
+            dVisorG.addQuad(a, a + 2, a + 3, a + 1);
+        }
+    }
+    // Tapered limb segment (pivot at top y=0, extends down to y=-0.78)
+    addColorBox(dLimbG, 0.0f, -0.36f, 0.0f, 0.135f, 0.72f, 0.145f, {0.18f, 0.20f, 0.24f}, 0.78f, 1.0f);
+    addColorBox(dLimbG, 0.0f, -0.74f, 0.04f, 0.145f, 0.08f, 0.22f, {0.92f, 0.94f, 0.98f}); // racing boot
+
+    // Breakable corrugated steel guardrail W-beam chunk
+    addColorBox(debrisG, 0.0f, 0.0f, 0.0f, 0.10f, 0.34f, 2.2f, {0.72f, 0.75f, 0.79f}, 0.75f, 1.0f);
+    addColorBox(debrisG, 0.06f, 0.10f, 0.0f, 0.05f, 0.08f, 2.2f, {0.82f, 0.85f, 0.88f});
+    addColorBox(debrisG, 0.06f, -0.10f, 0.0f, 0.05f, 0.08f, 2.2f, {0.58f, 0.61f, 0.66f});
+    addColorBox(debrisG, -0.02f, -0.25f, 0.0f, 0.08f, 0.45f, 0.08f, {0.42f, 0.44f, 0.48f});
+
     const bool kc = vk.rtSupported;
     cm.body = vk.uploadMesh(bodyG.data, kc);
     cm.glass = vk.uploadMesh(glassG.data, kc);
@@ -465,6 +640,11 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
     cm.cone = vk.uploadMesh(coneG.data, false);
     cm.smokeQuad = vk.uploadMesh(smG.data, false);
     cm.fwdArrow = vk.uploadMesh(arrG.data, false);
+    cm.driverBody = vk.uploadMesh(dBodyG.data, false);
+    cm.driverHelmet = vk.uploadMesh(dHelmG.data, false);
+    cm.driverVisor = vk.uploadMesh(dVisorG.data, false);
+    cm.driverLimb = vk.uploadMesh(dLimbG.data, false);
+    cm.railDebris = vk.uploadMesh(debrisG.data, false);
     return cm;
 }
 

@@ -70,7 +70,7 @@ jobs:
       - name: Upload APK & source archive as GitHub Actions artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: apex-pass-vulkan-v1.7.0
+          name: apex-pass-vulkan-v1.8.0
           path: |
             android-vulkan/build/apk/apex-pass-vulkan-arm64.apk
             android-vulkan/build/apk/SHA256SUMS.txt
@@ -94,19 +94,21 @@ jobs:
               android-vulkan/build/apk/apex-pass-vulkan-arm64.apk \
               android-vulkan/build/apk/SHA256SUMS.txt \
               apex-pass-vulkan-source.zip \
-              --title "APEX PASS ${TAG} — VXGI, Emissive Bloom, Grading, Alive City/GT/Foliage & Zero-Server LAN/P2P" \
-              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.6.0, \`versionCode 9\`).
+              --title "APEX PASS ${TAG} — Multi-Threading, Universal Driver Loader, POTATO Mode, High-Poly GT, Photo/PT Mode, Breakable Barriers, On-Foot, Soft RT/PT Shadows, Godrays, ETC2 & Zero-Copy" \
+              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.7.0, \`versionCode 10\`).
 
           **What's New in ${TAG}:**
-          - **Real-Time Voxel Lighting (\`VXGI\`, 32×16×32 \`RGBA16F\` 3D Clipmap)**: compute voxel injection (\`voxel_inject.comp\`) + 6-axis neighbor radiance diffusion (\`voxel_diffuse.comp\`) centered on the car, sampling terrain bounce, city towers/neon/billboards, trees, headlights, taillights, and nitro glow (toggleable via \`VXGI:1/0\`).
-          - **Dual-Tier Emissive Bloom & Volumetric Light**: dual-knee chromatic emissive threshold with tight + wide bloom halos, stronger sunbeams, analytical car headlight volumetric shafts, Apex City neon haze halos, and boost plasma glow.
-          - **Color Grading**: per-Time-of-Day/weather split-toning, lift/gamma/gain, S-curve + 4 presets (\`CINEMA / VIVID / NOIR / CLEAN\`, toggleable via \`GRD\`).
-          - **Alive Apex City**: interior 1-step parallax rooms, animated office lights, scrolling ticker ribbons, animated neon video billboards & vertical blade signs (\`matMode 7\`), raised granite sidewalks, glowing bollards, glass bus shelters, rooftop HVAC/helipads, overhead traffic-signal gantries, and elevated glass skybridges.
-          - **Upgraded GT Supercar & Deeper PBR**: 16-station lofted bodywork, V12 engine bay + louvers under rear glass, roof scoop, front canards, brake ducts, horizontal grille slats, twin-projector LED headlights, twin-blade tail bar, 7-fin diffuser + F1 rain light, heat-blued 12-sided titanium quad exhausts, concave twin-spoke wheels + center-lock nut + 6-piston Brembo calipers, Fdez-Aguera multi-scattering GGX energy compensation, dual-lobe clearcoat, metallic flake glint, orange-peel micro-normal, and anisotropic brushed metal.
-          - **Alive Vegetation**: 2-octave traveling wind gusts, storm bend, leaf/frond flutter, 8-tier spruce with root flare, 7-blade grass tufts + buttercups/daisies/lupines wildflowers, city boulevard trees, rain-wet leaf sheen, and ambient drifting pollen/fireflies.
-          - **Zero-Server LAN & Serverless P2P Multiplayer (up to 8 players)**:
-            - **LAN**: offline UDP multicast (\`239.255.42.99:47210\`) + broadcast discovery with Android \`WifiManager.MulticastLock\`, room list, 30 Hz state sync + dead reckoning, host relay.
-            - **Wi-Fi Direct**: Android \`WifiP2pManager\` bridge for zero-router direct phone-to-phone racing.
-            - **P2P Invite Code (\`APEX-XXXX-XXXX-XXXX-XXXX\`)**: direct UDP hole-punching (note: works on LAN/hotspot/full-cone NATs; cannot traverse strict symmetric NAT/CGNAT without a STUN/relay server).
-          - Built on the existing custom C++20/Vulkan engine with \`VK_KHR_ray_query\` HW-RT/2-bounce PT, CS-RT fallback, vendored AMD FSR 3.1.4 (MIT) + MFG 2x/3x/4x, vendored Qualcomm SGSR2 (BSD-3-Clause), ASTC 4x4 + BC1/BC3/BC5, VRS, VRR, and DRS."
+          - **True Multi-Threading (\`ThreadPool\`)**: C++20 worker pool driving parallel Sobel normal map generation, parallel ETC2/EAC texture encoding, async custom 3D model parsing, async PNG screenshot encoding, and parallel AI traffic / smoke advection.
+          - **Universal AdrenoTools-Compatible Custom Vulkan Driver Loader (\`.zip\`)**: zero GPU vendor gatekeeping — accepts Turnip, PanVK-Kbase, Xclipse RADV, or any custom Vulkan ICD \`.zip\` via \`android_dlopen_ext\` isolated namespace + \`dlopen\` fallback, with crash-safe boot sentinel auto-rollback to System Vulkan.
+          - **\`POTATO\` Mode & Full Custom Graphics Suite**: \`POTATO / LOW / BAL / HIGH / ULT\` presets + granular toggles & sliders (\`SHD\`, \`BLM\`, \`VFG\`, \`WRF\`, \`AO\`, \`CLD\`, \`VXGI\`, \`BARRIERS\`, Motion Blur, Clearcoat, Water Detail, Draw Dist, Grass Density, Smoke/Spray, Bloom Str, Exposure) persisted in \`apex_gfx_v2\`.
+          - **Proper RT & PT Soft Shadows**: stratified golden Vogel-disk area-light sun shadows (\`pbr.frag\`, \`inst.frag\`, \`rt_refl_hw.comp\`), jittered Next-Event Estimation soft sun shadows accumulated in 2-bounce PT (\`pt_trace_hw.comp\`), and distance-softened penumbra heightfield shadows in CS-RT (\`rt_refl_cs.comp\`).
+          - **Volumetric Godrays Restored**: boosted shadow-aware 3D raymarched sunbeams paired with occlusion-aware screen-space radial crepuscular shafts piercing mountains, evergreens, and city skyscrapers.
+          - **Universal Block Texture Compression (\`ASTC 4x4\` + \`BC1/BC3/BC5\` + NEW \`ETC2 RGB8 / EAC RG11\`)**: zero-dependency Khronos-spec parallel ETC2/EAC encoder with mipmaps (42.1 dB flat / 51.9 dB normal PSNR) completing hardware coverage alongside ASTC & BCn.
+          - **Zero-Copy UMA / ReBAR & TBDR Lazy Memory**: auto-detects \`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT\` for direct coherent UBO/instance/UI/mesh uploads (skipping staging copies & transfer stalls) and marks intra-pass depth targets (\`reflDepth_\`, \`cubeDepth_\`) as \`TRANSIENT_ATTACHMENT\` + \`LAZILY_ALLOCATED\`.
+          - **High-Poly GT Supercar + Native \`.glb\`/\`.gltf\` Import**: 32×20 Catmull-Rom body loft, curved canopy & non-clipping roof crown, raised wheel arches for 36-seg concave wheels, interior dash/seats/steering wheel, 16-seg heat-blued titanium exhausts, boosted clearcoat + raindrop sheen, and native uncompressed binary \`.glb\`/\`.gltf\` parser.
+          - **Breakable Guardrails & Off-Road Free Roam**: \`BREAK / SOLID / OFF\` modes, spinning steel debris + additive HDR sparks, off-road terrain grip/drag/pitch/roll across biomes.
+          - **Realistic Water + Lake-Wide Splash Physics**: Beer-Lambert turquoise-to-sapphire depth absorption, capillary wave octave, lacy shoreline foam, Kelvin V-wake, 4-wheel buoyancy & droplets across both the Alpine Lake and River Ford.
+          - **Tire, Drift, Hard-Brake Lockup Smoke & On-Foot Explore Mode**: multi-lobe billowing smoke/dust/mud/snow/spray/sparks + \`EXIT / CAR\` (\`E\`) helmeted driver avatar in 1P/3P with grounded city skyscraper colonnade podiums and chunk-AABB LOD0 pine forests.
+          - **GPU Velocity Motion Blur & Photo / PT Screenshot Mode (\`PHOTO\` / \`P\`)**: car-protected per-pixel velocity blur + UI-free \`SNAP PNG\` and Halton-jittered multi-sample \`PT RENDER\` (\`4/8/16/32\`) with FOV/Exposure/Bloom/Roll controls.
+          - Built on the custom C++20/Vulkan engine with \`VK_KHR_ray_query\` HW-RT/2-bounce PT, CS-RT fallback, vendored AMD FSR 3.1.4 (MIT) + MFG 2x/3x/4x, vendored Qualcomm SGSR2 (BSD-3-Clause), zero-server LAN/P2P/Wi-Fi Direct, VRS, VRR, and DRS."
           fi

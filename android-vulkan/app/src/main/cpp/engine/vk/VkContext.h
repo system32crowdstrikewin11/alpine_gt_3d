@@ -48,6 +48,8 @@ struct alignas(16) GlobalUBO {
     Vec4 uWeatherParams;   // x = roadWetness, y = snowCover, z = weatherIdx (0..4), w = lightningFlash
     Vec4 uVoxelOriginSz;   // xyz = snapped 3D voxel clipmap min corner world pos, w = cell size (m)
     Vec4 uGradeVxParams;   // x = gradeMode (0=CINEMA,1=VIVID,2=NOIR,3=CLEAN), y = todIdx, z = vxgiActive, w = bloomBoost
+    Vec4 uMblurParams;     // x = motionBlurStrength (0..1), y = speedBlur, z = isOnFoot, w = clearcoatBoost (0..1.8)
+    Vec4 uCustomGfxParams; // x = waterDetail (0..1.5), y = shadowEnabled, z = bloomEnabled, w = exposureMul
 };
 
 struct alignas(16) DrawPush {
@@ -171,6 +173,8 @@ public:
     bool astcDecodeModeExt = false;
     bool bcSupported = false;
     bool etc2Supported = false;
+    bool umaZeroCopy = false;            // DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT (mobile UMA / desktop ReBAR)
+    bool lazyTransientSupported = false; // VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT (TBDR SRAM depth tiles)
     bool b10g11r11Supported = false;
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     bool vrsSupported = false;           // VK_KHR_fragment_shading_rate pipeline rate
@@ -192,6 +196,9 @@ public:
     bool hasValidation = false;
     uint32_t validationErrors = 0;
     std::string gpuName;
+    bool customDriverActive = false;
+    std::string customDriverStatus = "SYSTEM VULKAN";
+    PFN_vkGetInstanceProcAddr customGipa = nullptr;
 
 #if defined(__ANDROID__)
     bool initAndroid(void* window, uint32_t w, uint32_t h, bool enableValidation);
@@ -211,7 +218,8 @@ public:
     void destroyBuffer(GpuBuffer& buf);
 
     GpuImage createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsageFlags usage,
-                         VkImageAspectFlags aspect, uint32_t mips = 1, uint32_t layers = 1, bool isCube = false);
+                         VkImageAspectFlags aspect, uint32_t mips = 1, uint32_t layers = 1,
+                         bool isCube = false, bool lazyTransient = false);
     GpuImage createImage3D(uint32_t w, uint32_t h, uint32_t d, VkFormat fmt, VkImageUsageFlags usage);
     VkImageView createImageView(VkImage img, VkFormat fmt, VkImageAspectFlags aspect,
                                 uint32_t baseMip, uint32_t mipCount, uint32_t baseLayer, uint32_t layerCount, bool isCube = false);
@@ -228,6 +236,7 @@ public:
     GpuImage uploadTextureRGBA8(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb = false, bool mipmaps = true);
     GpuImage uploadTextureAutoCompressed(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps = true);
     GpuImage uploadTextureAutoASTC(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps = true);
+    GpuImage uploadTextureAutoETC2(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps = true);
     GpuImage uploadTextureRGBA32F(const float* pixels, uint32_t w, uint32_t h, VkFormat fmt = VK_FORMAT_R32G32B32A32_SFLOAT);
     GpuMesh uploadMesh(const MeshData& data, bool keepCpu = false);
     void destroyMesh(GpuMesh& m);
@@ -250,6 +259,8 @@ public:
     bool beginFrame(uint32_t& outImageIdx);
     bool endFrame(uint32_t imageIdx, uint64_t desiredPresentTimeNs = 0);
     bool readbackHeadlessRGBA(std::vector<uint8_t>& outPixels);
+    bool readbackImageRGBA(VkImage img, uint32_t w, uint32_t h, VkImageLayout currLayout, VkFormat fmt, std::vector<uint8_t>& outPixels);
+    static void encodeSimplePNG(const uint8_t* rgba, uint32_t w, uint32_t h, std::vector<uint8_t>& outPng);
     static bool writeSimplePNG(const std::string& path, const uint8_t* rgba, uint32_t w, uint32_t h);
 
 private:

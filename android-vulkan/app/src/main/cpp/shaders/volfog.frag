@@ -40,6 +40,8 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uWeatherParams;
     vec4 uVoxelOriginSz;
     vec4 uGradeVxParams;
+    vec4 uMblurParams;
+    vec4 uCustomGfxParams;
 } g;
 
 layout(set = 1, binding = 0) uniform sampler2D uDepth;
@@ -66,7 +68,7 @@ void main() {
     vec3 ro = g.uCamPosTime.xyz;
     vec3 ray = endPos - ro;
     float rayLen = length(ray);
-    float maxDist = min(rayLen, 210.0);
+    float maxDist = min(rayLen, 240.0);
     vec3 rd = ray / max(rayLen, 1e-4);
     vec3 sunDir = normalize(g.uSunDirInt.xyz);
     float time = g.uCamPosTime.w;
@@ -77,7 +79,8 @@ void main() {
     float ign = ignHash(gl_FragCoord.xy);
     int steps = max(int(g.uQualityParams.z), 8);
     float stepLen = maxDist / float(steps);
-    float phase = hgPhase(dot(rd, sunDir), 0.72); // sharper forward crepuscular sunbeams!
+    float mu = dot(rd, sunDir);
+    float phase = hgPhase(mu, 0.76); // crisp forward crepuscular sunbeams!
     float sunVis = smoothstep(-0.04, 0.09, sunDir.y);
 
     vec3 hl0 = g.uHlPos0HalfL.xyz;
@@ -91,21 +94,21 @@ void main() {
         if (i >= steps) break;
         float dist = (float(i) + ign) * stepLen;
         vec3 p = ro + rd * dist;
-        float hDens = exp(-max(p.y - 5.0, 0.0) * 0.024);
-        float mist = 0.58 + 0.42 * texture(uNoiseTex, p.xz * 0.0036 + vec2(time * 0.014, -time * 0.008)).g;
-        float dens = hDens * mist * 0.0068 * wFogBoost;
+        float hDens = exp(-max(p.y - 6.0, 0.0) * 0.020);
+        float mist = 0.56 + 0.44 * texture(uNoiseTex, p.xz * 0.0034 + vec2(time * 0.014, -time * 0.008)).g;
+        float dens = hDens * mist * 0.0108 * wFogBoost;
 
-        // 1) Shadow-aware crepuscular sun shafts
+        // 1) Shadow-aware 3D crepuscular sun shafts (carved by viaduct, trees, buildings, car!)
         vec4 lp = g.uLightVP * vec4(p, 1.0);
         vec3 sp = lp.xyz / max(lp.w, 1e-4);
         vec2 suv = sp.xy * 0.5 + 0.5;
         float lit = 1.0;
         if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0 && sp.z > 0.0 && sp.z < 1.0) {
             float sd = texture(uShadowMap, suv).r;
-            lit = (sp.z - 0.0022 > sd) ? 0.06 : 1.0;
+            lit = (sp.z - 0.0022 > sd) ? 0.04 : 1.0;
         }
-        vec3 scatCol = mix(g.uFogColorDens.rgb, g.uSunColorExp.rgb * 1.18, 0.62);
-        accum += scatCol * lit * dens * stepLen * (0.20 + phase * 1.15) * sunVis;
+        vec3 scatCol = mix(g.uFogColorDens.rgb, g.uSunColorExp.rgb * 1.24, 0.68);
+        accum += scatCol * lit * dens * stepLen * (0.18 + phase * 1.55) * sunVis;
 
         // 2) Volumetric Car Headlight Shafts (visible in Sunset, Blue Hour, Rain, Storm, Fog!)
         if (hlActive > 0.02 && dist < 44.0) {
@@ -116,7 +119,7 @@ void main() {
                 if (d2 < 900.0 && d2 > 0.3) {
                     float dH = sqrt(d2);
                     float cone = smoothstep(0.86, 0.985, dot(toP / dH, hlDir));
-                    float att = cone * exp(-dH * 0.11) * dens * stepLen * 5.2;
+                    float att = cone * exp(-dH * 0.11) * dens * stepLen * 4.4;
                     accum += vec3(1.0, 0.92, 0.72) * att * hlActive;
                 }
             }
@@ -127,9 +130,43 @@ void main() {
             float cityBand = exp(-max(p.y - 34.0, 0.0) * 0.042);
             float sway = 0.5 + 0.5 * sin(p.z * 0.04 + time * 0.85);
             vec3 neonCol = mix(vec3(0.14, 0.68, 1.0), vec3(1.0, 0.32, 0.58), sway);
-            accum += neonCol * cityBand * dens * stepLen * (0.12 + nightFactor * 0.36);
+            accum += neonCol * cityBand * dens * stepLen * (0.10 + nightFactor * 0.34);
         }
     }
+
+    // 4) Screen-Space Radial Occlusion-Aware Crepuscular Godrays (piercing peaks, forests & skyscrapers!)
+    if (sunVis > 0.02 && mu > -0.10) {
+        vec4 sunClip = g.uViewProj * vec4(ro + sunDir * 900.0, 1.0);
+        if (sunClip.w > 0.1) {
+            vec2 sunUv = (sunClip.xy / sunClip.w) * 0.5 + 0.5;
+            vec2 delta = (sunUv - vUv);
+            float raySpan = length(delta);
+            // Clamp step vector cleanly so rays stay coherent even when sun is just off-screen
+            vec2 stepUv = (delta / float(16)) * min(1.0, 0.95 / max(raySpan, 0.001));
+            vec2 sUv = vUv + stepUv * ign;
+            float illum = 0.0;
+            float decay = 1.0;
+            for (int ri = 0; ri < 16; ++ri) {
+                vec2 cl = clamp(sUv, vec2(0.002), vec2(0.998));
+                float inBounds = step(0.0, sUv.x) * step(sUv.x, 1.0) * step(0.0, sUv.y) * step(sUv.y, 1.0);
+                float zS = texture(uDepth, cl).r;
+                float skyOpen = smoothstep(0.9986, 0.9997, zS) * inBounds;
+                // Modulate subtly with drifting atmospheric cloud streaks for realistic shafts
+                float cloudBreak = 0.68 + 0.32 * texture(uNoiseTex, cl * 2.2 + vec2(time * 0.007, 0.0)).r;
+                illum += skyOpen * cloudBreak * decay;
+                decay *= 0.90;
+                sUv += stepUv;
+            }
+            illum /= 10.5;
+            float facingSun = smoothstep(0.06, 0.72, mu);
+            float goldenBoost = 1.0 + 0.55 * smoothstep(0.45, 0.08, sunDir.y);
+            // Stronger against occluded silhouettes/mountains, gentle on pure open sky so clouds stay crisp!
+            float fgMask = mix(1.0, 0.28, smoothstep(0.9985, 0.9998, d));
+            vec3 rayCol = mix(g.uSunColorExp.rgb, g.uCloudLitVol.rgb, 0.25);
+            accum += rayCol * illum * facingSun * goldenBoost * fgMask * sunVis * 0.28 * wFogBoost;
+        }
+    }
+
     // Boost plasma atmospheric rear haze
     float bo = g.uHlPos1Boost.w;
     if (bo > 0.05 && maxDist > 2.0) {
@@ -138,5 +175,5 @@ void main() {
         float dEx = length(ro + rd * tC - ex);
         accum += mix(vec3(0.24, 0.76, 1.0), vec3(1.0, 0.42, 0.14), clamp(dEx * 0.18, 0.0, 1.0)) * exp(-dEx * 0.55) * bo * 0.22;
     }
-    fragColor = vec4(clamp(accum * max(g.uCloudLitVol.w, 0.35), 0.0, 0.72), 1.0);
+    fragColor = vec4(clamp(accum * max(g.uCloudLitVol.w, 0.45), 0.0, 1.05), 1.0);
 }

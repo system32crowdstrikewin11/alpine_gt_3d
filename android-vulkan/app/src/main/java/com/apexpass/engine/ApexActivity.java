@@ -20,6 +20,7 @@ import java.io.InputStream;
  */
 public class ApexActivity extends NativeActivity {
     private static final int REQ_PICK_MODEL = 4107;
+    private static final int REQ_PICK_DRIVER = 4109;
     private static ApexActivity sInstance;
 
     static {
@@ -27,6 +28,7 @@ public class ApexActivity extends NativeActivity {
     }
 
     private static native void nativeOnModelPicked(String fileName, byte[] data);
+    private static native void nativeOnDriverImported(String driverId);
     private static native void nativeOnP2pConnected(String groupOwnerIp, boolean isGroupOwner);
     private static native void nativeOnP2pStatus(String status);
     private ApexP2pBridge p2pBridge;
@@ -172,6 +174,12 @@ public class ApexActivity extends NativeActivity {
                     nativeOnModelPicked(queryDisplayName(uri), bos.toByteArray());
                 } catch (Throwable ignored) {}
             }).start();
+        } else if (requestCode == REQ_PICK_DRIVER && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            final Uri uri = data.getData();
+            new Thread(() -> {
+                String id = ApexDriverBridge.extractDriverZip(ApexActivity.this, uri, queryDisplayName(uri));
+                nativeOnDriverImported(id != null ? id : "");
+            }).start();
         }
     }
 
@@ -181,6 +189,25 @@ public class ApexActivity extends NativeActivity {
         if (requestCode == 4108 && p2pBridge != null && p2pBridge.hasWifiDirectPerm()) {
             p2pBridge.startWifiDirectDiscovery();
         }
+    }
+
+    public static void openDriverPickerFromNative() {
+        final ApexActivity act = sInstance;
+        if (act == null) return;
+        act.runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                act.startActivityForResult(intent, REQ_PICK_DRIVER);
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    public static void saveScreenshotToGalleryFromNative(final String fileName, final byte[] pngBytes) {
+        final ApexActivity act = sInstance;
+        if (act == null || pngBytes == null) return;
+        new Thread(() -> ApexDriverBridge.saveScreenshotToGallery(act, pngBytes, fileName != null ? fileName : "apex_shot.png")).start();
     }
 
     public static void setMulticastLockFromNative(final boolean hold) {

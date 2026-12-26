@@ -1,4 +1,5 @@
 #include "ProceduralTextures.h"
+#include "../core/ThreadPool.h"
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -21,20 +22,22 @@ static std::vector<uint8_t> heightToSobelNormal(const std::vector<float>& h, uin
         y = ((y % (int)hh) + (int)hh) % (int)hh;
         return h[y * w + x];
     };
-    for (uint32_t y = 0; y < hh; ++y) {
-        for (uint32_t x = 0; x < w; ++x) {
-            float gx = (sample(x+1,y-1) + 2.0f*sample(x+1,y) + sample(x+1,y+1))
-                     - (sample(x-1,y-1) + 2.0f*sample(x-1,y) + sample(x-1,y+1));
-            float gy = (sample(x-1,y+1) + 2.0f*sample(x,y+1) + sample(x+1,y+1))
-                     - (sample(x-1,y-1) + 2.0f*sample(x,y-1) + sample(x+1,y-1));
-            Vec3 n = Vec3{-gx * strength, -gy * strength, 1.0f}.normalized();
-            size_t o = (y * w + x) * 4;
-            out[o+0] = toU8(n.x * 0.5f + 0.5f);
-            out[o+1] = toU8(n.y * 0.5f + 0.5f);
-            out[o+2] = toU8(n.z * 0.5f + 0.5f);
-            out[o+3] = 255;
+    ThreadPool::global().parallelFor(hh, 64, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y) {
+            for (uint32_t x = 0; x < w; ++x) {
+                float gx = (sample((int)x+1,(int)y-1) + 2.0f*sample((int)x+1,(int)y) + sample((int)x+1,(int)y+1))
+                         - (sample((int)x-1,(int)y-1) + 2.0f*sample((int)x-1,(int)y) + sample((int)x-1,(int)y+1));
+                float gy = (sample((int)x-1,(int)y+1) + 2.0f*sample((int)x,(int)y+1) + sample((int)x+1,(int)y+1))
+                         - (sample((int)x-1,(int)y-1) + 2.0f*sample((int)x,(int)y-1) + sample((int)x+1,(int)y-1));
+                Vec3 n = Vec3{-gx * strength, -gy * strength, 1.0f}.normalized();
+                size_t o = (y * w + x) * 4;
+                out[o+0] = toU8(n.x * 0.5f + 0.5f);
+                out[o+1] = toU8(n.y * 0.5f + 0.5f);
+                out[o+2] = toU8(n.z * 0.5f + 0.5f);
+                out[o+3] = 255;
+            }
         }
-    }
+    });
     return out;
 }
 

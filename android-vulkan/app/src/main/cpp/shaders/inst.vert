@@ -40,6 +40,8 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uWeatherParams;
     vec4 uVoxelOriginSz;
     vec4 uGradeVxParams;
+    vec4 uMblurParams;
+    vec4 uCustomGfxParams;
 } g;
 
 layout(push_constant) uniform DrawPush {

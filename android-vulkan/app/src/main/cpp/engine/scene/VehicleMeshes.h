@@ -24,6 +24,8 @@ struct CarMeshes {
     GpuMesh tfBody, tfGlass;
     GpuMesh flameOuter, flameInner, cone;
     GpuMesh smokeQuad, fwdArrow;
+    GpuMesh driverBody, driverHelmet, driverVisor, driverLimb;
+    GpuMesh railDebris;
     std::vector<WheelOffset> wheelOffsets;
     std::vector<float> exhaustXs;
 

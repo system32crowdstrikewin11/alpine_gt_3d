@@ -41,6 +41,10 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uWakeNodes[6];
     vec4 uRtExtra;       // x=rtMode, y=fsrMode, z=frameIdxF, w=prevValid
     vec4 uWeatherParams; // x=roadWetness, y=snowCover, z=weatherIdx, w=lightningFlash
+    vec4 uVoxelOriginSz;
+    vec4 uGradeVxParams;
+    vec4 uMblurParams;
+    vec4 uCustomGfxParams;
 } g;
 
 // Note: ZERO screen-space HDR reads here! 100% true world-space ray-traced reflections!
@@ -223,7 +227,14 @@ vec3 shadeHit(int instId, int primId, vec2 bary, mat4x3 o2w, mat4x3 w2o, vec3 hi
     float NdotL = max(dot(N, sunDir), 0.0);
     float lit = 1.0;
     if (allowShadow && NdotL > 0.01 && hitT < 130.0) {
-        lit = rtTraceShadow(hitPos + N * 0.08, sunDir, 160.0, mask);
+        vec3 sUp = abs(sunDir.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 sT = normalize(cross(sUp, sunDir));
+        vec3 sB = cross(sunDir, sT);
+        float aS = ignHash(vec2(gl_GlobalInvocationID.xy) + hitPos.xz) * 6.2831853;
+        float rS = mix(0.024, 0.048, smoothstep(0.45, 0.08, sunDir.y));
+        vec3 offDir = (sT * cos(aS) + sB * sin(aS)) * rS;
+        lit = 0.5 * (rtTraceShadow(hitPos + N * 0.09, normalize(sunDir + offDir), 180.0, mask)
+                   + rtTraceShadow(hitPos + N * 0.09, normalize(sunDir - offDir), 180.0, mask));
     } else if (NdotL <= 0.01) {
         lit = 0.0;
     } else {

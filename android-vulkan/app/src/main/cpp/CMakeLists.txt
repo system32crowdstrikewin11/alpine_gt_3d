@@ -6,12 +6,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(ENGINE_SOURCES
+    engine/core/ThreadPool.cpp
     engine/platform/Platform.cpp
+    engine/vk/CustomDriverLoader.cpp
     engine/vk/VkContext.cpp
     engine/vk/RtContext.cpp
     engine/assets/ProceduralTextures.cpp
     engine/assets/AstcEncoder.cpp
     engine/assets/BcnEncoder.cpp
+    engine/assets/Etc2Encoder.cpp
     engine/assets/ModelImporter.cpp
     engine/scene/Track.cpp
     engine/scene/Forest.cpp
@@ -47,6 +50,7 @@ if(ANDROID)
         aaudio
         android
         log
+        dl
         m
     )
 else()
@@ -57,5 +61,5 @@ else()
     )
     target_compile_options(apex_headless PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
     target_include_directories(apex_headless PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(apex_headless Vulkan::Vulkan pthread m)
+    target_link_libraries(apex_headless Vulkan::Vulkan pthread dl m)
 endif()

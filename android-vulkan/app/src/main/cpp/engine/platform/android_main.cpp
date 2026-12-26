@@ -1,4 +1,5 @@
 #include "../app/ApexApp.h"
+#include "../vk/CustomDriverLoader.h"
 #include <android_native_app_glue.h>
 #include <android/input.h>
 #include <jni.h>
@@ -6,11 +7,13 @@
 
 static apex::ApexApp* gApp = nullptr;
 static apex::VkContext gVk;
+static apex::CustomDriverLoader gCustomDriver;
 static android_app* gNativeApp = nullptr;
 static bool gReady = false;
 static bool gHasWindow = false;
 static bool gInitFailed = false;
 static bool gResetDt = true;
+static bool gDriverSentinelCleared = false;
 
 namespace apex {
 void PlatformIO::requestOpenModelPicker() const {
@@ -21,6 +24,37 @@ void PlatformIO::requestOpenModelPicker() const {
     jclass cls = env->GetObjectClass(gNativeApp->activity->clazz);
     jmethodID mid = env->GetStaticMethodID(cls, "openModelPickerFromNative", "()V");
     if (mid) env->CallStaticVoidMethod(cls, mid);
+    env->DeleteLocalRef(cls);
+    vm->DetachCurrentThread();
+}
+void PlatformIO::requestOpenDriverPicker() const {
+    if (!gNativeApp || !gNativeApp->activity) return;
+    JavaVM* vm = gNativeApp->activity->vm;
+    JNIEnv* env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+    jclass cls = env->GetObjectClass(gNativeApp->activity->clazz);
+    jmethodID mid = env->GetStaticMethodID(cls, "openDriverPickerFromNative", "()V");
+    if (mid) env->CallStaticVoidMethod(cls, mid);
+    env->DeleteLocalRef(cls);
+    vm->DetachCurrentThread();
+}
+void PlatformIO::saveScreenshotToGallery(const std::string& fileName, const std::vector<uint8_t>& pngBytes) const {
+    if (!gNativeApp || !gNativeApp->activity || pngBytes.empty()) return;
+    JavaVM* vm = gNativeApp->activity->vm;
+    JNIEnv* env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+    jclass cls = env->GetObjectClass(gNativeApp->activity->clazz);
+    jmethodID mid = env->GetStaticMethodID(cls, "saveScreenshotToGalleryFromNative", "(Ljava/lang/String;[B)V");
+    if (mid) {
+        jstring jn = env->NewStringUTF(fileName.c_str());
+        jbyteArray jb = env->NewByteArray((jsize)pngBytes.size());
+        if (jb) {
+            env->SetByteArrayRegion(jb, 0, (jsize)pngBytes.size(), reinterpret_cast<const jbyte*>(pngBytes.data()));
+            env->CallStaticVoidMethod(cls, mid, jn, jb);
+            env->DeleteLocalRef(jb);
+        }
+        env->DeleteLocalRef(jn);
+    }
     env->DeleteLocalRef(cls);
     vm->DetachCurrentThread();
 }
@@ -107,6 +141,15 @@ Java_com_apexpass_engine_ApexActivity_nativeOnModelPicked(JNIEnv* env, jclass, j
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_apexpass_engine_ApexActivity_nativeOnDriverImported(JNIEnv* env, jclass, jstring jId) {
+    if (!gApp || !jId) return;
+    const char* cs = env->GetStringUTFChars(jId, nullptr);
+    std::string id = cs ? cs : "";
+    if (cs) env->ReleaseStringUTFChars(jId, cs);
+    gApp->onDriverImported(id);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_apexpass_engine_ApexActivity_nativeOnP2pConnected(JNIEnv* env, jclass, jstring jIp, jboolean isGroupOwner) {
     if (!gApp || !jIp) return;
     const char* cs = env->GetStringUTFChars(jIp, nullptr);
@@ -134,17 +177,28 @@ static bool initEngineForWindow(android_app* app) {
     }
     uint32_t w = (uint32_t)iw;
     uint32_t h = (uint32_t)ih;
-    APEX_LOGI("Initializing ApexEngine for ANativeWindow %ux%u", w, h);
+    std::string filesDir = app->activity->internalDataPath ? app->activity->internalDataPath : "/data/local/tmp";
+    if (gCustomDriver.tryOpenActive(filesDir)) {
+        gVk.customGipa = gCustomDriver.gipa();
+        gVk.customDriverActive = true;
+        gVk.customDriverStatus = gCustomDriver.status();
+    } else {
+        gVk.customGipa = nullptr;
+        gVk.customDriverActive = false;
+        gVk.customDriverStatus = gCustomDriver.status();
+    }
+    APEX_LOGI("Initializing ApexEngine for ANativeWindow %ux%u (driver: %s)", w, h, gVk.customDriverStatus.c_str());
     if (!gVk.initAndroid(app->window, w, h, false)) {
         APEX_LOGE("gVk.initAndroid FAILED for %ux%u", w, h);
         gVk.shutdown();
+        apex::CustomDriverLoader::clearBootSentinel(filesDir);
         gInitFailed = true;
         return false;
     }
     apex::PlatformIO io;
     io.assetManager = app->activity->assetManager;
     io.shaderDir = "shaders";
-    io.filesDir = app->activity->internalDataPath ? app->activity->internalDataPath : "/data/local/tmp";
+    io.filesDir = filesDir;
     gApp = new apex::ApexApp();
     if (!gApp->init(io, gVk, true)) {
         APEX_LOGE("ApexApp::init FAILED — check earlier ApexEngine log lines for missing assets or pipeline errors");
@@ -152,12 +206,14 @@ static bool initEngineForWindow(android_app* app) {
         delete gApp;
         gApp = nullptr;
         gVk.shutdown();
+        apex::CustomDriverLoader::clearBootSentinel(filesDir);
         gInitFailed = true;
         return false;
     }
     gReady = true;
     gInitFailed = false;
     gResetDt = true;
+    gDriverSentinelCleared = false;
     APEX_LOGI("ApexEngine READY (%ux%u, swapFmt=%d, hdr=%d, gpu=%s)",
               gVk.swapExtent.width, gVk.swapExtent.height, (int)gVk.swapFormat, gVk.hdrSupported ? 1 : 0, gVk.gpuName.c_str());
     return true;
@@ -286,6 +342,10 @@ extern "C" void android_main(android_app* app) {
                     if (iw > 0 && ih > 0 && gVk.recreateSwapchain(app->window, (uint32_t)iw, (uint32_t)ih)) {
                         gApp->onResize(gVk, gVk.swapExtent.width, gVk.swapExtent.height);
                     }
+                } else if (!gDriverSentinelCleared) {
+                    gDriverSentinelCleared = true;
+                    std::string fd = app->activity->internalDataPath ? app->activity->internalDataPath : "/data/local/tmp";
+                    apex::CustomDriverLoader::clearBootSentinel(fd);
                 }
             } else if (gHasWindow && app->window) {
                 int32_t iw = ANativeWindow_getWidth(app->window);
@@ -298,6 +358,7 @@ extern "C" void android_main(android_app* app) {
     }
     if (gApp) { gApp->shutdown(gVk); delete gApp; gApp = nullptr; }
     gVk.shutdown();
+    gCustomDriver.close();
     gReady = false;
     gHasWindow = false;
 }
