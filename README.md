@@ -1,4 +1,4 @@
-# APEX PASS — Native Android Vulkan Engine (`ApexEngine` v1.10.0)
+# APEX PASS — Native Android Vulkan Engine (`ApexEngine` v1.10.1)
 
 Pure native C++20 / Vulkan `arm64-v8a` edition of **APEX PASS** — a zero-external-runtime-dependency 3D driving & supersonic flight engine featuring `VK_KHR_ray_query` HW-RT & 2-bounce Path Tracing, CS-RT fallback, conservative CPU occlusion culling, frustum culling, forest draw-call batching, 256×256 baked world lightmap, 512×512 8-band PBR trim sheet, 24-byte quantized GPU vertices (-45.5% vertex VRAM/BW), `ObjectPool` swap-pop pooling, multi-tier LOD0/1/2 cross-card impostors, compiler/linker tree shaking, full multi-footprint ASTC (`4x4`/`6x6`/`8x8` + `decode_mode`) / BCn / ETC2+EAC texture compression, GPU compute indirect particle system, flyable stealth Fighter Jet, Sun/Moon & volumetric clouds, VXGI 3D radiance lighting, vendored AMD FSR 3.1.4 + MFG 2x/3x/4x (MIT), vendored Qualcomm SGSR2 (BSD-3-Clause), universal custom Vulkan driver loader (`.zip`), true `ThreadPool` multi-threading, breakable guardrails, water splash physics, On-Foot mode, Photo/PT Screenshot Mode, and zero-server LAN/P2P/Wi-Fi Direct multiplayer.
 

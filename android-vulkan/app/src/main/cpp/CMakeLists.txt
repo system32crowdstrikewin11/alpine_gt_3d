@@ -46,7 +46,7 @@ if(ANDROID)
         engine/platform/android_main.cpp
     )
     target_compile_options(apexpass PRIVATE -O2 -ffunction-sections -fdata-sections -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
-    target_link_options(apexpass PRIVATE -u ANativeActivity_onCreate -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
+    target_link_options(apexpass PRIVATE -u ANativeActivity_onCreate -Wl,--gc-sections -Wl,-z,max-page-size=16384)
     target_include_directories(apexpass PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(apexpass
         native_app_glue

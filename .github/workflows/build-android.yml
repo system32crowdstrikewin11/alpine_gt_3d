@@ -62,6 +62,19 @@ jobs:
           '
           ls -lh android-vulkan/build/apk/apex-pass-vulkan-arm64.apk
           sha256sum android-vulkan/build/apk/apex-pass-vulkan-arm64.apk | tee android-vulkan/build/apk/SHA256SUMS.txt
+          echo "=== Verifying dynamic exports in libapexpass.so ==="
+          unzip -p android-vulkan/build/apk/apex-pass-vulkan-arm64.apk lib/arm64-v8a/libapexpass.so > /tmp/libapexpass.so
+          LLVM_NM="${ANDROID_HOME}/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          "${LLVM_NM}" -D --defined-only /tmp/libapexpass.so | tee /tmp/dynsyms.txt
+          for sym in ANativeActivity_onCreate \
+                     Java_com_apexpass_engine_ApexActivity_nativeOnModelPicked \
+                     Java_com_apexpass_engine_ApexActivity_nativeOnDriverImported \
+                     Java_com_apexpass_engine_ApexActivity_nativeOnP2pConnected \
+                     Java_com_apexpass_engine_ApexActivity_nativeOnP2pStatus; do
+            grep -q " ${sym}$" /tmp/dynsyms.txt || { echo "ERROR: Missing dynamic export ${sym}!" >&2; exit 1; }
+          done
+          echo "All required dynamic exports verified."
+          rm -f /tmp/libapexpass.so /tmp/dynsyms.txt
 
       - name: Package source code archive
         run: |
@@ -70,7 +83,7 @@ jobs:
       - name: Upload APK & source archive as GitHub Actions artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: apex-pass-vulkan-v1.10.0
+          name: apex-pass-vulkan-v1.10.1
           path: |
             android-vulkan/build/apk/apex-pass-vulkan-arm64.apk
             android-vulkan/build/apk/SHA256SUMS.txt
@@ -94,18 +107,11 @@ jobs:
               android-vulkan/build/apk/apex-pass-vulkan-arm64.apk \
               android-vulkan/build/apk/SHA256SUMS.txt \
               apex-pass-vulkan-source.zip \
-              --title "APEX PASS ${TAG} — Engine Optimization Pass (Culling, Batching, Light Baking, Quantization & Trim Sheets)" \
-              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.9.1, \`versionCode 13\`).
+              --title "APEX PASS ${TAG} — Hotfix: ANativeActivity_onCreate Export & CI Symbol Check" \
+              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.10.0, \`versionCode 14\`).
 
-          **Added in ${TAG}:**
-          - **Conservative Software Occlusion Culling (\`OcclusionCuller\`)**: 64×36 CPU depth grid rasterizing cached lowered terrain ridges and tall opaque city/airport boxes with conservative margins (zero GPU readback stalls, zero frame-lag pop).
-          - **Forest Draw Call Batching**: coalesces contiguous visible instance spans sharing the same LOD mesh into single \`vkCmdDrawIndexed\` calls and skips redundant VB/IB/push-constant binds (~30–43% fewer forest draw calls per frame in headless tests).
-          - **Expanded Level of Detail (LOD)**: added LOD1 simplified meshes for palms and boulders (>150 m) and 4-triangle cross-card impostors (LOD2) for distant pines and broadleaves (>340 m), sharing existing chunked instance buffers. *(Pine/broad LOD0+LOD1 at 175 m already existed and were kept.)*
-          - **Baked World Lightmap (256×256)**: parallel \`ThreadPool\` bake across the 2,360 m world (horizon sky-visibility AO, static directional sun visibility, and valley/city/airport warm bounce), sampled in \`pbr.frag\` and \`inst.frag\` for grounded shading even when \`POTATO\` disables real-time shadows/SSAO/VXGI.
-          - **Zero-Allocation Object Pooling (\`ObjectPool.h\`)**: fixed-capacity bounded pool + O(1) swap-pop removal replacing \`erase(begin()+i)\` shifts on \`smoke_\` and \`car.debris\`.
-          - **Mesh Quantization (\`QuantVertex\`)**: 44 B \`Vertex\` → **24 B** hardware-native layout (**-45.5% vertex VRAM & bandwidth**, \`-4.12 MB\` saved across 215,902 verts): fp32 pos + SNORM8 normal + fp16 UV + UNORM8 color, preserving exact terrain precision and \`RtContext\` BLAS offset-0 input.
-          - **8-Band PBR Architectural Trim Sheet (512×512 + Sobel normal)**: riveted steel girder, ribbed concrete coping, hazard stripe, curb bevel, HVAC louvers, brushed chrome molding, cyan LED bezel, and fluted limestone plinth applied to viaduct/gallery concrete and city podiums via one shared atlas (\`dsPbrTrim_\`).
-          - **Compiler/Linker Tree Shaking**: enabled \`-ffunction-sections -fdata-sections -fvisibility=hidden -Wl,--gc-sections\` (and \`-Wl,--exclude-libs,ALL\` on Android). Audited all 68 SPIR-V assets — 0 unreferenced shaders.
-          - **Skipped (already implemented)**: frustum culling (\`Frustum::intersectsAABB\` on 16 terrain + chunked forest chunks) and pine/broad LOD0+LOD1.
-          - Includes all \`v1.9.0\`/\`v1.9.1\` features: P2P/LAN/Wi-Fi Direct fix, ASTC \`4x4/6x6/8x8\`, Stealth Fighter Jet, GPU indirect particles, Sun/Moon & volumetric clouds, RT driver/jet reflections, breakable guardrails, and zero-legacy \`main\` branch."
+          **Fixed in ${TAG}:**
+          - **Fixed startup crash (\`UnsatisfiedLinkError: undefined symbol: ANativeActivity_onCreate\`)** on Android (\`v1.10.0\` regression): removed \`-Wl,--exclude-libs,ALL\` from \`CMakeLists.txt\`, which had hidden \`ANativeActivity_onCreate\` inside static \`libnative_app_glue.a\` from \`.dynsym\`. Dead-code tree shaking (\`-ffunction-sections -fdata-sections -fvisibility=hidden -Wl,--gc-sections\`) remains fully active.
+          - **Added mandatory CI export verification (\`llvm-nm -D --defined-only\`)**: every build now fails fast unless \`ANativeActivity_onCreate\` and all 4 \`Java_com_apexpass_engine_ApexActivity_nativeOn*\` callbacks are present in \`.dynsym\`.
+          - Includes all \`v1.10.0\` optimizations: conservative 64×36 occlusion culling, frustum culling, forest draw-call batching, LOD0/1/2 cross-cards, 256×256 baked world lightmap, 512×512 8-band PBR trim sheet, 24 B \`QuantVertex\` (-45.5% vertex VRAM/BW), \`ObjectPool\` swap-pop pooling, and compiler/linker tree shaking."
           fi
