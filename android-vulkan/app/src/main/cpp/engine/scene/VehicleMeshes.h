@@ -31,6 +31,7 @@ struct CarMeshes {
 
     void releaseCpuData() {
         body.releaseCpuData(); glass.releaseCpuData(); trim.releaseCpuData(); tfBody.releaseCpuData();
+        driverBody.releaseCpuData(); driverHelmet.releaseCpuData(); driverVisor.releaseCpuData(); driverLimb.releaseCpuData();
     }
     void destroy(VkContext& vk);
 };

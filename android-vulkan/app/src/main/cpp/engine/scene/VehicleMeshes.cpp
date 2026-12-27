@@ -613,9 +613,30 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
             dVisorG.addQuad(a, a + 2, a + 3, a + 1);
         }
     }
-    // Tapered limb segment (pivot at top y=0, extends down to y=-0.78)
-    addColorBox(dLimbG, 0.0f, -0.36f, 0.0f, 0.135f, 0.72f, 0.145f, {0.18f, 0.20f, 0.24f}, 0.78f, 1.0f);
-    addColorBox(dLimbG, 0.0f, -0.74f, 0.04f, 0.145f, 0.08f, 0.22f, {0.92f, 0.94f, 0.98f}); // racing boot
+    // Rounded racing jacket shoulders + smooth cylindrical tapered limb segment (pivot at top y=0, extends to y=-0.78)
+    auto addSph = [](GeomBuilder& gb, float cx, float cy, float cz, float rad, int stacks, int slices, Vec3 col) {
+        uint32_t sb = (uint32_t)gb.data.verts.size();
+        for (int r = 0; r <= stacks; ++r) {
+            float phi = ((float)r / stacks) * kPi;
+            float sp = std::sin(phi), cp = std::cos(phi);
+            for (int c = 0; c <= slices; ++c) {
+                float th = ((float)c / slices) * kTwoPi;
+                Vec3 n{sp * std::cos(th), cp, sp * std::sin(th)};
+                gb.addVert({cx + n.x * rad, cy + n.y * rad, cz + n.z * rad}, n, {(float)c / slices, (float)r / stacks}, col);
+            }
+        }
+        for (int r = 0; r < stacks; ++r) {
+            for (int c = 0; c < slices; ++c) {
+                uint32_t a = sb + r * (slices + 1) + c;
+                gb.addQuad(a, a + slices + 1, a + slices + 2, a + 1);
+            }
+        }
+    };
+    addSph(dBodyG, -0.22f, 0.49f, 0.0f, 0.085f, 6, 10, {0.90f, 0.20f, 0.18f});
+    addSph(dBodyG,  0.22f, 0.49f, 0.0f, 0.085f, 6, 10, {0.90f, 0.20f, 0.18f});
+    dLimbG.addCyl(0.0f, -0.71f, 0.0f, 0.058f, 0.078f, 0.71f, 10, {0.16f, 0.18f, 0.22f}, {0.22f, 0.24f, 0.28f}, false, false);
+    addSph(dLimbG, 0.0f, -0.02f, 0.0f, 0.076f, 6, 10, {0.22f, 0.24f, 0.28f});
+    addColorBox(dLimbG, 0.0f, -0.74f, 0.04f, 0.135f, 0.08f, 0.22f, {0.92f, 0.94f, 0.98f}); // racing boot
 
     // Breakable corrugated steel guardrail W-beam chunk
     addColorBox(debrisG, 0.0f, 0.0f, 0.0f, 0.10f, 0.34f, 2.2f, {0.72f, 0.75f, 0.79f}, 0.75f, 1.0f);
@@ -640,10 +661,10 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
     cm.cone = vk.uploadMesh(coneG.data, false);
     cm.smokeQuad = vk.uploadMesh(smG.data, false);
     cm.fwdArrow = vk.uploadMesh(arrG.data, false);
-    cm.driverBody = vk.uploadMesh(dBodyG.data, false);
-    cm.driverHelmet = vk.uploadMesh(dHelmG.data, false);
-    cm.driverVisor = vk.uploadMesh(dVisorG.data, false);
-    cm.driverLimb = vk.uploadMesh(dLimbG.data, false);
+    cm.driverBody = vk.uploadMesh(dBodyG.data, kc);
+    cm.driverHelmet = vk.uploadMesh(dHelmG.data, kc);
+    cm.driverVisor = vk.uploadMesh(dVisorG.data, kc);
+    cm.driverLimb = vk.uploadMesh(dLimbG.data, kc);
     cm.railDebris = vk.uploadMesh(debrisG.data, false);
     return cm;
 }

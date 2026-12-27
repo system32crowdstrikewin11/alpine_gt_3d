@@ -32,7 +32,9 @@ enum class UIAction {
     CycleBarrierMode, ResetBarriers, ResetGfxDefaults,
     PickDriver, ActivateDriver, RemoveDriver, UseSystemDriver,
     ToggleOnFoot, ToggleFirstPerson,
-    OpenPhotoMode, ExitPhotoMode, PhotoSnapPng, PhotoStartPt, PhotoCyclePtSamples, PhotoToggleHideUi
+    OpenPhotoMode, ExitPhotoMode, PhotoSnapPng, PhotoStartPt, PhotoCyclePtSamples, PhotoToggleHideUi,
+    // v1.9.0 actions
+    ToggleJetMode, ToggleJetGear, CycleTexCodec
 };
 
 struct UIHitRect {
@@ -122,6 +124,8 @@ struct HudSnapshot {
     bool vxgiOn = true;
     bool astcActive = false;
     std::string texFormatLabel = "RGBA8";
+    int texCodecPref = 0;
+    std::string texCodecPrefLabel = "AUTO";
     bool paused = false;
     bool sfxMuted = false;
     bool bgmMuted = false;
@@ -130,6 +134,17 @@ struct HudSnapshot {
     bool corrMode = false;
     bool onFoot = false;
     bool firstPerson = false;
+    bool jetActive = false;
+    bool jetGearDown = true;
+    bool jetAfterburner = false;
+    bool jetOnGround = true;
+    float jetSpeedKmh = 0.0f;
+    float jetMach = 0.0f;
+    float jetAltAgl = 0.0f;
+    float jetThrottle = 0.0f;
+    float jetPitch = 0.0f;
+    float jetRoll = 0.0f;
+    bool upPressed = false, dnPressed = false;
     bool photoMode = false;
     bool photoHideUi = false;
     float photoFovDeg = 50.0f;

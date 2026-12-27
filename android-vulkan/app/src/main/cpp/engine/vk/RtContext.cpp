@@ -122,6 +122,7 @@ bool RtContext::init(VkContext& vk,
                      const WorldMeshes& world,
                      const ForestMeshes& forest,
                      const CarMeshes& carMeshes,
+                     const JetMeshes& jetMeshes,
                      const TextureSet& tex) {
     if (!vk.rtSupported) return false;
     fnCreateAs_   = reinterpret_cast<PFN_vkCreateAccelerationStructureKHR>(vkGetDeviceProcAddr(vk.device, "vkCreateAccelerationStructureKHR"));
@@ -136,8 +137,8 @@ bool RtContext::init(VkContext& vk,
 
     std::vector<Vec4> allVerts;
     std::vector<uint32_t> allIdx;
-    allVerts.reserve(120000 * 3);
-    allIdx.reserve(240000);
+    allVerts.reserve(130000 * 3);
+    allIdx.reserve(260000);
 
     // Build static & prototype BLASes + pack real attributes into SSBOs for true barycentric RT/PT shading!
     bool ok = buildBlas(vk, world.terrainMesh, blasTerrain_, allVerts, allIdx) &&
@@ -155,12 +156,18 @@ bool RtContext::init(VkContext& vk,
               buildBlas(vk, forest.pineCrown.base, blasPineCrown_, allVerts, allIdx) &&
               buildBlas(vk, forest.broadCrown.base, blasBroadCrown_, allVerts, allIdx) &&
               buildBlas(vk, forest.boulder.base, blasBoulder_, allVerts, allIdx);
-    // Optional district & palm BLASes (graceful if empty)
+    // Optional district, palm, on-foot driver & fighter jet BLASes (fixes ghost character reflections!)
     if (world.cityFacadeMesh.indexCount >= 3) buildBlas(vk, world.cityFacadeMesh, blasCityFacade_, allVerts, allIdx);
     if (world.cityPlazaMesh.indexCount >= 3)  buildBlas(vk, world.cityPlazaMesh, blasCityPlaza_, allVerts, allIdx);
     if (world.jungleRoadMesh.indexCount >= 3) buildBlas(vk, world.jungleRoadMesh, blasJungleRoad_, allVerts, allIdx);
     if (world.airportRunwayMesh.indexCount >= 3) buildBlas(vk, world.airportRunwayMesh, blasAirportRunway_, allVerts, allIdx);
     if (forest.palmCrown.base.indexCount >= 3) buildBlas(vk, forest.palmCrown.base, blasPalmCrown_, allVerts, allIdx);
+    if (carMeshes.driverBody.indexCount >= 3)   buildBlas(vk, carMeshes.driverBody, blasDriverBody_, allVerts, allIdx);
+    if (carMeshes.driverHelmet.indexCount >= 3) buildBlas(vk, carMeshes.driverHelmet, blasDriverHelmet_, allVerts, allIdx);
+    if (carMeshes.driverVisor.indexCount >= 3)  buildBlas(vk, carMeshes.driverVisor, blasDriverVisor_, allVerts, allIdx);
+    if (carMeshes.driverLimb.indexCount >= 3)   buildBlas(vk, carMeshes.driverLimb, blasDriverLimb_, allVerts, allIdx);
+    if (jetMeshes.body.indexCount >= 3)         buildBlas(vk, jetMeshes.body, blasJetBody_, allVerts, allIdx);
+    if (jetMeshes.canopy.indexCount >= 3)       buildBlas(vk, jetMeshes.canopy, blasJetCanopy_, allVerts, allIdx);
     if (!ok) {
         APEX_LOGW("One or more BLAS builds failed; disabling RT.");
         destroy(vk);
@@ -307,6 +314,29 @@ bool RtContext::init(VkContext& vk,
     return true;
 }
 
+void RtContext::updateTextures(VkContext& vk, const TextureSet& tex) {
+    if (!ready_) return;
+    VkImageView texViews[7] = {
+        tex.roadAlb.view, tex.concrete.view, tex.guardrail.view,
+        tex.terrain.view, tex.rock.view, tex.bark.view, tex.noise256.view
+    };
+    for (int i = 0; i < VkContext::kMaxFramesInFlight; ++i) {
+        if (!dsRt_[i]) continue;
+        VkDescriptorImageInfo imgInfos[7]{};
+        VkWriteDescriptorSet writes[7]{};
+        for (int k = 0; k < 7; ++k) {
+            imgInfos[k] = {vk.sampLinearRepeat, texViews[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            writes[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[k].dstSet = dsRt_[i];
+            writes[k].dstBinding = (uint32_t)(4 + k);
+            writes[k].descriptorCount = 1;
+            writes[k].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[k].pImageInfo = &imgInfos[k];
+        }
+        vkUpdateDescriptorSets(vk.device, 7, writes, 0, nullptr);
+    }
+}
+
 bool RtContext::initProxyBuffer(VkContext& vk, const TrackData& track, const WorldMeshes& world) {
     if (proxyBuf_.buffer) return true;
     proxyScratch_.resize(kMaxProxyObjs);
@@ -375,7 +405,9 @@ static void pickNearestIndices(const std::vector<InstanceData>& arr, float cx, f
 
 void RtContext::updateProxyScene(const CarState& car, int paintIdx,
                                  const std::vector<TrafficCar>& traffic,
-                                 const ForestMeshes& forest) {
+                                 const ForestMeshes& forest,
+                                 const PlayerState* player,
+                                 const JetState* jet) {
     if (!proxyBuf_.mapped) return;
     proxyCount_ = 0;
     auto pushProxy = [&](Vec3 pos, float rad, Vec3 ext, float kind, Vec3 col, float rough, Vec3 fwd, float metal) {
@@ -392,6 +424,22 @@ void RtContext::updateProxyScene(const CarState& car, int paintIdx,
     const auto& paint = kCarPaints[std::clamp(paintIdx, 0, 5)];
     Vec3 carFwd{std::sin(car.yaw), 0.0f, std::cos(car.yaw)};
     pushProxy({car.x, car.y + 0.65f, car.z}, 2.7f, {1.05f, 0.62f, 2.30f}, 1.0f, paint.base, paint.rough, carFwd, paint.metal);
+
+    // On-Foot Driver Avatar proxies (fixes ghost character in CS-RT & VXGI!)
+    if (player && player->active) {
+        Vec3 pf{std::sin(player->yaw), 0.0f, std::cos(player->yaw)};
+        float bob = player->moving ? std::fabs(std::sin(player->walkPhase)) * 0.05f : 0.0f;
+        pushProxy({player->x, player->y + 1.05f + bob, player->z}, 0.55f, {0.26f, 0.34f, 0.18f}, 1.0f, {0.95f, 0.96f, 0.98f}, 0.52f, pf, 0.08f);
+        pushProxy({player->x, player->y + 1.54f + bob, player->z}, 0.18f, {0.18f, 0.18f, 0.18f}, 3.0f, {0.96f, 0.97f, 1.0f},  0.14f, pf, 0.25f);
+        pushProxy({player->x, player->y + 0.42f + bob, player->z}, 0.42f, {0.22f, 0.40f, 0.18f}, 1.0f, {0.16f, 0.18f, 0.22f}, 0.65f, pf, 0.05f);
+    }
+
+    // Fighter Jet proxy (fuselage + swept wing slab)
+    if (jet && jet->spawned) {
+        Vec3 jf{std::sin(jet->yaw), 0.0f, std::cos(jet->yaw)};
+        pushProxy({jet->x, jet->y + 1.85f, jet->z}, 7.6f, {1.85f, 0.95f, 7.2f}, 1.0f, {0.50f, 0.54f, 0.60f}, 0.26f, jf, 0.68f);
+        pushProxy({jet->x - jf.x * 1.4f, jet->y + 1.78f, jet->z - jf.z * 1.4f}, 5.5f, {5.4f, 0.22f, 2.2f}, 1.0f, {0.48f, 0.52f, 0.58f}, 0.28f, jf, 0.65f);
+    }
 
     // 1..12: AI traffic car OBB proxies
     for (const auto& tc : traffic) {
@@ -438,7 +486,9 @@ void RtContext::updateProxyScene(const CarState& car, int paintIdx,
 void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx,
                            const CarState& car, const Mat4& matCar, int paintIdx,
                            const std::vector<TrafficCar>& traffic,
-                           const ForestMeshes& forest, int quality) {
+                           const ForestMeshes& forest, int quality,
+                           const PlayerState* player,
+                           const JetState* jet) {
     if (!ready_) return;
     tlasFrame_++;
     uint32_t fi = frameIdx % VkContext::kMaxFramesInFlight;
@@ -477,6 +527,27 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
     pushInst(blasCarTrim_,  matCar, {0.12f, 0.12f, 0.14f}, 6.0f, 0.45f,       0.25f,       0.0f, 0, 0x02);
     pushInst(blasCarGlass_, matCar, {0.03f, 0.05f, 0.09f}, 6.0f, 0.03f,       0.45f,       3.0f, 0, 0x02);
 
+    // Animated On-Foot Driver Avatar in TLAS (kind = 9.0 -> FIXES GHOST CHARACTER IN HW-RT & 2-BOUNCE PT!)
+    if (player && player->active && blasDriverBody_.address) {
+        float swing = player->moving ? std::sin(player->walkPhase) * (player->sprinting ? 0.62f : 0.42f) : 0.0f;
+        float bob = player->moving ? std::fabs(std::sin(player->walkPhase)) * 0.05f : 0.0f;
+        Mat4 root = Mat4::fromPosYawPitchRoll(player->x, player->y + bob, player->z, player->yaw, 0.0f, 0.0f);
+        pushInst(blasDriverBody_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll(0.0f, 0.78f, 0.0f, 0, 0, 0)), {0.95f, 0.96f, 0.98f}, 9.0f, 0.56f, 0.08f, 0.0f, 0, 0xFF);
+        pushInst(blasDriverHelmet_, Mat4::mul(root, Mat4::fromPosYawPitchRoll(0.0f, 1.54f, 0.0f, 0, 0, 0)), {0.96f, 0.97f, 1.00f}, 9.0f, 0.14f, 0.25f, 0.0f, 0, 0xFF);
+        pushInst(blasDriverVisor_,  Mat4::mul(root, Mat4::fromPosYawPitchRoll(0.0f, 1.54f, 0.0f, 0, 0, 0)), {0.08f, 0.18f, 0.34f}, 9.0f, 0.05f, 0.92f, 3.0f, 0, 0xFF);
+        pushInst(blasDriverLimb_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll(-0.11f, 0.78f, 0.0f, 0,  swing, 0)), {0.16f, 0.18f, 0.22f}, 9.0f, 0.65f, 0.05f, 0.0f, 0, 0xFF);
+        pushInst(blasDriverLimb_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll( 0.11f, 0.78f, 0.0f, 0, -swing, 0)), {0.16f, 0.18f, 0.22f}, 9.0f, 0.65f, 0.05f, 0.0f, 0, 0xFF);
+        pushInst(blasDriverLimb_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll(-0.225f, 1.32f, 0.0f, 0, -swing * 0.85f, 0, 0.72f, 0.72f, 0.72f)), {0.90f, 0.20f, 0.18f}, 9.0f, 0.56f, 0.08f, 0.0f, 0, 0xFF);
+        pushInst(blasDriverLimb_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll( 0.225f, 1.32f, 0.0f, 0,  swing * 0.85f, 0, 0.72f, 0.72f, 0.72f)), {0.90f, 0.20f, 0.18f}, 9.0f, 0.56f, 0.08f, 0.0f, 0, 0xFF);
+    }
+
+    // Stealth Fighter Jet in TLAS (reflected in glass terminals, water, skyscrapers & GT clearcoat!)
+    if (jet && jet->spawned && blasJetBody_.address) {
+        Mat4 mJet = Mat4::fromPosYawPitchRoll(jet->x, jet->y, jet->z, jet->yaw, -jet->pitch, -jet->roll);
+        pushInst(blasJetBody_,   mJet, {0.50f, 0.54f, 0.60f}, 9.0f, 0.26f, 0.68f, 0.0f, 0, 0xFF);
+        pushInst(blasJetCanopy_, mJet, {0.82f, 0.62f, 0.20f}, 9.0f, 0.04f, 0.94f, 3.0f, 0, 0xFF);
+    }
+
     // Nearby AI traffic cars update every frame
     for (const auto& tc : traffic) {
         if (std::hypot(tc.pos.x - car.x, tc.pos.z - car.z) > 250.0f) continue;
@@ -484,18 +555,21 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
         pushInst(blasTraffic_, mt, tc.color, 7.0f, 0.24f, 0.65f, 4.0f, 0, 0xFF);
     }
 
-    float moved = std::hypot(car.x - lastSortPos_.x, car.z - lastSortPos_.z);
+    float focusX = (jet && jet->active) ? jet->x : ((player && player->active) ? player->x : car.x);
+    float focusY = (jet && jet->active) ? jet->y : ((player && player->active) ? player->y : car.y);
+    float focusZ = (jet && jet->active) ? jet->z : ((player && player->active) ? player->z : car.z);
+    float moved = std::hypot(focusX - lastSortPos_.x, focusZ - lastSortPos_.z);
     if (moved > 4.5f || (tlasFrame_ & 3u) == 1u) {
-        lastSortPos_ = {car.x, car.y, car.z};
-        uint32_t pineCap  = quality >= 2 ? 140u : (quality == 1 ? 88u : 48u);
-        uint32_t broadCap = quality >= 2 ? 64u  : (quality == 1 ? 40u : 20u);
-        uint32_t palmCap  = quality >= 2 ? 48u  : (quality == 1 ? 32u : 18u);
-        uint32_t bldCap   = quality >= 2 ? 48u  : (quality == 1 ? 28u : 14u);
+        lastSortPos_ = {focusX, focusY, focusZ};
+        uint32_t pineCap  = quality >= 2 ? 128u : (quality == 1 ? 82u : 46u);
+        uint32_t broadCap = quality >= 2 ? 60u  : (quality == 1 ? 38u : 18u);
+        uint32_t palmCap  = quality >= 2 ? 44u  : (quality == 1 ? 30u : 16u);
+        uint32_t bldCap   = quality >= 2 ? 44u  : (quality == 1 ? 26u : 14u);
         float maxD = quality >= 2 ? 175.0f : (quality == 1 ? 140.0f : 105.0f);
-        pickNearestIndices(forest.pineInsts, car.x, car.z, maxD, pineCap, cachedPineIdx_);
-        pickNearestIndices(forest.broadInsts, car.x, car.z, maxD * 0.95f, broadCap, cachedBroadIdx_);
-        pickNearestIndices(forest.palmInsts, car.x, car.z, maxD * 0.95f, palmCap, cachedPalmIdx_);
-        pickNearestIndices(forest.boulderInsts, car.x, car.z, maxD * 0.78f, bldCap, cachedBouldIdx_);
+        pickNearestIndices(forest.pineInsts, focusX, focusZ, maxD, pineCap, cachedPineIdx_);
+        pickNearestIndices(forest.broadInsts, focusX, focusZ, maxD * 0.95f, broadCap, cachedBroadIdx_);
+        pickNearestIndices(forest.palmInsts, focusX, focusZ, maxD * 0.95f, palmCap, cachedPalmIdx_);
+        pickNearestIndices(forest.boulderInsts, focusX, focusZ, maxD * 0.78f, bldCap, cachedBouldIdx_);
     }
 
     auto emitCached = [&](const std::vector<InstanceData>& arr, const std::vector<uint32_t>& idxs, const BlasObj& blas, Vec3 col, float kind, float flags, uint32_t texId) {
@@ -508,7 +582,7 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
         }
     };
     emitCached(forest.pineInsts, cachedPineIdx_, blasPineCrown_, {1.0f, 1.0f, 1.0f}, 4.0f, 0.0f, 3);
-    size_t trunkN = std::min<size_t>(cachedPineIdx_.size(), quality >= 2 ? 70 : (quality == 1 ? 44 : 20));
+    size_t trunkN = std::min<size_t>(cachedPineIdx_.size(), quality >= 2 ? 64 : (quality == 1 ? 40 : 20));
     for (size_t k = 0; k < trunkN && instScratch_.size() < maxInstances_; ++k) {
         const auto& d = forest.pineInsts[cachedPineIdx_[k]];
         Mat4 mm = Mat4::fromPosYawPitchRoll(d.x, d.y, d.z, -d.yaw, 0.0f, 0.0f, d.scale, d.scale, d.scale);
@@ -572,6 +646,9 @@ void RtContext::destroy(VkContext& vk) {
     destroyBlas(vk, blasCityFacade_); destroyBlas(vk, blasCityPlaza_);
     destroyBlas(vk, blasJungleRoad_); destroyBlas(vk, blasAirportRunway_);
     destroyBlas(vk, blasCarBody_); destroyBlas(vk, blasCarTrim_); destroyBlas(vk, blasCarGlass_);
+    destroyBlas(vk, blasDriverBody_); destroyBlas(vk, blasDriverHelmet_);
+    destroyBlas(vk, blasDriverVisor_); destroyBlas(vk, blasDriverLimb_);
+    destroyBlas(vk, blasJetBody_); destroyBlas(vk, blasJetCanopy_);
     destroyBlas(vk, blasTraffic_);
     destroyBlas(vk, blasPineTrunk_); destroyBlas(vk, blasPineCrown_);
     destroyBlas(vk, blasBroadCrown_); destroyBlas(vk, blasPalmCrown_); destroyBlas(vk, blasBoulder_);

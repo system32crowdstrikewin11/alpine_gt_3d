@@ -173,12 +173,21 @@ void main() {
 
     vec3 bloom = vec3(0.0);
     if (g.uCustomGfxParams.z > 0.5) {
-        vec3 bloomTight = clamp(texture(uBloom, vUv).rgb, 0.0, 8.0);
-        vec3 bloomWide  = clamp(texture(uBloomWide, vUv).rgb, 0.0, 8.0);
+        vec3 bloomTight = texture(uBloom, vUv).rgb;
+        vec3 bloomWide  = texture(uBloomWide, vUv).rgb;
+        if (!(bloomTight.r >= 0.0 && bloomTight.r < 64.0)) bloomTight.r = 0.0;
+        if (!(bloomTight.g >= 0.0 && bloomTight.g < 64.0)) bloomTight.g = 0.0;
+        if (!(bloomTight.b >= 0.0 && bloomTight.b < 64.0)) bloomTight.b = 0.0;
+        if (!(bloomWide.r >= 0.0 && bloomWide.r < 64.0)) bloomWide.r = 0.0;
+        if (!(bloomWide.g >= 0.0 && bloomWide.g < 64.0)) bloomWide.g = 0.0;
+        if (!(bloomWide.b >= 0.0 && bloomWide.b < 64.0)) bloomWide.b = 0.0;
         float bMul = clamp(g.uGradeVxParams.w, 0.0, 1.4);
-        bloom = (bloomTight * 0.34 + bloomWide * 0.22) * bMul;
+        bloom = (clamp(bloomTight, 0.0, 8.0) * 0.34 + clamp(bloomWide, 0.0, 8.0) * 0.22) * bMul;
     }
 
+    if (!(scene.r >= 0.0 && scene.r < 128.0)) scene.r = 0.0;
+    if (!(scene.g >= 0.0 && scene.g < 128.0)) scene.g = 0.0;
+    if (!(scene.b >= 0.0 && scene.b < 128.0)) scene.b = 0.0;
     float expMul = clamp(g.uCustomGfxParams.w, 0.35, 2.5);
     vec3 hdr = (clamp(scene, 0.0, 24.0) + bloom) * g.uSunColorExp.w * expMul;
     vec3 col = acesToneMap(hdr);

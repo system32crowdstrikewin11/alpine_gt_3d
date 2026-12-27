@@ -170,9 +170,13 @@ public:
     bool isMali = false;
     bool isAdreno = false;
     bool astcLdrSupported = false;
+    bool astc6x6Supported = false;
+    bool astc8x8Supported = false;
+    bool astcHdrExt = false;
     bool astcDecodeModeExt = false;
     bool bcSupported = false;
     bool etc2Supported = false;
+    int texCodecPref = 0; // 0=AUTO (prefers ASTC on Mali & Adreno!), 1=ASTC, 2=BCn, 3=ETC2, 4=RGBA8
     bool umaZeroCopy = false;            // DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT (mobile UMA / desktop ReBAR)
     bool lazyTransientSupported = false; // VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT (TBDR SRAM depth tiles)
     bool b10g11r11Supported = false;
@@ -212,6 +216,7 @@ public:
     void loadPipelineCache(const std::string& path);
     void savePipelineCache(const std::string& path) const;
     const char* texFormatLabel() const;
+    const char* texCodecPrefLabel() const;
 
     uint32_t findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags props) const;
     GpuBuffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props, bool hostMap = false);
@@ -234,8 +239,8 @@ public:
     void generateMipmaps(VkCommandBuffer cmd, GpuImage& img);
 
     GpuImage uploadTextureRGBA8(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb = false, bool mipmaps = true);
-    GpuImage uploadTextureAutoCompressed(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps = true);
-    GpuImage uploadTextureAutoASTC(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps = true);
+    GpuImage uploadTextureAutoCompressed(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps = true, int astcBlockSize = 4);
+    GpuImage uploadTextureAutoASTC(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps = true, int blockSize = 4);
     GpuImage uploadTextureAutoETC2(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps = true);
     GpuImage uploadTextureRGBA32F(const float* pixels, uint32_t w, uint32_t h, VkFormat fmt = VK_FORMAT_R32G32B32A32_SFLOAT);
     GpuMesh uploadMesh(const MeshData& data, bool keepCpu = false);

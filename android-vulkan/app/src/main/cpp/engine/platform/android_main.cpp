@@ -342,10 +342,13 @@ extern "C" void android_main(android_app* app) {
                     if (iw > 0 && ih > 0 && gVk.recreateSwapchain(app->window, (uint32_t)iw, (uint32_t)ih)) {
                         gApp->onResize(gVk, gVk.swapExtent.width, gVk.swapExtent.height);
                     }
-                } else if (!gDriverSentinelCleared) {
-                    gDriverSentinelCleared = true;
-                    std::string fd = app->activity->internalDataPath ? app->activity->internalDataPath : "/data/local/tmp";
-                    apex::CustomDriverLoader::clearBootSentinel(fd);
+                } else {
+                    gApp->flushPendingPhoto(gVk, true);
+                    if (!gDriverSentinelCleared) {
+                        gDriverSentinelCleared = true;
+                        std::string fd = app->activity->internalDataPath ? app->activity->internalDataPath : "/data/local/tmp";
+                        apex::CustomDriverLoader::clearBootSentinel(fd);
+                    }
                 }
             } else if (gHasWindow && app->window) {
                 int32_t iw = ANativeWindow_getWidth(app->window);

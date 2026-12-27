@@ -6,7 +6,9 @@
 #include "../scene/Track.h"
 #include "../scene/Forest.h"
 #include "../scene/VehicleMeshes.h"
+#include "../scene/JetMeshes.h"
 #include "../physics/VehiclePhysics.h"
+#include "../physics/JetPhysics.h"
 #include "../audio/AudioEngine.h"
 #include "../ui/HudRenderer.h"
 #include "../renderer/ApexRenderer.h"
@@ -24,6 +26,7 @@ public:
     void shutdown(VkContext& vk);
     void onResize(VkContext& vk, uint32_t w, uint32_t h);
     uint64_t tickAndRender(VkContext& vk, float dt, uint32_t swapImgIdx);
+    void flushPendingPhoto(VkContext& vk, bool waitFence = true);
     bool wantsGeneratedPresent() const { return !heldQueue_.empty() && hudSnap_.fgMult >= 2 && renderer_.fgReady() && !hudSnap_.paused; }
     uint64_t renderHeldFrame(VkContext& vk, float dt, uint32_t swapImgIdx);
     bool dumpFgMidForTest(VkContext& vk, uint32_t swapImgIdx, int midIdx = 0) { return renderer_.copyFgMidToSwapchain(vk, swapImgIdx, midIdx, hud_); }
@@ -46,6 +49,7 @@ public:
     void setGarageTabForCapture(int tabIdx) { hudSnap_.garageTab = std::clamp(tabIdx, 0, 3); }
     void setPotatoForCapture(bool enabled);
     void setOnFootForCapture(bool onFoot, bool firstPerson = false);
+    void setJetForCapture(bool active, bool airborne = false, float altM = 120.0f, bool afterburner = false);
     void setPhotoModeForCapture(bool on, float fovDeg = 50.0f, float rollDeg = 0.0f, int ptSamples = 8);
     void triggerPhotoSnapForCapture(bool ptRender, const std::string& outPath);
     bool exportPendingPhotoSync(const std::string& outPath);
@@ -54,6 +58,8 @@ public:
     const CarState& car() const { return car_; }
     CarState& carMut() { return car_; }
     const PlayerState& player() const { return player_; }
+    const JetState& jet() const { return jet_; }
+    JetState& jetMut() { return jet_; }
     const TrackData& track() const { return track_; }
     const HudSnapshot& hudState() const { return hudSnap_; }
     const ApexRenderer& renderer() const { return renderer_; }
@@ -86,6 +92,7 @@ private:
     WorldMeshes world_;
     ForestMeshes forest_;
     CarMeshes carMeshes_;
+    JetMeshes jetMeshes_;
     HudRenderer hud_;
     ApexRenderer renderer_;
     AudioEngine audio_;
@@ -103,6 +110,7 @@ private:
     std::vector<SmokePuff> smoke_;
     CarState car_;
     PlayerState player_;
+    JetState jet_;
     HudSnapshot hudSnap_;
     FitOptions fit_;
     TuningParams tune_ = kPresetStock;
@@ -110,6 +118,8 @@ private:
     std::optional<RawModel> rawModel_;
     std::optional<AdaptedCar> customCar_;
     bool pendingRebuild_ = false;
+    bool texRefreshPending_ = false;
+    int pendingTexCodecPref_ = 0;
     std::mutex modelMtx_;
     bool hasPendingParsedModel_ = false;
     std::string pendingModelErr_;
@@ -121,6 +131,9 @@ private:
     // Photo Mode / Multi-Sample PT Screenshot state
     bool photoSnapPending_ = false;
     bool photoPtPending_ = false;
+    bool photoCopyInFlight_ = false;
+    bool photoCopyIsPt_ = false;
+    uint32_t photoCopySlot_ = 0;
     int photoPtPrevRtMode_ = 1;
     std::string photoOverridePath_;
     std::vector<float> photoAccumRgb_;
@@ -135,11 +148,12 @@ private:
     float orbitYaw_ = 2.32f, orbitPitch_ = 0.16f, orbitDist_ = 7.4f;
 
     // Input state with true multi-touch pointer ID tracking
-    std::unordered_map<int32_t, int> activeTouchBtns_; // pointerId -> touch code (1=L,2=R,3=BRK,4=NOS,5=GAS)
+    std::unordered_map<int32_t, int> activeTouchBtns_; // pointerId -> touch code (1=L,2=R,3=BRK,4=NOS,5=GAS,6=DN,7=UP)
     std::unordered_map<int32_t, UISliderState*> activeSliders_;
     int32_t orbitPointerId_ = -1;
     float orbitLastX_ = 0, orbitLastY_ = 0;
     bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keySpace_ = false, keyShift_ = false;
+    bool keyUp_ = false, keyDn_ = false, gearTogglePending_ = false;
 
     float timeSec_ = 0.0f, toastTimer_ = 0.0f;
     float lightningTimer_ = 4.5f, lightningFlash_ = 0.0f;

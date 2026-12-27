@@ -191,6 +191,11 @@ void fetchHit(rayQueryEXT rq, vec3 rayDir, out vec3 hitN, out vec3 alb, out vec3
         alb = vcol;
     } else if (kind < 5.5) {
         alb = (flags > 5.5 ? textureLod(uBarkAlb, uv * 2.0, 0.0).rgb : textureLod(uRockAlb, uv * 1.5, 0.0).rgb) * vcol;
+    } else if (kind > 8.5) {
+        alb = m.baseKind.rgb * (0.40 + 0.60 * vcol);
+        if (flags >= 2.5 && flags < 3.5) {
+            alb = m.baseKind.rgb;
+        }
     } else if (kind > 7.5) {
         // City glass-curtain skyscraper facade -> authentic window glow bleeding onto wet asphalt & car paint!
         vec2 win = fract(uv * 2.0);
@@ -292,10 +297,12 @@ void main() {
         return;
     }
 
-    vec3 viewN = normalize(nSample.xyz * 2.0 - 1.0);
-    vec3 N = normalize(transpose(mat3(g.uView)) * viewN);
+    vec3 rawViewN = nSample.xyz * 2.0 - 1.0;
+    vec3 viewN = (dot(rawViewN, rawViewN) > 1e-6) ? normalize(rawViewN) : vec3(0.0, 0.0, 1.0);
+    vec3 rawWN = transpose(mat3(g.uView)) * viewN;
+    vec3 N = (dot(rawWN, rawWN) > 1e-6) ? normalize(rawWN) : vec3(0.0, 1.0, 0.0);
     vec3 V = (camPos - wPos) / max(camDist, 1e-4);
-    float reflMask = nSample.a;
+    float reflMask = clamp(nSample.a, 0.0, 1.0);
 
     uint frameIdx = uint(g.uRtExtra.z + 0.5);
     uint rng = pcg(uint(px.x) * 1973u + uint(px.y) * 9277u + frameIdx * 26699u + 1u);
@@ -335,18 +342,28 @@ void main() {
     if (histW > 0.01) {
         vec4 prevS = texture(uPrevSpecHist, prevUv);
         vec4 prevG = texture(uPrevGiHist, prevUv);
-        if (prevS.a > 0.04 && reflMask >= 0.05) {
+        if (prevS.a > 0.04 && prevS.a <= 2.0 && reflMask >= 0.05) {
             vec3 pRgb = prevS.rgb / max(prevS.a, 0.04);
-            // Soft neighborhood/luma anti-ghost clamp
-            float lNow = dot(specNow, vec3(0.2126, 0.7152, 0.0722)) + 0.35;
-            pRgb = clamp(pRgb, specNow * 0.25, specNow * 1.9 + vec3(lNow * 0.55));
-            outS = mix(specNow, pRgb, reflMask > 0.85 ? histW * 0.75 : histW);
+            if (pRgb.r >= 0.0 && pRgb.g >= 0.0 && pRgb.b >= 0.0 && pRgb.r < 64.0 && pRgb.g < 64.0 && pRgb.b < 64.0) {
+                float lNow = dot(specNow, vec3(0.2126, 0.7152, 0.0722)) + 0.35;
+                pRgb = clamp(pRgb, specNow * 0.25, specNow * 1.9 + vec3(lNow * 0.55));
+                outS = mix(specNow, pRgb, reflMask > 0.85 ? histW * 0.75 : histW);
+            }
         }
-        if (prevG.a > 0.04 && giConf > 0.01) {
+        if (prevG.a > 0.04 && prevG.a <= 2.0 && giConf > 0.01) {
             vec3 pG = prevG.rgb / max(prevG.a, 0.04);
-            outG = mix(giNow, pG, histW);
+            if (pG.r >= 0.0 && pG.g >= 0.0 && pG.b >= 0.0 && pG.r < 64.0 && pG.g < 64.0 && pG.b < 64.0) {
+                outG = mix(giNow, pG, histW);
+            }
         }
     }
+
+    if (!(outS.r >= 0.0 && outS.r < 64.0)) outS.r = 0.0;
+    if (!(outS.g >= 0.0 && outS.g < 64.0)) outS.g = 0.0;
+    if (!(outS.b >= 0.0 && outS.b < 64.0)) outS.b = 0.0;
+    if (!(outG.r >= 0.0 && outG.r < 64.0)) outG.r = 0.0;
+    if (!(outG.g >= 0.0 && outG.g < 64.0)) outG.g = 0.0;
+    if (!(outG.b >= 0.0 && outG.b < 64.0)) outG.b = 0.0;
 
     imageStore(uOutSpec, px, vec4(clamp(outS, 0.0, 4.5) * specConf, specConf));
     imageStore(uOutGi,   px, vec4(clamp(outG, 0.0, 3.5) * giConf, giConf));

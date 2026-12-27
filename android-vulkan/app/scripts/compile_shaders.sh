@@ -116,6 +116,9 @@ if command -v spirv-val >/dev/null 2>&1; then
   spirv-val --target-env vulkan1.1 "${OUT_DIR}/mv_gen.comp.spv"
   spirv-val --target-env vulkan1.1 "${OUT_DIR}/voxel_inject.comp.spv"
   spirv-val --target-env vulkan1.1 "${OUT_DIR}/voxel_diffuse.comp.spv"
+  spirv-val --target-env vulkan1.1 "${OUT_DIR}/particles_sim.comp.spv"
+  spirv-val --target-env vulkan1.1 "${OUT_DIR}/particles.vert.spv"
+  spirv-val --target-env vulkan1.1 "${OUT_DIR}/particles.frag.spv"
   for s in "${OUT_DIR}"/sgsr2_*.comp.spv; do spirv-val --target-env vulkan1.1 "${s}"; done
   for s in "${OUT_DIR}"/ffx_*.comp.spv;   do spirv-val --target-env vulkan1.2 "${s}"; done
   echo "  OK  ALL SPIR-V binaries passed spirv-val!"

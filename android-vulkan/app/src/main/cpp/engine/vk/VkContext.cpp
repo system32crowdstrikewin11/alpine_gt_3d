@@ -59,9 +59,9 @@ bool VkContext::createInstanceCommon(const std::vector<const char*>& baseExts, b
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     appInfo.pApplicationName = "APEX PASS";
-    appInfo.applicationVersion = VK_MAKE_VERSION(1, 8, 0);
+    appInfo.applicationVersion = VK_MAKE_VERSION(1, 9, 0);
     appInfo.pEngineName = "ApexEngine";
-    appInfo.engineVersion = VK_MAKE_VERSION(1, 8, 0);
+    appInfo.engineVersion = VK_MAKE_VERSION(1, 9, 0);
     appInfo.apiVersion = apiVersionUsed;
 
     VkInstanceCreateInfo ci{};
@@ -277,13 +277,18 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
         }
     }
     if (availFeats.textureCompressionASTC_LDR) {
-        VkFormatProperties apSrgb{}, apUnorm{};
-        vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_ASTC_4x4_SRGB_BLOCK, &apSrgb);
-        vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_ASTC_4x4_UNORM_BLOCK, &apUnorm);
         const VkFormatFeatureFlags aReq = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-        if ((apSrgb.optimalTilingFeatures & aReq) == aReq && (apUnorm.optimalTilingFeatures & aReq) == aReq) {
+        auto chkPair = [&](VkFormat u, VkFormat s) {
+            VkFormatProperties pu{}, ps{};
+            vkGetPhysicalDeviceFormatProperties(physicalDevice, u, &pu);
+            vkGetPhysicalDeviceFormatProperties(physicalDevice, s, &ps);
+            return (pu.optimalTilingFeatures & aReq) == aReq && (ps.optimalTilingFeatures & aReq) == aReq;
+        };
+        if (chkPair(VK_FORMAT_ASTC_4x4_UNORM_BLOCK, VK_FORMAT_ASTC_4x4_SRGB_BLOCK)) {
             feats.textureCompressionASTC_LDR = VK_TRUE;
             astcLdrSupported = true;
+            astc6x6Supported = chkPair(VK_FORMAT_ASTC_6x6_UNORM_BLOCK, VK_FORMAT_ASTC_6x6_SRGB_BLOCK);
+            astc8x8Supported = chkPair(VK_FORMAT_ASTC_8x8_UNORM_BLOCK, VK_FORMAT_ASTC_8x8_SRGB_BLOCK);
         }
     }
     if (availFeats.textureCompressionBC) {
@@ -362,8 +367,9 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
         }
     }
 
-    // Probe ASTC decode mode (faster UNORM8 decode on Mali & Snapdragon!)
+    // Probe ASTC decode mode (faster UNORM8 decode on Mali & Snapdragon!) & ASTC HDR extension
     astcDecodeModeExt = astcLdrSupported && hasExt(VK_EXT_ASTC_DECODE_MODE_EXTENSION_NAME);
+    astcHdrExt = astcLdrSupported && hasExt(VK_EXT_TEXTURE_COMPRESSION_ASTC_HDR_EXTENSION_NAME);
 
     // Probe VRS (VK_KHR_fragment_shading_rate — works on both ARM Mali-G615+ and Snapdragon Adreno 7xx/8xx!)
     const bool hasRp2 = (apiVersionUsed >= VK_API_VERSION_1_2) ||
@@ -392,13 +398,14 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
     // Probe Android Display Timing (VK_GOOGLE_display_timing — tear-free VRR & even FG half-frame spacing!)
     displayTimingSupported = needSurface && hasExt(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
 
-    APEX_LOGI("GPU vendor=0x%04x (%s) depthFmt=%d hdr=%d r11=%d mip=%d r32ui=%d gather=%d noFmtRW=%d/%d sg=%d aniso=%.1f rt=%d align=%u astc=%d(dec=%d) bc=%d etc2=%d uma=%d lazy=%d vrs=%d(att=%d,%ux%u) dt=%d",
+    APEX_LOGI("GPU vendor=0x%04x (%s) depthFmt=%d hdr=%d r11=%d mip=%d r32ui=%d gather=%d noFmtRW=%d/%d sg=%d aniso=%.1f rt=%d align=%u astc=%d(6=%d,8=%d,hdr=%d,dec=%d) bc=%d etc2=%d uma=%d lazy=%d vrs=%d(att=%d,%ux%u) dt=%d",
               vendorID, isMali ? "Mali" : (isAdreno ? "Adreno" : "Other"),
               (int)depthFormat, hdrSupported ? 1 : 0, b10g11r11Supported ? 1 : 0, hdrMipSupported ? 1 : 0,
               storageR32uiSupported ? 1 : 0, imageGatherExtended ? 1 : 0,
               storageReadNoFmt ? 1 : 0, storageWriteNoFmt ? 1 : 0, subgroupComputeOk ? 1 : 0,
               maxAnisotropy, rtSupported ? 1 : 0, asScratchAlign,
-              astcLdrSupported ? 1 : 0, astcDecodeModeExt ? 1 : 0, bcSupported ? 1 : 0, etc2Supported ? 1 : 0,
+              astcLdrSupported ? 1 : 0, astc6x6Supported ? 1 : 0, astc8x8Supported ? 1 : 0, astcHdrExt ? 1 : 0, astcDecodeModeExt ? 1 : 0,
+              bcSupported ? 1 : 0, etc2Supported ? 1 : 0,
               umaZeroCopy ? 1 : 0, lazyTransientSupported ? 1 : 0,
               vrsSupported ? 1 : 0, vrsAttachmentSupported ? 1 : 0, vrsTexelSize.width, vrsTexelSize.height,
               displayTimingSupported ? 1 : 0);
@@ -915,7 +922,9 @@ VkImageView VkContext::createImageView(VkImage img, VkFormat fmt, VkImageAspectF
     vci.subresourceRange.baseArrayLayer = baseLayer;
     vci.subresourceRange.layerCount = layerCount;
     VkImageViewASTCDecodeModeEXT astcMode{VK_STRUCTURE_TYPE_IMAGE_VIEW_ASTC_DECODE_MODE_EXT};
-    if (astcDecodeModeExt && fmt == VK_FORMAT_ASTC_4x4_UNORM_BLOCK) {
+    if (astcDecodeModeExt && (fmt == VK_FORMAT_ASTC_4x4_UNORM_BLOCK ||
+                              fmt == VK_FORMAT_ASTC_6x6_UNORM_BLOCK ||
+                              fmt == VK_FORMAT_ASTC_8x8_UNORM_BLOCK)) {
         // Note: only non-sRGB ASTC formats take VkImageViewASTCDecodeModeEXT (faster UNORM8 decode on Mali/Adreno)
         astcMode.decodeMode = VK_FORMAT_R8G8B8A8_UNORM;
         vci.pNext = &astcMode;
@@ -1062,6 +1071,55 @@ void VkContext::transitionImage(VkCommandBuffer cmd, VkImage img, VkImageAspectF
     VkPipelineStageFlags srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
     VkPipelineStageFlags dstStage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
 
+    auto stageAccessFor = [](VkImageLayout layout, bool isSrc, VkPipelineStageFlags& outStage, VkAccessFlags& outAccess) {
+        switch (layout) {
+            case VK_IMAGE_LAYOUT_UNDEFINED:
+                outStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+                outAccess = 0;
+                break;
+            case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+                outStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+                outAccess = VK_ACCESS_TRANSFER_READ_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+                outStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+                outAccess = VK_ACCESS_TRANSFER_WRITE_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+                outStage = isSrc ? (VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
+                                 : (VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                outAccess = isSrc ? 0 : VK_ACCESS_SHADER_READ_BIT;
+                break;
+            case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+                outStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+                outAccess = isSrc ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                                  : (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+                break;
+            case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+                outStage = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+                outAccess = isSrc ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                                  : (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+                break;
+            case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
+                outStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+                outAccess = isSrc ? 0 : (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+                break;
+            case VK_IMAGE_LAYOUT_GENERAL:
+                outStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+                outAccess = isSrc ? VK_ACCESS_SHADER_WRITE_BIT : (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+                break;
+            case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:
+                outStage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+                outAccess = 0;
+                break;
+            default:
+                outStage = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+                outAccess = isSrc ? (VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT)
+                                  : (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+                break;
+        }
+    };
+
     if (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED && newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
         b.srcAccessMask = 0; b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT; dstStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -1069,23 +1127,17 @@ void VkContext::transitionImage(VkCommandBuffer cmd, VkImage img, VkImageAspectF
         b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         srcStage = VK_PIPELINE_STAGE_TRANSFER_BIT; dstStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     } else if (newLayout == VK_IMAGE_LAYOUT_GENERAL) {
-        b.srcAccessMask = (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) ? 0
-                        : (oldLayout == VK_IMAGE_LAYOUT_GENERAL ? VK_ACCESS_SHADER_WRITE_BIT
-                        : (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT));
-        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-        srcStage = (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
-                 : (VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
+        stageAccessFor(oldLayout, true, srcStage, b.srcAccessMask);
         dstStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     } else if (oldLayout == VK_IMAGE_LAYOUT_GENERAL && newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
         b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         srcStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
         dstStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     } else {
-        b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-        b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-        srcStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-        dstStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        stageAccessFor(oldLayout, true, srcStage, b.srcAccessMask);
+        stageAccessFor(newLayout, false, dstStage, b.dstAccessMask);
     }
     vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
@@ -1161,9 +1213,19 @@ GpuImage VkContext::uploadTextureRGBA8(const uint8_t* pixels, uint32_t w, uint32
     return img;
 }
 
+const char* VkContext::texCodecPrefLabel() const {
+    static const char* kPref[] = {"AUTO", "ASTC", "BCN", "ETC2", "RGBA8"};
+    return kPref[std::clamp(texCodecPref, 0, 4)];
+}
+
 const char* VkContext::texFormatLabel() const {
-    if (bcSupported && (isAdreno || !astcLdrSupported)) return "BC1/BC5";
-    if (astcLdrSupported) return "ASTC 4X4";
+    if (texCodecPref == 4) return "RGBA8";
+    if (texCodecPref == 1 && astcLdrSupported) return astc6x6Supported ? "ASTC 4/6" : "ASTC 4X4";
+    if (texCodecPref == 2 && bcSupported) return "BC1/BC5";
+    if (texCodecPref == 3 && etc2Supported) return "ETC2/EAC";
+    // AUTO: Prefer full multi-footprint ASTC (4x4/6x6/8x8) on Mali, Adreno, & any ASTC-capable GPU!
+    if (astcLdrSupported) return astc6x6Supported ? (astc8x8Supported ? "ASTC 4/6/8" : "ASTC 4/6") : "ASTC 4X4";
+    if (bcSupported) return "BC1/BC5";
     if (etc2Supported) return "ETC2/EAC";
     return "RGBA8";
 }
@@ -1202,58 +1264,74 @@ void VkContext::savePipelineCache(const std::string& path) const {
     }
 }
 
-GpuImage VkContext::uploadTextureAutoCompressed(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps) {
-    // Universal hardware block-compression cascade:
-    //  1) BC1/BC5 (8:1 color, 4:1 RG normals) on Adreno/desktop exposing textureCompressionBC
-    //  2) ASTC 4x4 LDR (8 bpp, high quality) on ARM Mali & Snapdragon exposing textureCompressionASTC_LDR
-    //  3) ETC2 RGB8 / EAC RG11 (8:1 color, 4:1 RG normals) on GPUs exposing textureCompressionETC2
-    //  4) Uncompressed RGBA8 mipmaps fallback
-    if (bcSupported && (isAdreno || !astcLdrSupported)) {
+GpuImage VkContext::uploadTextureAutoCompressed(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps, int astcBlockSize) {
+    // Universal hardware block-compression cascade honoring runtime texCodecPref:
+    //  0=AUTO: ASTC (4x4/6x6/8x8) -> BC1/BC5 -> ETC2/EAC -> RGBA8 (ASTC preferred on Mali AND Adreno!)
+    //  1=ASTC, 2=BCn, 3=ETC2, 4=RGBA8
+    if (texCodecPref == 4) return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
+
+    auto tryAstc = [&]() -> GpuImage {
+        if (!astcLdrSupported) return {};
+        return uploadTextureAutoASTC(pixels, w, h, srgb, isNormalMap, mipmaps, astcBlockSize);
+    };
+    auto tryBcn = [&]() -> GpuImage {
+        if (!bcSupported) return {};
         std::vector<BcnMipLevel> chain = isNormalMap
             ? encodeBc5MipChain(pixels, w, h, true, mipmaps)
             : encodeBc1MipChain(pixels, w, h, srgb, mipmaps);
-        if (!chain.empty()) {
-            uint32_t mips = (uint32_t)chain.size();
-            VkFormat fmt = isNormalMap
-                ? VK_FORMAT_BC5_UNORM_BLOCK
-                : (srgb ? VK_FORMAT_BC1_RGB_SRGB_BLOCK : VK_FORMAT_BC1_RGB_UNORM_BLOCK);
-            GpuImage img = createImage(w, h, fmt,
-                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                VK_IMAGE_ASPECT_COLOR_BIT, mips, 1, false);
-            if (img.image) {
-                VkDeviceSize totalBytes = 0;
-                for (const auto& lv : chain) totalBytes += lv.data.size();
-                GpuBuffer stage = createBuffer(totalBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
-                uint8_t* dst = static_cast<uint8_t*>(stage.mapped);
-                std::vector<VkBufferImageCopy> regions;
-                regions.reserve(mips);
-                VkDeviceSize off = 0;
-                for (uint32_t m = 0; m < mips; ++m) {
-                    const auto& lv = chain[m];
-                    std::memcpy(dst + off, lv.data.data(), lv.data.size());
-                    VkBufferImageCopy rg{};
-                    rg.bufferOffset = off;
-                    rg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
-                    rg.imageExtent = {lv.width, lv.height, 1};
-                    regions.push_back(rg);
-                    off += lv.data.size();
-                }
-                VkCommandBuffer cmd = beginOneShot();
-                transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, mips, 0, 1);
-                vkCmdCopyBufferToImage(cmd, stage.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                       (uint32_t)regions.size(), regions.data());
-                transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, mips, 0, 1);
-                img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                endOneShot(cmd);
-                destroyBuffer(stage);
-                return img;
-            }
+        if (chain.empty()) return {};
+        uint32_t mips = (uint32_t)chain.size();
+        VkFormat fmt = isNormalMap
+            ? VK_FORMAT_BC5_UNORM_BLOCK
+            : (srgb ? VK_FORMAT_BC1_RGB_SRGB_BLOCK : VK_FORMAT_BC1_RGB_UNORM_BLOCK);
+        GpuImage img = createImage(w, h, fmt,
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT, mips, 1, false);
+        if (!img.image) return {};
+        VkDeviceSize totalBytes = 0;
+        for (const auto& lv : chain) totalBytes += lv.data.size();
+        GpuBuffer stage = createBuffer(totalBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+        uint8_t* dst = static_cast<uint8_t*>(stage.mapped);
+        std::vector<VkBufferImageCopy> regions;
+        regions.reserve(mips);
+        VkDeviceSize off = 0;
+        for (uint32_t m = 0; m < mips; ++m) {
+            const auto& lv = chain[m];
+            std::memcpy(dst + off, lv.data.data(), lv.data.size());
+            VkBufferImageCopy rg{};
+            rg.bufferOffset = off;
+            rg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
+            rg.imageExtent = {lv.width, lv.height, 1};
+            regions.push_back(rg);
+            off += lv.data.size();
         }
+        VkCommandBuffer cmd = beginOneShot();
+        transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, mips, 0, 1);
+        vkCmdCopyBufferToImage(cmd, stage.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               (uint32_t)regions.size(), regions.data());
+        transitionImage(cmd, img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, mips, 0, 1);
+        img.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        endOneShot(cmd);
+        destroyBuffer(stage);
+        return img;
+    };
+
+    if (texCodecPref == 1) {
+        if (auto im = tryAstc(); im.image) return im;
+    } else if (texCodecPref == 2) {
+        if (auto im = tryBcn(); im.image) return im;
+    } else if (texCodecPref == 3) {
+        if (etc2Supported) return uploadTextureAutoETC2(pixels, w, h, srgb, isNormalMap, mipmaps);
     }
-    if (astcLdrSupported) return uploadTextureAutoASTC(pixels, w, h, srgb, isNormalMap, mipmaps);
+
+    // Default AUTO cascade: ASTC -> BCn -> ETC2 -> RGBA8
+    if (astcLdrSupported) return tryAstc();
+    if (bcSupported) {
+        if (auto im = tryBcn(); im.image) return im;
+    }
     if (etc2Supported) return uploadTextureAutoETC2(pixels, w, h, srgb, isNormalMap, mipmaps);
     return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
 }
@@ -1307,16 +1385,24 @@ GpuImage VkContext::uploadTextureAutoETC2(const uint8_t* pixels, uint32_t w, uin
     return img;
 }
 
-GpuImage VkContext::uploadTextureAutoASTC(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps) {
+GpuImage VkContext::uploadTextureAutoASTC(const uint8_t* pixels, uint32_t w, uint32_t h, bool srgb, bool isNormalMap, bool mipmaps, int blockSize) {
     if (!astcLdrSupported) {
         if (etc2Supported) return uploadTextureAutoETC2(pixels, w, h, srgb, isNormalMap, mipmaps);
         return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
     }
-    std::vector<AstcMipLevel> chain = encodeAstc4x4MipChain(pixels, w, h, srgb, isNormalMap, mipmaps);
+    uint32_t bs = 4u;
+    VkFormat fmt = srgb ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+    if (blockSize >= 8 && astc8x8Supported && !isNormalMap) {
+        bs = 8u;
+        fmt = srgb ? VK_FORMAT_ASTC_8x8_SRGB_BLOCK : VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
+    } else if (blockSize >= 6 && astc6x6Supported && !isNormalMap) {
+        bs = 6u;
+        fmt = srgb ? VK_FORMAT_ASTC_6x6_SRGB_BLOCK : VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+    }
+    std::vector<AstcMipLevel> chain = encodeAstcMipChain(pixels, w, h, bs, bs, srgb, isNormalMap, mipmaps);
     if (chain.empty()) return uploadTextureRGBA8(pixels, w, h, srgb, mipmaps);
 
     uint32_t mips = (uint32_t)chain.size();
-    VkFormat fmt = srgb ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
     GpuImage img = createImage(w, h, fmt,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
         VK_IMAGE_ASPECT_COLOR_BIT, mips, 1, false);

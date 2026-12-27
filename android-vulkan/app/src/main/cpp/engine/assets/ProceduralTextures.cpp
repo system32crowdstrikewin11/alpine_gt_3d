@@ -41,13 +41,13 @@ static std::vector<uint8_t> heightToSobelNormal(const std::vector<float>& h, uin
     return out;
 }
 
-static GpuImage uploadGray(VkContext& vk, const std::vector<float>& g, uint32_t w, uint32_t h) {
+static GpuImage uploadGray(VkContext& vk, const std::vector<float>& g, uint32_t w, uint32_t h, int astcBlockSize = 6) {
     std::vector<uint8_t> px(w * h * 4);
     for (size_t i = 0; i < g.size(); ++i) {
         uint8_t v = toU8(g[i]);
         px[i*4+0] = px[i*4+1] = px[i*4+2] = v; px[i*4+3] = 255;
     }
-    return vk.uploadTextureAutoCompressed(px.data(), w, h, false, false, true);
+    return vk.uploadTextureAutoCompressed(px.data(), w, h, false, false, true, astcBlockSize);
 }
 
 // Compact crisp 5x7 ASCII font bitmap (chars 32..95)
@@ -159,8 +159,9 @@ void TextureSet::destroy(VkContext& vk) {
     vk.destroyImage(fontAtlas);
 }
 
-TextureSet buildProceduralTextures(VkContext& vk) {
+TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8) {
     TextureSet ts{};
+    const int worldBlk = prefer8x8 ? 8 : 6;
 
     // 1) White + flat tangent normal
     {
@@ -320,10 +321,10 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 rgh[p] = clampf((210.0f + (0.5f - n) * 46.0f + (fine - 0.5f) * 22.0f - drip * 0.008f * 255.0f + hole * 20.0f) / 255.0f, 0.58f, 0.96f);
             }
         }
-        ts.concrete = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
+        ts.concrete = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true, worldBlk);
         auto nrm = heightToSobelNormal(hmap, S, S, 1.75f);
-        ts.concreteNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true);
-        ts.concreteRgh = uploadGray(vk, rgh, S, S);
+        ts.concreteNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true, 4);
+        ts.concreteRgh = uploadGray(vk, rgh, S, S, worldBlk);
     }
 
     // 5) Galvanized Steel W-Beam Guardrail (512x512 zinc spangle crystal pattern, bolt/rivet rows, rain grime)
@@ -357,8 +358,8 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 rgh[p] = clampf((78.0f + streak * 54.0f + grime + sp2 * 26.0f + (micro - 0.5f) * 14.0f + bolt * 36.0f) / 255.0f, 0.20f, 0.78f);
             }
         }
-        ts.guardrail = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
-        ts.guardrailRgh = uploadGray(vk, rgh, S, S);
+        ts.guardrail = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true, worldBlk);
+        ts.guardrailRgh = uploadGray(vk, rgh, S, S, worldBlk);
     }
 
     // 6) Lush Alpine Meadow Grass & Clover Texture (512x512 multi-scale blade clusters + soil micro-variation)
@@ -381,7 +382,7 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 alb[i+3] = 255;
             }
         }
-        ts.terrain = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
+        ts.terrain = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true, worldBlk);
     }
 
     // 7) Fractured Striated Alpine Granite Rock + Lichen/Moss Seams (512x512 + crisp Sobel Normal)
@@ -406,9 +407,9 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 alb[i+3] = 255;
             }
         }
-        ts.rock = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
+        ts.rock = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true, worldBlk);
         auto nrm = heightToSobelNormal(hmap, S, S, 2.25f);
-        ts.rockNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true);
+        ts.rockNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true, 4);
     }
 
     // 8) Deep Furrowed Alpine Conifer Bark (512x512 + deep Sobel Normal)
@@ -429,9 +430,9 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 alb[i+0] = toU8f(lum * 1.08f); alb[i+1] = toU8f(lum * 0.76f); alb[i+2] = toU8f(lum * 0.54f); alb[i+3] = 255;
             }
         }
-        ts.bark = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
+        ts.bark = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true, worldBlk);
         auto nrm = heightToSobelNormal(hmap, S, S, 2.7f);
-        ts.barkNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true);
+        ts.barkNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true, 4);
     }
 
     // 9) Alpine City Glass-Curtain Skyscraper Facade (512x512 mullions, office panes, blinds, matte limestone spandrels!)
@@ -478,10 +479,10 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 alb[i+3] = 255;
             }
         }
-        ts.cityAlb = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
+        ts.cityAlb = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true, 4);
         auto nrm = heightToSobelNormal(hmap, S, S, 2.1f);
-        ts.cityNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true);
-        ts.cityRgh = uploadGray(vk, rgh, S, S);
+        ts.cityNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true, 4);
+        ts.cityRgh = uploadGray(vk, rgh, S, S, worldBlk);
     }
 
     // 10) Off-Road Jungle Rally Trail (512x512 damp red-earth mud, tire ruts, mossy edges, scattered river pebbles!)
@@ -516,9 +517,9 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 hmap[p] = 0.50f + (n - 0.5f) * 0.34f + (fine - 0.5f) * 0.20f - rut * 0.42f + pebble * 0.28f;
             }
         }
-        ts.jungleAlb = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
+        ts.jungleAlb = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true, worldBlk);
         auto nrm = heightToSobelNormal(hmap, S, S, 1.95f);
-        ts.jungleNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true);
+        ts.jungleNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true, 4);
     }
 
     // 11) Mountain Airport Runway / Concrete Apron (512x512 expansion slabs, piano-key bars, yellow centerline & skid rubber!)
@@ -551,9 +552,9 @@ TextureSet buildProceduralTextures(VkContext& vk) {
                 hmap[p] = 0.50f + (n - 0.5f) * 0.16f + (fine - 0.5f) * 0.08f - (joint ? 0.42f : 0.0f);
             }
         }
-        ts.airportAlb = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true);
+        ts.airportAlb = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true, worldBlk);
         auto nrm = heightToSobelNormal(hmap, S, S, 1.35f);
-        ts.airportNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true);
+        ts.airportNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true, 4);
     }
 
     ts.fontAtlas = buildFontAtlas(vk);

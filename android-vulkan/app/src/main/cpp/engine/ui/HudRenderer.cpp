@@ -325,12 +325,16 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         topBtn(hs.bgmMuted ? "M X" : "BGM", 42, !hs.bgmMuted, UIAction::ToggleBgm);
         topBtn(hs.sfxMuted ? "S X" : "SFX", 42, !hs.sfxMuted, UIAction::ToggleSfx);
         topBtn("PHOTO", 52, false, UIAction::OpenPhotoMode, cyan);
-        topBtn(hs.onFoot ? "CAR" : "EXIT", 48, hs.onFoot, UIAction::ToggleOnFoot, emerald);
-        if (hs.onFoot) topBtn(hs.firstPerson ? "1P" : "3P", 36, hs.firstPerson, UIAction::ToggleFirstPerson, cyan);
+        topBtn(hs.jetActive ? "CAR" : "JET", 44, hs.jetActive, UIAction::ToggleJetMode, {0.96f,0.42f,0.14f,0.92f});
+        if (hs.jetActive) topBtn(hs.jetGearDown ? "GR:DN" : "GR:UP", 52, hs.jetGearDown, UIAction::ToggleJetGear, amber);
+        if (!hs.jetActive) {
+            topBtn(hs.onFoot ? "CAR" : "EXIT", 48, hs.onFoot, UIAction::ToggleOnFoot, emerald);
+            if (hs.onFoot) topBtn(hs.firstPerson ? "1P" : "3P", 36, hs.firstPerson, UIAction::ToggleFirstPerson, cyan);
+        }
         topBtn("TUNE", 46, hs.garageOpen, UIAction::ToggleGarage);
         topBtn(locName, 68, hs.locIdx > 0, UIAction::CycleLocation, cyan);
         topBtn(todNames[hs.todIdx], 56, false, UIAction::CycleTod);
-        if (!hs.onFoot) topBtn(camNames[hs.camMode], 50, false, UIAction::CycleCam);
+        if (!hs.onFoot && !hs.jetActive) topBtn(camNames[hs.camMode], 50, false, UIAction::CycleCam);
         topBtn("RST", 36, false, UIAction::Respawn);
 
         // Compact second row for RT/PT / Upscaler / Res Scale / MFG / Weather / AO / live FPS badge
@@ -364,6 +368,18 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         topBtn(grdShort[std::clamp(hs.gradeMode, 0, 3)], 52, hs.gradeMode != 3, UIAction::CycleGrade, amber, 47.0f);
         topBtn(mpS, 46, hs.netMode != 0, UIAction::OpenMulti, magenta, 47.0f);
 
+        // Artificial pitch/roll horizon reticle when flying Fighter Jet!
+        if (hs.jetActive && !hs.garageOpen) {
+            float hx = W * 0.5f, hy = H * 0.46f;
+            float cr = std::cos(-hs.jetRoll), sr = std::sin(-hs.jetRoll);
+            float pOff = clampf(hs.jetPitch * 110.0f, -68.0f, 68.0f);
+            Vec4 hCol = hs.jetAfterburner ? Vec4{1.0f,0.68f,0.22f,0.75f} : Vec4{0.28f,1.0f,0.58f,0.68f};
+            pushLine({hx - 74.0f*cr, hy + pOff - 74.0f*sr}, {hx - 22.0f*cr, hy + pOff - 22.0f*sr}, 2.2f, hCol);
+            pushLine({hx + 22.0f*cr, hy + pOff + 22.0f*sr}, {hx + 74.0f*cr, hy + pOff + 74.0f*sr}, 2.2f, hCol);
+            pushLine({hx - 12.0f, hy}, {hx + 12.0f, hy}, 2.0f, {1,1,1,0.72f});
+            pushLine({hx, hy - 8.0f}, {hx, hy + 8.0f}, 2.0f, {1,1,1,0.72f});
+        }
+
         // Bottom-left Minimap (cleanly lifted above large touch controls!)
         float liftY = hs.touchVisible ? 98.0f : 16.0f;
         float mmSz = 110.0f, mmX = 16.0f, mmY = H - mmSz - liftY - 22.0f;
@@ -395,17 +411,32 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         }
         Vec2 cp = mMap(car.x, car.z);
         pushRect(cp.x - 4, cp.y - 4, 8, 8, amber, 4.0f, 1.0f, 0.92f);
-        pushText(mmX, mmY + mmSz + 4.0f, 1.02f, car.landmark, {0.92f,0.95f,1.0f,0.92f}, true, mmSz);
-        if (hs.offRoad || car.inWater || hs.brokenBarriers > 0 || hs.onFoot) {
-            const char* st = hs.onFoot ? "ON FOOT" : (car.inWater ? "SPLASH" : (hs.offRoad ? "OFF-ROAD" : "FREE ROAM"));
+        pushText(mmX, mmY + mmSz + 4.0f, 1.02f, hs.jetActive ? "AIRSPACE" : car.landmark, {0.92f,0.95f,1.0f,0.92f}, true, mmSz);
+        if (hs.jetActive || hs.offRoad || car.inWater || hs.brokenBarriers > 0 || hs.onFoot) {
+            const char* st = hs.jetActive ? (hs.jetMach >= 1.0f ? "SUPERSONIC" : (hs.jetOnGround ? "RUNWAY" : "FLIGHT"))
+                           : (hs.onFoot ? "ON FOOT" : (car.inWater ? "SPLASH" : (hs.offRoad ? "OFF-ROAD" : "FREE ROAM")));
             pushRect(mmX, mmY - 22.0f, mmSz, 18.0f, {0.06f, 0.14f, 0.18f, 0.82f}, 6.0f, 1.0f, 0.35f);
-            pushText(mmX, mmY - 17.0f, 1.00f, st, hs.onFoot ? Vec4{0.48f,1.0f,0.78f,1.0f} : cyan, true, mmSz);
+            pushText(mmX, mmY - 17.0f, 1.00f, st, hs.jetActive ? Vec4{1.0f,0.68f,0.22f,1.0f} : (hs.onFoot ? Vec4{0.48f,1.0f,0.78f,1.0f} : cyan), true, mmSz);
         }
 
-        // Bottom-right Tachometer + Speedometer + Gear + Nitro bar (or ON-FOOT badge!)
+        // Bottom-right Tachometer + Speedometer + Gear + Nitro bar (OR Fighter Jet Avionics OR ON-FOOT badge!)
         float gW = 190.0f, gH = 140.0f, gX = W - gW - 16.0f, gY = H - gH - liftY;
         pushRect(gX, gY, gW, gH, glass, 16.0f, 1.1f, 0.25f);
-        if (hs.onFoot) {
+        if (hs.jetActive) {
+            std::snprintf(buf, sizeof(buf), "%d", (int)std::round(hs.jetSpeedKmh));
+            pushText(gX, gY + 18.0f, 3.6f, buf, {1,1,1,1}, true, gW);
+            std::snprintf(buf, sizeof(buf), "KM/H  M%.2f", hs.jetMach);
+            pushText(gX, gY + 52.0f, 1.15f, buf, hs.jetMach >= 1.0f ? amber : cyan, true, gW);
+            std::snprintf(buf, sizeof(buf), "ALT %dM", (int)std::round(hs.jetAltAgl));
+            pushText(gX + 16.0f, gY + 76.0f, 1.25f, buf, {0.58f,1.0f,0.74f,1.0f});
+            pushText(gX + 118.0f, gY + 76.0f, 1.15f, hs.jetGearDown ? "GR:DN" : "GR:UP", hs.jetGearDown ? amber : cream);
+            pushText(gX + 16.0f, gY + 100.0f, 1.02f, hs.jetAfterburner ? "BURNER" : "THROTTLE", hs.jetAfterburner ? Vec4{1.0f,0.48f,0.16f,1.0f} : Vec4{0.74f,0.82f,0.92f,0.86f});
+            std::snprintf(buf, sizeof(buf), "%d%%", (int)std::round(hs.jetThrottle * 100.0f));
+            pushText(gX + 138.0f, gY + 100.0f, 1.02f, buf, cream);
+            pushRect(gX + 16.0f, gY + 116.0f, 158.0f, 10.0f, {1,1,1,0.16f}, 5.0f, 0, 0);
+            pushRect(gX + 16.0f, gY + 116.0f, 158.0f * clampf(hs.jetThrottle, 0.0f, 1.0f), 10.0f,
+                     hs.jetAfterburner ? Vec4{1.0f,0.46f,0.14f,0.98f} : Vec4{0.22f,0.82f,1.0f,0.96f}, 5.0f, 0, 0);
+        } else if (hs.onFoot) {
             pushText(gX, gY + 34.0f, 2.2f, "EXPLORE", {0.48f, 1.0f, 0.78f, 1.0f}, true, gW);
             pushText(gX, gY + 66.0f, 1.25f, hs.firstPerson ? "FIRST PERSON" : "THIRD PERSON", cream, true, gW);
             pushText(gX, gY + 94.0f, 1.05f, "TAP CAR OR E", {0.82f, 0.88f, 0.96f, 0.90f}, true, gW);
@@ -440,7 +471,13 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
             };
             tcBtn(16.0f, 92.0f, "<", hs.leftPressed, 1, {0.06f,0.08f,0.13f,0.66f});
             tcBtn(120.0f, 92.0f, ">", hs.rightPressed, 2, {0.06f,0.08f,0.13f,0.66f});
-            if (hs.onFoot) {
+            if (hs.jetActive) {
+                tcBtn(224.0f, 76.0f, "UP", hs.upPressed, 7, {0.08f,0.22f,0.34f,0.70f});
+                tcBtn(308.0f, 76.0f, "DN", hs.dnPressed, 6, {0.08f,0.22f,0.34f,0.70f});
+                tcBtn(W - 306.0f, 84.0f, "BRK", hs.brkPressed, 3, {0.38f,0.08f,0.12f,0.68f});
+                tcBtn(W - 212.0f, 84.0f, "AB", hs.nosPressed, 4, {0.52f,0.18f,0.04f,0.74f});
+                tcBtn(W - 118.0f, 102.0f, "THR", hs.gasPressed, 5, {0.06f,0.34f,0.48f,0.76f});
+            } else if (hs.onFoot) {
                 tcBtn(W - 306.0f, 84.0f, "JMP", hs.brkPressed, 3, {0.14f,0.34f,0.22f,0.72f});
                 tcBtn(W - 212.0f, 84.0f, "RUN", hs.nosPressed, 4, {0.06f,0.24f,0.42f,0.68f});
                 tcBtn(W - 118.0f, 102.0f, "WALK", hs.gasPressed, 5, {0.72f,0.42f,0.04f,0.74f});
@@ -582,9 +619,12 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
             pushButton(dx + 38 + bw6*4, y, bw6, 23, hs.aoOn ? "AO:1" : "AO:0", hs.aoOn && !hs.potatoMode, UIAction::ToggleAO, 0, amber);
             pushButton(dx + 44 + bw6*5, y, bw6, 23, hs.cloudsOn ? "CLD:1" : "CLD:0", hs.cloudsOn && !hs.potatoMode, UIAction::ToggleClouds, 0, cyan);
             y += 27.0f;
-            const char* barrLong[] = {"BARRIERS: BREAK", "BARRIERS: SOLID", "BARRIERS: OFF"};
-            pushButton(dx + 14, y, tabW * 1.15f, 24, barrLong[std::clamp(hs.barrierMode, 0, 2)], hs.barrierMode != 1, UIAction::CycleBarrierMode, 0, amber);
-            pushButton(dx + 20 + tabW * 1.15f, y, dw - 34 - tabW * 1.15f - 6, 24, "FIX BARS", hs.brokenBarriers > 0, UIAction::ResetBarriers, 0, cyan);
+            const char* barrLong[] = {"BARR: BREAK", "BARR: SOLID", "BARR: OFF"};
+            float bw3 = (dw - 40.0f) / 3.0f;
+            pushButton(dx + 14, y, bw3, 24, barrLong[std::clamp(hs.barrierMode, 0, 2)], hs.barrierMode != 1, UIAction::CycleBarrierMode, 0, amber);
+            pushButton(dx + 20 + bw3, y, bw3 * 0.72f, 24, "FIX BARS", hs.brokenBarriers > 0, UIAction::ResetBarriers, 0, cyan);
+            std::snprintf(buf, sizeof(buf), "TEX:%s", hs.texCodecPrefLabel.c_str());
+            pushButton(dx + 26 + bw3 * 1.72f, y, dw - 28 - bw3 * 1.72f - 12.0f, 24, buf, hs.texCodecPref != 4, UIAction::CycleTexCodec, 0, emerald);
             y += 30.0f;
             float colW = (dw - 42.0f) * 0.5f, x1 = dx + 14, x2 = dx + 28 + colW;
             std::snprintf(buf, sizeof(buf), "%d%%", (int)std::round(hs.motionBlur * 100.0f));

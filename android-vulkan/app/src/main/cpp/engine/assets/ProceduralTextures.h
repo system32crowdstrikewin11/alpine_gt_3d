@@ -20,6 +20,6 @@ struct TextureSet {
     void destroy(VkContext& vk);
 };
 
-TextureSet buildProceduralTextures(VkContext& vk);
+TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8 = false);
 
 } // namespace apex

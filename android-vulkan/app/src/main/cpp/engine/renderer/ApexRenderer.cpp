@@ -38,7 +38,7 @@ const WeatherPreset kWeatherPresets[5] = {
 };
 
 bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& track,
-                        WorldMeshes& world, ForestMeshes& forest, CarMeshes& carMeshes,
+                        WorldMeshes& world, ForestMeshes& forest, CarMeshes& carMeshes, JetMeshes& jetMeshes,
                         const TextureSet& tex) {
     hdrFmt_ = vk.hdrSupported ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
     hdrColorFmt_ = (vk.hdrSupported && vk.b10g11r11Supported) ? VK_FORMAT_B10G11R11_UFLOAT_PACK32 : hdrFmt_;
@@ -70,12 +70,51 @@ bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& tr
     // Init pure world-space proxy buffer (Mirror Plaza + City towers + Airport terminal/airliners!) + HW BLAS/TLAS
     rt_.initProxyBuffer(vk, track, world);
     if (vk.rtSupported) {
-        rt_.init(vk, world, forest, carMeshes, tex);
+        rt_.init(vk, world, forest, carMeshes, jetMeshes, tex);
     }
     // Free transient CPU vertex/index copies immediately after RT geometry SSBO packing!
     world.releaseCpuData();
     forest.releaseCpuData();
     carMeshes.releaseCpuData();
+    jetMeshes.releaseCpuData();
+
+    // Dynamic breakable guardrail index buffer (only rewritten when brokenBarrierCount changes!)
+    if (!world.railAllIndices.empty()) {
+        VkDeviceSize rSz = world.railAllIndices.size() * sizeof(uint32_t);
+        railDynIb_ = vk.createBuffer(rSz, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+        if (railDynIb_.mapped) {
+            std::memcpy(railDynIb_.mapped, world.railAllIndices.data(), rSz);
+            railDynIdxCount_ = (uint32_t)world.railAllIndices.size();
+            lastBrokenBarriers_ = 0;
+        }
+        railIdxScratch_.reserve(world.railAllIndices.size());
+    }
+
+    // GPU-driven Compute Particle SSBOs (4096 particles + compacted alive indices + VkDrawIndirectCommand + 256-slot spawn ring!)
+    if (computeReady_) {
+        partBuf_ = vk.createBuffer(sizeof(GpuParticle) * kMaxGpuParticles,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+        aliveIdxBuf_ = vk.createBuffer(sizeof(uint32_t) * kMaxGpuParticles,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+        indirectCmdBuf_ = vk.createBuffer(sizeof(uint32_t) * 4,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
+        spawnBuf_ = vk.createBuffer(sizeof(GpuParticle) * kMaxGpuSpawns,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+        spawnScratch_.reserve(kMaxGpuSpawns);
+        if (partBuf_.buffer && aliveIdxBuf_.buffer && indirectCmdBuf_.buffer && spawnBuf_.mapped) {
+            VkCommandBuffer pcmd = vk.beginOneShot();
+            // Fill particle pool with 0xFF (NaN/negative age < 0 -> mark dead cleanly via host copy? Wait: use -1.0f float pattern = 0xBF800000!)
+            vkCmdFillBuffer(pcmd, partBuf_.buffer, 0, sizeof(GpuParticle) * kMaxGpuParticles, 0xBF800000u);
+            uint32_t initCmd[4] = {6u, 0u, 0u, 0u};
+            vkCmdUpdateBuffer(pcmd, indirectCmdBuf_.buffer, 0, sizeof(initCmd), initCmd);
+            vk.endOneShot(pcmd);
+        }
+    }
 
     if (!createLayoutsAndDescriptors(vk)) return false;
     if (!createRenderPasses(vk)) return false;
@@ -98,6 +137,8 @@ bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& tr
     }
     vxgiReady_ = (pipeVxInject_ != VK_NULL_HANDLE && pipeVxDiff_ != VK_NULL_HANDLE &&
                   voxelA_.image != VK_NULL_HANDLE && voxelB_.image != VK_NULL_HANDLE);
+    gpuPartsReady_ = (pipePartSim_ != VK_NULL_HANDLE && pipePartDraw_ != VK_NULL_HANDLE &&
+                      partBuf_.buffer && aliveIdxBuf_.buffer && indirectCmdBuf_.buffer && spawnBuf_.mapped);
     VkImageUsageFlags cubeUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if (cubeMips_ > 1) cubeUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     envCube_ = vk.createImage(kCubeSz, kCubeSz, cubeFmt, cubeUsage, VK_IMAGE_ASPECT_COLOR_BIT, cubeMips_, 6, true);
@@ -200,6 +241,16 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, CS, nullptr}, // voxelA in
         {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, CS, nullptr},          // voxelB out
     });
+    dslPartSim_ = mkDsl({
+        {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, CS, nullptr}, // ParticleBuf
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, CS, nullptr}, // AliveIdxBuf
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, CS, nullptr}, // IndirectCmdBuf
+        {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, CS, nullptr}, // SpawnBuf
+    });
+    dslPartDraw_ = mkDsl({
+        {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}, // ParticleBuf
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}, // AliveIdxBuf
+    });
 
     auto mkPl = [&](const std::vector<VkDescriptorSetLayout>& sets, uint32_t pushSz, VkShaderStageFlags pStage = VK_SHADER_STAGE_ALL_GRAPHICS) {
         VkPushConstantRange pcr{pStage, 0, pushSz};
@@ -230,6 +281,8 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
     plDenoise_ = mkPl({dslUbo_, dslDenoise_}, 16, CS);
     plVxInject_ = mkPl({dslUbo_, dslVxInject_}, 0, CS);
     plVxDiff_ = mkPl({dslVxDiff_}, 0, CS);
+    plPartSim_ = mkPl({dslPartSim_}, 48, CS);
+    plPartDraw_ = mkPl({dslUbo_, dslPartDraw_}, 0);
 
     auto allocSet = [&](VkDescriptorSetLayout l) {
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -275,6 +328,30 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
         dsPtTrace_[k]    = allocSet(dslPtTrace_);
         dsPtDenoiseS_[k] = allocSet(dslDenoise_);
         dsPtDenoiseG_[k] = allocSet(dslDenoise_);
+    }
+    if (partBuf_.buffer && aliveIdxBuf_.buffer && indirectCmdBuf_.buffer && spawnBuf_.buffer) {
+        dsPartSim_ = allocSet(dslPartSim_);
+        dsPartDraw_ = allocSet(dslPartDraw_);
+        VkDescriptorBufferInfo sBi[4] = {
+            {partBuf_.buffer, 0, partBuf_.size},
+            {aliveIdxBuf_.buffer, 0, aliveIdxBuf_.size},
+            {indirectCmdBuf_.buffer, 0, indirectCmdBuf_.size},
+            {spawnBuf_.buffer, 0, spawnBuf_.size},
+        };
+        VkWriteDescriptorSet sw[4]{};
+        for (int i = 0; i < 4; ++i) {
+            sw[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            sw[i].dstSet = dsPartSim_; sw[i].dstBinding = i; sw[i].descriptorCount = 1;
+            sw[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; sw[i].pBufferInfo = &sBi[i];
+        }
+        vkUpdateDescriptorSets(vk.device, 4, sw, 0, nullptr);
+        VkWriteDescriptorSet dw[2]{};
+        for (int i = 0; i < 2; ++i) {
+            dw[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            dw[i].dstSet = dsPartDraw_; dw[i].dstBinding = i; dw[i].descriptorCount = 1;
+            dw[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; dw[i].pBufferInfo = &sBi[i];
+        }
+        vkUpdateDescriptorSets(vk.device, 2, dw, 0, nullptr);
     }
     return true;
 }
@@ -350,8 +427,13 @@ bool ApexRenderer::createPipelines(VkContext& vk, const PlatformIO& io) {
         pipeRtDenoise_ = vk.createComputePipeline(io, "rt_denoise.comp.spv", plDenoise_);
         pipeVxInject_  = vk.createComputePipeline(io, "voxel_inject.comp.spv", plVxInject_);
         pipeVxDiff_    = vk.createComputePipeline(io, "voxel_diffuse.comp.spv", plVxDiff_);
+        pipePartSim_   = vk.createComputePipeline(io, "particles_sim.comp.spv", plPartSim_);
+        pipePartDraw_  = mk({rpHdrLoad_, plPartDraw_, "particles.vert.spv", "particles.frag.spv", VertexLayout::None,
+                             VK_CULL_MODE_NONE, FF, true, false, VK_COMPARE_OP_LESS, false, 0, 0, true, BlendMode::PremultAlpha, 0});
         vxgiReady_ = (pipeVxInject_ != VK_NULL_HANDLE && pipeVxDiff_ != VK_NULL_HANDLE &&
                       voxelA_.image != VK_NULL_HANDLE && voxelB_.image != VK_NULL_HANDLE);
+        gpuPartsReady_ = (pipePartSim_ != VK_NULL_HANDLE && pipePartDraw_ != VK_NULL_HANDLE &&
+                          partBuf_.buffer && aliveIdxBuf_.buffer && indirectCmdBuf_.buffer && spawnBuf_.mapped);
         if (!pipeRtReflCs_ || !pipeRtDenoise_) {
             APEX_LOGW("Compute RT pipelines failed; disabling compute RT.");
             computeReady_ = false;
@@ -421,8 +503,8 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     blurV_     = vk.createImage(aoW_, aoH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     reflCol_   = vk.createImage(reflW_, reflH_, hdrColorFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     reflDepth_ = vk.createImage(reflW_, reflH_, vk.depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, 1, 1, false, true);
-    ssrCol_    = vk.createImage(reflW_, reflH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
-    hdrCol_    = vk.createImage(W_, H_, hdrColorFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    ssrCol_    = vk.createImage(reflW_, reflH_, hdrFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    hdrCol_    = vk.createImage(W_, H_, hdrColorFmt_, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     hdrDepth_  = vk.createImage(W_, H_, vk.depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     if (vrsAttSupported_) {
         uint32_t vw = (W_ + vk.vrsTexelSize.width - 1u) / vk.vrsTexelSize.width;
@@ -476,9 +558,11 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     vk.transitionImage(cmd, bloom2H_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vk.transitionImage(cmd, bloom2V_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vk.transitionImage(cmd, reflCol_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vk.transitionImage(cmd, ssrCol_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vk.transitionImage(cmd, hdrCol_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vk.transitionImage(cmd, cloudCol_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vk.transitionImage(cmd, volCol_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    clearToRead(ssrCol_); clearToRead(hdrCol_); clearToRead(rtReflRaw_); clearToRead(rtReflCol_);
+    clearToRead(rtReflRaw_); clearToRead(rtReflCol_);
     clearToRead(ptGiCol_); clearToRead(ptSpecHist_[0]); clearToRead(ptSpecHist_[1]); clearToRead(ptGiHist_[0]); clearToRead(ptGiHist_[1]);
     clearToRead(fgImg_[0]); clearToRead(fgImg_[1]);
     for (int k = 0; k < 3; ++k) clearToRead(fgMid_[k]);
@@ -514,6 +598,10 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     fbBloom2V_ = mkFb(vk.device, rpHdrPost_, {bloom2V_.view}, b2W_, b2H_);
     fbFg_[0]  = mkFb(vk.device, rpSceneOut_, {fgImg_[0].view}, outW_, outH_);
     fbFg_[1]  = mkFb(vk.device, rpSceneOut_, {fgImg_[1].view}, outW_, outH_);
+    photoRbW_ = outW_; photoRbH_ = outH_;
+    photoReadbackBuf_ = vk.createBuffer((VkDeviceSize)outW_ * outH_ * 4,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
     prevValid_ = false;
     fgFrames_ = 0; fgValid_ = false; ptPing_ = 0;
     descriptorsInitialized_ = false;
@@ -574,6 +662,8 @@ void ApexRenderer::destroyTargets(VkContext& vk) {
     vk.destroyImage(brightCol_); vk.destroyImage(bloomH_); vk.destroyImage(bloomV_); vk.destroyImage(bloom2H_); vk.destroyImage(bloom2V_);
     vk.destroyImage(fgImg_[0]); vk.destroyImage(fgImg_[1]);
     for (int k = 0; k < 3; ++k) vk.destroyImage(fgMid_[k]);
+    vk.destroyBuffer(photoReadbackBuf_);
+    photoRbW_ = photoRbH_ = 0;
 }
 
 void ApexRenderer::resizeTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode, bool halfResAoRefl) {
@@ -949,10 +1039,79 @@ void ApexRenderer::recordDrawDriver(VkCommandBuffer cmd, VkPipelineLayout pl, co
     push(Mat4::mul(root, Mat4::fromPosYawPitchRoll( 0.11f, 0.78f, 0.0f, 0, -swing, 0)), {0.16f, 0.18f, 0.22f}, 0.05f, 0.65f, 0.0f, 0.12f);
     bindAndDrawMesh(cmd, cm.driverLimb);
     // Left & right arms
-    push(Mat4::mul(root, Mat4::fromPosYawPitchRoll(-0.27f, 1.32f, 0.0f, 0, -swing * 0.85f, 0, 0.72f, 0.72f, 0.72f)), {0.90f, 0.20f, 0.18f}, 0.08f, 0.56f, 0.0f, 0.12f);
+    push(Mat4::mul(root, Mat4::fromPosYawPitchRoll(-0.225f, 1.32f, 0.0f, 0, -swing * 0.85f, 0, 0.72f, 0.72f, 0.72f)), {0.90f, 0.20f, 0.18f}, 0.08f, 0.56f, 0.0f, 0.12f);
     bindAndDrawMesh(cmd, cm.driverLimb);
-    push(Mat4::mul(root, Mat4::fromPosYawPitchRoll( 0.27f, 1.32f, 0.0f, 0,  swing * 0.85f, 0, 0.72f, 0.72f, 0.72f)), {0.90f, 0.20f, 0.18f}, 0.08f, 0.56f, 0.0f, 0.12f);
+    push(Mat4::mul(root, Mat4::fromPosYawPitchRoll( 0.225f, 1.32f, 0.0f, 0,  swing * 0.85f, 0, 0.72f, 0.72f, 0.72f)), {0.90f, 0.20f, 0.18f}, 0.08f, 0.56f, 0.0f, 0.12f);
     bindAndDrawMesh(cmd, cm.driverLimb);
+}
+
+void ApexRenderer::syncRailIndexBuffer(const WorldMeshes& world, const CarState& car) {
+    if (!railDynIb_.mapped || world.railAllIndices.empty()) return;
+    if (car.brokenBarrierCount == lastBrokenBarriers_) return;
+    lastBrokenBarriers_ = car.brokenBarrierCount;
+    if (car.brokenBarrierCount <= 0 || car.brokenRails.size() < (size_t)(kTrackN * 2)) {
+        std::memcpy(railDynIb_.mapped, world.railAllIndices.data(), world.railAllIndices.size() * sizeof(uint32_t));
+        railDynIdxCount_ = (uint32_t)world.railAllIndices.size();
+        return;
+    }
+    railIdxScratch_.clear();
+    for (const auto& rg : world.railRanges) {
+        size_t fIdx = (size_t)rg.segIdx * 2u + (size_t)rg.sideIdx;
+        if (fIdx < car.brokenRails.size() && car.brokenRails[fIdx] != 0) continue; // smashed rail vanishes cleanly!
+        auto it0 = world.railAllIndices.begin() + rg.firstIndex;
+        railIdxScratch_.insert(railIdxScratch_.end(), it0, it0 + rg.indexCount);
+    }
+    if (!railIdxScratch_.empty()) {
+        std::memcpy(railDynIb_.mapped, railIdxScratch_.data(), railIdxScratch_.size() * sizeof(uint32_t));
+    }
+    railDynIdxCount_ = (uint32_t)railIdxScratch_.size();
+}
+
+void ApexRenderer::drawActiveRail(VkCommandBuffer cmd, const WorldMeshes& world) {
+    if (railDynIb_.buffer && railDynIdxCount_ > 0) {
+        VkDeviceSize off = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &world.railMesh.vb.buffer, &off);
+        vkCmdBindIndexBuffer(cmd, railDynIb_.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, railDynIdxCount_, 1, 0, 0, 0);
+    } else if (!railDynIb_.buffer) {
+        bindAndDrawMesh(cmd, world.railMesh);
+    }
+}
+
+void ApexRenderer::recordDrawJet(VkCommandBuffer cmd, VkPipelineLayout pl, const JetMeshes& jm,
+                                 const JetState& jet, bool gbufOrShadow) {
+    if (!jet.spawned || jm.body.indexCount == 0) return;
+    Mat4 mJet = Mat4::fromPosYawPitchRoll(jet.x, jet.y, jet.z, jet.yaw, -jet.pitch, -jet.roll);
+    auto push = [&](const Mat4& m, int mode, Vec3 base, float metal, float rough, Vec3 em, float cc, float mask) {
+        DrawPush pc{m, {base, metal}, {0,0,0,rough}, {em, gbufOrShadow ? mask : cc}, {gbufOrShadow ? 0 : mode, 0, 0, 0}};
+        vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
+    };
+    // Airframe: tactical satin stealth metallic coat
+    push(mJet, 2, {0.82f, 0.85f, 0.90f}, 0.68f, 0.28f, {0,0,0}, 0.72f, 0.82f);
+    bindAndDrawMesh(cmd, jm.body);
+    // Dark composite radar nosecone, serrated vectoring nozzles, missiles & intake interiors
+    push(mJet, 3, {0.92f, 0.94f, 0.96f}, 0.42f, 0.48f, {0,0,0}, 0.25f, 0.35f);
+    bindAndDrawMesh(cmd, jm.trim);
+    // Visible cockpit interior (ejection seat, glareshield, pilot helmet)
+    push(mJet, 3, {0.96f, 0.96f, 0.96f}, 0.12f, 0.58f, {0,0,0}, 0.15f, 0.15f);
+    bindAndDrawMesh(cmd, jm.cockpit);
+    // Retractable tricycle landing gear (retracted cleanly into bay when gearAnim < 0.08)
+    if (jet.gearAnim > 0.08f) {
+        Mat4 mGear = Mat4::mul(mJet, Mat4::fromPosYawPitchRoll(0.0f, (1.0f - jet.gearAnim) * 0.95f, 0.0f, 0, 0, 0, 1.0f, jet.gearAnim, 1.0f));
+        push(mGear, 3, {0.90f, 0.92f, 0.94f}, 0.55f, 0.42f, {0,0,0}, 0.10f, 0.25f);
+        bindAndDrawMesh(cmd, jm.gear);
+    }
+    // Gold/iridium stealth reflective bubble canopy
+    push(mJet, 3, {0.72f, 0.54f, 0.16f}, 0.94f, 0.04f, {0,0,0}, 1.00f, 0.98f);
+    bindAndDrawMesh(cmd, jm.canopy);
+    if (!gbufOrShadow) {
+        push(mJet, 5, {1.0f, 0.16f, 0.10f}, 0.0f, 0.1f, {2.8f, 0.24f, 0.14f}, 0.0f, 0.0f);
+        bindAndDrawMesh(cmd, jm.navRed);
+        push(mJet, 5, {0.10f, 1.0f, 0.34f}, 0.0f, 0.1f, {0.20f, 2.8f, 0.55f}, 0.0f, 0.0f);
+        bindAndDrawMesh(cmd, jm.navGreen);
+        push(mJet, 5, {0.96f, 0.98f, 1.0f}, 0.0f, 0.1f, {2.2f, 2.4f, 2.2f}, 0.0f, 0.0f);
+        bindAndDrawMesh(cmd, jm.navWhite);
+    }
 }
 
 void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const CarMeshes& cm, const AdaptedCar* customCar,
@@ -1019,7 +1178,7 @@ void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const
 
 void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, uint32_t frameIdx,
                                    const WorldMeshes& world, const ForestMeshes& forest,
-                                   const CarMeshes& cm, const AdaptedCar* customCar,
+                                   const CarMeshes& cm, const JetMeshes& jm, const AdaptedCar* customCar,
                                    const FitOptions& fit, const CarState& car, const RenderState& rs,
                                    const std::vector<TrafficCar>& traffic, const Mat4& matCar,
                                    const Frustum& frustum, bool isCube, bool isRefl, bool useRtHw,
@@ -1076,7 +1235,7 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
     pushPbr(id, 7, 0.15f, 0.10f); bindAndDrawMesh(cmd, world.cityBillboardMesh);
 
     if (!isCube && !isRefl) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, &dsPbrRail_, 0, nullptr);
-    pushPbr(id, 0, 0.72f, 0.34f); bindAndDrawMesh(cmd, world.railMesh);
+    pushPbr(id, 0, 0.72f, 0.34f); drawActiveRail(cmd, world);
     if (!isCube && !isRefl) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, &dsPbrWhite_, 0, nullptr);
     pushPbr(id, 0, 0.74f, 0.32f); bindAndDrawMesh(cmd, world.lampPostMesh);
 
@@ -1119,6 +1278,9 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
     if (!isCube) recordDrawCar(cmd, plPbr, cm, customCar, fit, car, rs, rs.paintIdx, matCar, false);
     if (!isCube && rs.player && rs.player->active && !rs.player->firstPerson) {
         recordDrawDriver(cmd, plPbr, cm, *rs.player, false);
+    }
+    if (!isCube && rs.jet && rs.jet->spawned) {
+        recordDrawJet(cmd, plPbr, jm, *rs.jet, false);
     }
     if (!isCube && remotePeers) {
         FitOptions noFit{};
@@ -1203,6 +1365,16 @@ bool ApexRenderer::readbackPhotoRGBA(VkContext& vk, std::vector<uint8_t>& outRgb
     return vk.readbackImageRGBA(fgImg_[0].image, outW_, outH_, fgImg_[0].layout, VK_FORMAT_R8G8B8A8_UNORM, outRgba);
 }
 
+bool ApexRenderer::readPhotoReadbackBuffer(std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH) const {
+    if (!photoReadbackBuf_.mapped || photoRbW_ == 0 || photoRbH_ == 0) return false;
+    const size_t sz = (size_t)photoRbW_ * photoRbH_ * 4;
+    outRgba.resize(sz);
+    std::memcpy(outRgba.data(), photoReadbackBuf_.mapped, sz);
+    outW = photoRbW_;
+    outH = photoRbH_;
+    return true;
+}
+
 void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
                                const RenderState& rs,
                                const CarState& car,
@@ -1213,6 +1385,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
                                const WorldMeshes& world,
                                const ForestMeshes& forest,
                                const CarMeshes& cm,
+                               const JetMeshes& jm,
                                const TextureSet& tex,
                                const HudRenderer& hud,
                                const std::vector<RemotePeer>* remotePeers) {
@@ -1331,12 +1504,98 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
                       reflEye, car, fit, customCar, false, false, true, false, 0, {0,0});
     }
 
-    // ---- PASS 0: HW TLAS (for HW-RT & PT!) OR PURE WORLD-SPACE CS PROXY UPDATE (also feeds 3D VXGI!) ----
+    // Sync dynamic breakable guardrail index buffer (zero overhead unless a rail breaks!)
+    syncRailIndexBuffer(world, car);
+
+    // ---- PASS 0: BATCHED COMPUTE (TLAS + CS Proxy + GPU Indirect Particle Simulation!) ----
     if (rtHwActive) {
-        rt_.updateTLAS(cmd, vk, vk.frameIdx, car, matCar, rs.paintIdx, traffic, forest, rs.quality);
+        rt_.updateTLAS(cmd, vk, vk.frameIdx, car, matCar, rs.paintIdx, traffic, forest, rs.quality, rs.player, rs.jet);
     }
     if (activeRtMode == 2 || (rs.vxgiOn && vxgiReady_ && !rs.potatoMode)) {
-        rt_.updateProxyScene(car, rs.paintIdx, traffic, forest);
+        rt_.updateProxyScene(car, rs.paintIdx, traffic, forest, rs.player, rs.jet);
+    }
+    if (gpuPartsReady_) {
+        spawnScratch_.clear();
+        auto rndP = [&]() { partRng_ = partRng_ * 1664525u + 1013904223u; return (float)(partRng_ & 0xFFFFFFu) / (float)0x1000000u; };
+        float ageGate = std::max(rs.frameDtSec, 0.025f) * 1.25f;
+        if (rs.smokeDensity > 0.02f) {
+            for (const auto& sp : smoke) {
+                if (sp.age > ageGate || spawnScratch_.size() >= kMaxGpuSpawns) continue;
+                float gKind = (sp.kind == 1) ? 1.0f : ((sp.kind == 5) ? 2.0f : 0.0f);
+                float baseA = (sp.kind == 1) ? 0.48f : ((sp.kind == 2) ? 0.24f : ((sp.kind == 3) ? 0.60f : ((sp.kind == 5) ? 1.0f : 0.46f)));
+                float s0 = (sp.kind == 5) ? (sp.size * 1.1f) : (sp.size * 0.72f);
+                float s1 = (sp.kind == 5) ? (sp.size * 0.35f) : (sp.size * 1.85f);
+                spawnScratch_.push_back({
+                    {sp.x, sp.y, sp.z, 0.0f},
+                    {sp.vx, sp.vy, sp.vz, std::max(sp.life, 0.20f)},
+                    {sp.r, sp.g, sp.b, gKind},
+                    {s0, s1, baseA, rndP()}
+                });
+            }
+        }
+        // Fighter Jet GPU afterburner plasma trails & wingtip condensation contrails!
+        if (rs.jet && rs.jet->spawned && rs.jet->active && spawnScratch_.size() + 8 < kMaxGpuSpawns) {
+            Mat4 mJet = Mat4::fromPosYawPitchRoll(rs.jet->x, rs.jet->y, rs.jet->z, rs.jet->yaw, -rs.jet->pitch, -rs.jet->roll);
+            auto xform = [&](float lx, float ly, float lz) -> Vec3 {
+                return {
+                    mJet.m[0]*lx + mJet.m[4]*ly + mJet.m[8]*lz  + mJet.m[12],
+                    mJet.m[1]*lx + mJet.m[5]*ly + mJet.m[9]*lz  + mJet.m[13],
+                    mJet.m[2]*lx + mJet.m[6]*ly + mJet.m[10]*lz + mJet.m[14]
+                };
+            };
+            Vec3 backDir{-mJet.m[8], -mJet.m[9], -mJet.m[10]};
+            if (rs.jet->flamePulse > 0.08f) {
+                for (float side : {-0.72f, 0.72f}) {
+                    Vec3 nz = xform(side, 1.74f, -7.25f);
+                    Vec3 vP = backDir * (62.0f + rs.jet->flamePulse * 92.0f) + Vec3{(rndP()-0.5f)*2.2f, (rndP()-0.5f)*2.2f, (rndP()-0.5f)*2.2f};
+                    Vec3 col = rs.jet->afterburner ? Vec3{1.0f, 0.56f, 0.22f} : Vec3{0.45f, 0.74f, 1.0f};
+                    spawnScratch_.push_back({{nz.x, nz.y, nz.z, 0.0f}, {vP.x, vP.y, vP.z, 0.065f + rndP()*0.045f}, {col.x, col.y, col.z, 3.0f}, {0.42f, 0.14f, 0.62f, rndP()}});
+                }
+            }
+            if (!rs.jet->onGround && rs.jet->speedMs > 58.0f) {
+                for (float side : {-5.55f, 5.55f}) {
+                    Vec3 wt = xform(side, 1.76f, -3.35f);
+                    spawnScratch_.push_back({{wt.x, wt.y, wt.z, 0.0f}, {(rndP()-0.5f)*0.6f, (rndP()-0.5f)*0.4f, (rndP()-0.5f)*0.6f, 1.45f}, {0.95f, 0.97f, 1.0f, 4.0f}, {0.16f, 0.72f, 0.24f, rndP()}});
+                }
+            }
+        }
+        uint32_t spawnN = (uint32_t)spawnScratch_.size();
+        if (spawnN > 0) {
+            std::memcpy(spawnBuf_.mapped, spawnScratch_.data(), spawnN * sizeof(GpuParticle));
+        }
+        // Reset instanceCount in VkDrawIndirectCommand to 0 before atomicAdd compaction
+        uint32_t zero = 0;
+        vkCmdUpdateBuffer(cmd, indirectCmdBuf_.buffer, 4, 4, &zero);
+        VkBufferMemoryBarrier bbPre{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        bbPre.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        bbPre.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        bbPre.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bbPre.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bbPre.buffer = indirectCmdBuf_.buffer; bbPre.offset = 0; bbPre.size = 16;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &bbPre, 0, nullptr);
+
+        Vec3 focusPos = (rs.jet && rs.jet->active) ? Vec3{rs.jet->x, rs.jet->y, rs.jet->z}
+                      : ((rs.player && rs.player->active) ? Vec3{rs.player->x, rs.player->y, rs.player->z}
+                                                          : Vec3{car.x, car.y, car.z});
+        struct SimPC { Vec4 a, b, c; } spc{};
+        spc.a = {clampf(rs.frameDtSec, 0.001f, 0.05f), rs.timeSec, (float)spawnCursor_, (float)spawnN};
+        spc.b = {focusPos.x, focusPos.y, focusPos.z, (rs.todIdx >= 2) ? 1.0f : 0.0f};
+        float motes = (wth.rainMode == 0 && !wth.snowFx && !rs.potatoMode) ? (rs.quality == 0 ? 32.0f : 64.0f) : 0.0f;
+        spc.c = {rs.smokeDensity, motes, 0.65f, 0.35f};
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipePartSim_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plPartSim_, 0, 1, &dsPartSim_, 0, nullptr);
+        vkCmdPushConstants(cmd, plPartSim_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SimPC), &spc);
+        vkCmdDispatch(cmd, (kMaxGpuParticles + 63u) / 64u, 1, 1);
+
+        VkBufferMemoryBarrier bbPost[3]{};
+        bbPost[0] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, partBuf_.buffer, 0, partBuf_.size};
+        bbPost[1] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, aliveIdxBuf_.buffer, 0, aliveIdxBuf_.size};
+        bbPost[2] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, indirectCmdBuf_.buffer, 0, 16};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                             0, 0, nullptr, 3, bbPost, 0, nullptr);
+        spawnCursor_ = (spawnCursor_ + spawnN) % (kMaxGpuParticles - 128u);
     }
 
     // ---- PASS 1: LIVE ENVIRONMENT CUBEMAP (throttled: ULT 2, HIGH 3, BAL 4, POTATO 12!) ----
@@ -1345,7 +1604,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         {{0,-1,0},{0,0,-1}}, {{0,0,1},{0,-1,0}}, {{0,0,-1},{0,-1,0}}
     };
     Mat4 cProj = Mat4::perspectiveVK(kPi * 0.5f, 1.0f, 0.4f, 1500.0f);
-    Vec3 cEye{car.x, car.y + 1.15f, car.z};
+    Vec3 cEye = (rs.jet && rs.jet->active) ? Vec3{rs.jet->x, rs.jet->y + 2.2f, rs.jet->z} : Vec3{car.x, car.y + 1.15f, car.z};
     int cubeStride = rs.potatoMode ? 12 : (rs.quality == 2 ? 2 : (rs.quality == 1 ? 3 : 4));
     int startF = cubeDirty_ ? 0 : (frameCount_ % cubeStride == 0 ? cubeCursor_ : -1);
     int endF = cubeDirty_ ? 6 : (startF >= 0 ? startF + 1 : -1);
@@ -1356,7 +1615,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
             fillGlobalUBO(*static_cast<GlobalUBO*>(uboCubeBuf_[f].mapped), rs, cVP, cView, cProj, lightVP, reflVP,
                           cEye, car, fit, customCar, true, false, false, false, 0, {0,0});
             beginRp(rpCube_, cubeFbs_[f], kCubeSz, kCubeSz, {tod.fogColor, 1.0f}, true, true);
-            recordDrawWorld(cmd, dsUboCube_[f], vk.frameIdx, world, forest, cm, customCar, fit, car, rs, traffic, matCar, cullFrustum, true, false, false, remotePeers);
+            recordDrawWorld(cmd, dsUboCube_[f], vk.frameIdx, world, forest, cm, jm, customCar, fit, car, rs, traffic, matCar, cullFrustum, true, false, false, remotePeers);
             vkCmdEndRenderPass(cmd);
         }
         if (cubeMips_ > 1 && (cubeDirty_ || endF == 6)) {
@@ -1383,13 +1642,16 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         bindAndDrawMesh(cmd, world.concMesh);
         bindAndDrawMesh(cmd, world.cityPlazaMesh);
         bindAndDrawMesh(cmd, world.cityFacadeMesh);
-        bindAndDrawMesh(cmd, world.railMesh);
+        drawActiveRail(cmd, world);
         bindAndDrawMesh(cmd, world.lampPostMesh);
         bindAndDrawMesh(cmd, world.showcaseChromeMesh);
         bindAndDrawMesh(cmd, world.showcaseGlassMesh);
         recordDrawCar(cmd, plShadow_, cm, customCar, fit, car, rs, rs.paintIdx, matCar, true);
         if (rs.player && rs.player->active && !rs.player->firstPerson) {
             recordDrawDriver(cmd, plShadow_, cm, *rs.player, true);
+        }
+        if (rs.jet && rs.jet->spawned) {
+            recordDrawJet(cmd, plShadow_, jm, *rs.jet, true);
         }
         if (remotePeers) {
             FitOptions noFit{};
@@ -1449,7 +1711,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     bindAndDrawMesh(cmd, world.cityFacadeMesh);
     shPc.uEmissiveCC.w = 0.72f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
-    bindAndDrawMesh(cmd, world.railMesh);
+    drawActiveRail(cmd, world);
     shPc.uEmissiveCC.w = 0.64f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.lampPostMesh);
@@ -1462,6 +1724,9 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     recordDrawCar(cmd, plGbuf_, cm, customCar, fit, car, rs, rs.paintIdx, matCar, true);
     if (rs.player && rs.player->active && !rs.player->firstPerson) {
         recordDrawDriver(cmd, plGbuf_, cm, *rs.player, true);
+    }
+    if (rs.jet && rs.jet->spawned) {
+        recordDrawJet(cmd, plGbuf_, jm, *rs.jet, true);
     }
     for (const auto& tc : traffic) {
         if (std::hypot(tc.pos.x - car.x, tc.pos.z - car.z) > 320.0f * clampf(rs.drawDistScale, 0.35f, 1.4f)) continue;
@@ -1510,7 +1775,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     // ---- PASS 3b: HALF-RES PLANAR WATER REFLECTION ----
     if (needPlanar) {
         beginRp(rpRefl_, fbRefl_, reflW_, reflH_, {tod.fogColor, 1.0f}, true, true);
-        recordDrawWorld(cmd, dsUboRefl_, vk.frameIdx, world, forest, cm, customCar, fit, car, rs, traffic, matCar, reflFrustum, false, true, false, remotePeers);
+        recordDrawWorld(cmd, dsUboRefl_, vk.frameIdx, world, forest, cm, jm, customCar, fit, car, rs, traffic, matCar, reflFrustum, false, true, false, remotePeers);
         vkCmdEndRenderPass(cmd);
     }
 
@@ -1576,7 +1841,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
 
     // ---- PASS 4: MAIN FORWARD HDR OPAQUE SCENE ----
     beginRp(rpHdrClear_, fbHdr_, W_, H_, {tod.fogColor, 1.0f}, true, true);
-    recordDrawWorld(cmd, dsUboMain_, vk.frameIdx, world, forest, cm, customCar, fit, car, rs, traffic, matCar, cullFrustum, false, false, rtHwActive, remotePeers);
+    recordDrawWorld(cmd, dsUboMain_, vk.frameIdx, world, forest, cm, jm, customCar, fit, car, rs, traffic, matCar, cullFrustum, false, false, rtHwActive, remotePeers);
     vkCmdEndRenderPass(cmd);
     hdrCol_.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
@@ -1693,8 +1958,37 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdPushConstants(cmd, plFx_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
         bindAndDrawMesh(cmd, world.gateMesh);
     }
-    if (!smoke.empty() && rs.smokeDensity > 0.02f) {
-        // First pass: soft alpha-blended smoke, lockup smoke, biome dust, water mist & spray plumes
+    // Fighter Jet twin HDR afterburner plasma cones & transonic Mach vapor cone!
+    if (rs.jet && rs.jet->spawned) {
+        Mat4 mJet = Mat4::fromPosYawPitchRoll(rs.jet->x, rs.jet->y, rs.jet->z, rs.jet->yaw, -rs.jet->pitch, -rs.jet->roll);
+        if (rs.jet->flamePulse > 0.08f) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFxAdd_);
+            float jit = 0.88f + 0.24f * std::sin(rs.timeSec * 79.0f);
+            float fz = (rs.jet->afterburner ? 1.55f : 0.72f) * jit;
+            DrawPush jpc{Mat4::mul(mJet, Mat4::fromPosYawPitchRoll(0, 0, 0, 0, 0, 0, 1.0f, 1.0f, fz)),
+                         {1.0f, 0.54f, 0.22f, rs.jet->flamePulse * 0.92f}, {0,0,0,0}, {0,0,0,0}, {0,0,4,0}};
+            vkCmdPushConstants(cmd, plFx_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &jpc);
+            bindAndDrawMesh(cmd, jm.flameOuter);
+            jpc.uBaseMetal = {0.65f, 0.94f, 1.35f, rs.jet->flamePulse};
+            vkCmdPushConstants(cmd, plFx_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &jpc);
+            bindAndDrawMesh(cmd, jm.flameInner);
+        }
+        if (rs.jet->mach > 0.88f) {
+            float va = clampf((rs.jet->mach - 0.88f) * 3.8f, 0.0f, 0.42f);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFxAlpha_);
+            DrawPush vpc{mJet, {0.95f, 0.98f, 1.0f, va}, {0,0,0,0}, {0,0,0,0}, {0,0,1,0}};
+            vkCmdPushConstants(cmd, plFx_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &vpc);
+            bindAndDrawMesh(cmd, jm.vaporCone);
+        }
+    }
+    if (gpuPartsReady_) {
+        // ZERO-CPU GPU-DRIVEN PARTICLE DRAW: single vkCmdDrawIndirect renders ALL smoke, spray, sparks, afterburner trails, contrails & fireflies!
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipePartDraw_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPartDraw_, 0, 1, &dsUboMain_, 0, nullptr);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPartDraw_, 1, 1, &dsPartDraw_, 0, nullptr);
+        vkCmdDrawIndirect(cmd, indirectCmdBuf_.buffer, 0, 1, 16);
+    } else if (!smoke.empty() && rs.smokeDensity > 0.02f) {
+        // Legacy fallback when compute shaders are unavailable
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFxAlpha_);
         float bYaw = std::atan2(rs.camPos.x - car.x, rs.camPos.z - car.z);
         bool anySparks = false;
@@ -1712,7 +2006,6 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
             vkCmdPushConstants(cmd, plFx_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
             bindAndDrawMesh(cmd, cm.smokeQuad);
         }
-        // Second pass: additive HDR barrier shatter & scrape sparks (fxMode 8!)
         if (anySparks) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFxAdd_);
             for (const auto& sp : smoke) {
@@ -1758,8 +2051,8 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
             }
         }
     }
-    // Alive Vegetation Ambient Pollen / Golden Sun-Motes / Emerald-Gold Fireflies!
-    if (wth.rainMode == 0 && !wth.snowFx && !rs.potatoMode) {
+    // Ambient Pollen / Fireflies run purely on GPU when gpuPartsReady_ is true!
+    if (!gpuPartsReady_ && wth.rainMode == 0 && !wth.snowFx && !rs.potatoMode) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFxAdd_);
         float fYaw = std::atan2(rs.camPos.x - car.x, rs.camPos.z - car.z);
         bool nightMotes = (rs.todIdx >= 2);
@@ -1854,6 +2147,26 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost4_, 1, 1, &compDs, 0, nullptr);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRenderPass(cmd);
+        if (photoReadbackBuf_.buffer && photoRbW_ == outW_ && photoRbH_ == outH_) {
+            vk.transitionImage(cmd, fgImg_[0].image, VK_IMAGE_ASPECT_COLOR_BIT,
+                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkBufferImageCopy reg{};
+            reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            reg.imageExtent = {outW_, outH_, 1};
+            vkCmdCopyImageToBuffer(cmd, fgImg_[0].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, photoReadbackBuf_.buffer, 1, &reg);
+            vk.transitionImage(cmd, fgImg_[0].image, VK_IMAGE_ASPECT_COLOR_BIT,
+                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            VkBufferMemoryBarrier bb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            bb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            bb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            bb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bb.buffer = photoReadbackBuf_.buffer;
+            bb.offset = 0;
+            bb.size = VK_WHOLE_SIZE;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                                 0, 0, nullptr, 1, &bb, 0, nullptr);
+        }
         fgImg_[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         presentImageWithUI(cmd, vk, swapImgIdx, dsBlitFg_[0], hud);
     } else if (useFg) {
@@ -1922,6 +2235,8 @@ void ApexRenderer::destroy(VkContext& vk) {
     vk.destroyImage(dummyCube_); vk.destroyImage(dummyRefl_);
     vk.destroyImage(voxelA_); vk.destroyImage(voxelB_); vk.destroyImage(dummyVoxel3D_);
     vk.destroyBuffer(uboMainBuf_); vk.destroyBuffer(uboReflBuf_);
+    vk.destroyBuffer(partBuf_); vk.destroyBuffer(aliveIdxBuf_); vk.destroyBuffer(indirectCmdBuf_); vk.destroyBuffer(spawnBuf_);
+    vk.destroyBuffer(railDynIb_);
 
     auto dp = [&](VkPipeline& p) { if (p) { vkDestroyPipeline(vk.device, p, nullptr); p = VK_NULL_HANDLE; } };
     dp(pipeShadow_); dp(pipeShadowInst_); dp(pipeGbuf_); dp(pipeGbufInst_);
@@ -1936,6 +2251,7 @@ void ApexRenderer::destroy(VkContext& vk) {
     dp(pipeBright_); dp(pipeGauss_); dp(pipeComp_); dp(pipeCompFg_); dp(pipeBlitSwap_); dp(pipeUI_);
     dp(pipeRtReflHw_); dp(pipeRtReflCs_); dp(pipePtTraceHw_); dp(pipeRtDenoise_);
     dp(pipeVxInject_); dp(pipeVxDiff_);
+    dp(pipePartSim_); dp(pipePartDraw_);
 
     auto dpl = [&](VkPipelineLayout& l) { if (l) { vkDestroyPipelineLayout(vk.device, l, nullptr); l = VK_NULL_HANDLE; } };
     dpl(plPbr_); dpl(plInst_); dpl(plPbrRt_); dpl(plInstRt_);
@@ -1943,11 +2259,13 @@ void ApexRenderer::destroy(VkContext& vk) {
     dpl(plPost1_); dpl(plPost2_); dpl(plPost3_); dpl(plPost4_); dpl(plUI_);
     dpl(plRtComp_); dpl(plRtCompHw_); dpl(plPtTrace_); dpl(plDenoise_);
     dpl(plVxInject_); dpl(plVxDiff_);
+    dpl(plPartSim_); dpl(plPartDraw_);
 
     auto ddl = [&](VkDescriptorSetLayout& l) { if (l) { vkDestroyDescriptorSetLayout(vk.device, l, nullptr); l = VK_NULL_HANDLE; } };
     ddl(dslUbo_); ddl(dslPbrTex_); ddl(dslInstTex_); ddl(dslPost1_); ddl(dslPost2_); ddl(dslPost3_); ddl(dslPost4_);
     ddl(dslRtComp_); ddl(dslPtTrace_); ddl(dslDenoise_);
     ddl(dslVxInject_); ddl(dslVxDiff_);
+    ddl(dslPartSim_); ddl(dslPartDraw_);
 
     auto drp = [&](VkRenderPass& r) { if (r) { vkDestroyRenderPass(vk.device, r, nullptr); r = VK_NULL_HANDLE; } };
     drp(rpShadow_); drp(rpGbuf_); drp(rpPost_); drp(rpHdrPost_); drp(rpHdrClear_); drp(rpHdrLoad_); drp(rpRefl_); drp(rpCube_); drp(rpSceneOut_);

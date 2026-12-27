@@ -1,34 +1,33 @@
-# APEX PASS — Alpine Highway GT (WebGL2 & Native Android Vulkan)
+# APEX PASS — Native Android Vulkan Engine (`ApexEngine` v1.9.0)
 
-Two self-contained editions of **APEX PASS**, a 3D Alpine Highway GT driving game featuring SSAO, directional shadows, live cubemap reflections, planar water reflections, Worley caustics, 3D raymarched volumetric clouds, volumetric fog, HDR nitro exhaust fire, procedural audio/BGM, vehicle tuning, and custom 3D car importing with Manual Correction Mode.
+Pure native C++20 / Vulkan `arm64-v8a` edition of **APEX PASS** — a zero-external-runtime-dependency 3D driving & supersonic flight engine featuring `VK_KHR_ray_query` HW-RT & 2-bounce Path Tracing, CS-RT fallback, full multi-footprint ASTC (`4x4`/`6x6`/`8x8` + `decode_mode`) / BCn / ETC2+EAC texture compression, GPU compute indirect particle system, flyable stealth Fighter Jet, Sun/Moon & volumetric clouds, VXGI 3D radiance lighting, vendored AMD FSR 3.1.4 + MFG 2x/3x/4x (MIT), vendored Qualcomm SGSR2 (BSD-3-Clause), universal custom Vulkan driver loader (`.zip`), true `ThreadPool` multi-threading, breakable guardrails, water splash physics, On-Foot mode, Photo/PT Screenshot Mode, and zero-server LAN/P2P/Wi-Fi Direct multiplayer.
+
+> **Legacy WebGL2 Edition:** Moved out of `main` to keep `main` 100% pure native C++20/Vulkan. Find the archived single-file WebGL2 build on the [`legacy-web`](https://github.com/system32crowdstrikewin11/alpine_gt_3d/tree/legacy-web/web) branch.
 
 ## Downloads
-- **[`releases/apex-pass-vulkan-arm64.apk`](releases/apex-pass-vulkan-arm64.apk)** — Signed `arm64-v8a` Android APK (1.3 MB, `minSdk 26`, `targetSdk 35`, 16 KB ELF page-aligned, Vulkan 1.1+)
-- **[`releases/apex-pass-vulkan-source.zip`](releases/apex-pass-vulkan-source.zip)** — Standalone clean Android/Vulkan source ZIP (161 KB)
-- **[`web/alpine_gt_3d_v2.html`](web/alpine_gt_3d_v2.html)** — Zero-dependency single-file WebGL2 browser build
+Download signed `arm64-v8a` APKs and standalone source archives from **[GitHub Releases](https://github.com/system32crowdstrikewin11/alpine_gt_3d/releases)** (built & signed automatically via GitHub Actions with a persistent signing key so upgrades install seamlessly in-place).
 
 ## Repository Structure
-- [`web/alpine_gt_3d_v2.html`](web/alpine_gt_3d_v2.html) — Self-contained WebGL2 edition (FBX/GLB/glTF/OBJ/STL car importer, Garage & Tuning, Manual Correction Mode, volumetric clouds, Web Audio SFX/BGM, Fullscreen `F`)
-- [`android-vulkan/`](android-vulkan/) — Custom zero-dependency **ApexEngine** C++20 + Vulkan 1.1+ native Android port (24 GLSL 450 → SPIR-V shaders, AAudio real-time synth, hardware-accelerated Vulkan SDF HUD & multi-touch controls, `.obj`/`.stl` car import, 120 Hz vehicle physics, Linux Lavapipe headless validation runner)
-- [`releases/`](releases/) — Ready-to-install signed APK and standalone source code archive
+- [`android-vulkan/`](android-vulkan/) — Custom zero-dependency **ApexEngine** C++20 + Vulkan 1.1/1.2+ native Android engine (`minSdk 26`, `targetSdk 35`, 16 KB ELF page-aligned)
 - [`docs/screenshots/`](docs/screenshots/) — Real 1280×720 frames captured from the custom Vulkan renderer (`VK_LAYER_KHRONOS_validation`: 0 errors)
+- [`.github/workflows/build-android.yml`](.github/workflows/build-android.yml) — Automated CI shader compilation, APK signing, and GitHub Release publishing
 
-## Quick Start
-### Install Android APK
-```bash
-adb install releases/apex-pass-vulkan-arm64.apk
-```
-### Build Android APK from Source (NDK 27.3 + SDK build-tools 35.0.0)
+## Build from Source
 ```bash
 cd android-vulkan
 chmod +x app/scripts/compile_shaders.sh app/scripts/build_apk.sh
 ./app/scripts/build_apk.sh
 ```
-### Run WebGL2 Edition
-Open `web/alpine_gt_3d_v2.html` in any modern WebGL2 browser.
 
-## Vulkan Engine Screenshots (0 Validation Errors)
-![Title Screen Golden Hour](docs/screenshots/vk_title_golden.jpg)
-![Driving HUD & HDR Nitro](docs/screenshots/vk_driving_hud.jpg)
-![River Bridge Sunset](docs/screenshots/vk_river_sunset.jpg)
-![Manual Correction Mode](docs/screenshots/vk_corr_mode.jpg)
+## v1.9.0 Vulkan Highlights (0 Validation Errors on `llvmpipe`)
+![Supersonic Stealth Fighter Jet](docs/screenshots/vk_v19_jet_flight_afterburner.png)
+![Path Traced 4-SPP Photo Mode](docs/screenshots/vk_v19_pt_photo.png)
+![Blue Hour Moon & Stars](docs/screenshots/vk_v19_moon_clouds.png)
+![Golden Hour Sun & Volumetric Clouds](docs/screenshots/vk_v19_sun_clouds.png)
+![On-Foot Driver RT Reflections](docs/screenshots/vk_v19_driver_rt_reflection.png)
+![GPU Compute Particles](docs/screenshots/vk_v19_gpu_particles.png)
+![GFX, ASTC Codec & Driver UI](docs/screenshots/vk_v19_astc_gfx_ui.png)
+
+## Third-Party Credits
+- **AMD FidelityFX SDK v1.1.4** (`FSR3` upscaler + Optical Flow v5 + Frame Interpolation): MIT License
+- **Qualcomm Snapdragon Game Super Resolution 2 (SGSR2)**: BSD-3-Clause License

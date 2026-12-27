@@ -3,7 +3,9 @@
 #include "../scene/Track.h"
 #include "../scene/Forest.h"
 #include "../scene/VehicleMeshes.h"
+#include "../scene/JetMeshes.h"
 #include "../physics/VehiclePhysics.h"
+#include "../physics/JetPhysics.h"
 #include <vector>
 
 namespace apex {
@@ -17,8 +19,8 @@ struct BlasObj {
 };
 
 struct alignas(16) RtMaterialEntry {
-    Vec4 baseKind;   // rgb = albedo tint, w = kind (0 road, 1 terrain, 2 conc, 3 rail/showcase, 4 foliage, 5 rock/bark, 6 player car, 7 traffic)
-    Vec4 roughMetal; // x = rough, y = metal, z = emissive, w = matFlags (1=chrome mirror, 2=showcase glass, 3=car glass, 4=car body, 5=rock/boulder, 6=bark)
+    Vec4 baseKind;   // rgb = albedo tint, w = kind (0 road, 1 terrain, 2 conc, 3 rail/showcase, 4 foliage, 5 rock/bark, 6 player car, 7 traffic, 8 city facade, 9 driver/jet)
+    Vec4 roughMetal; // x = rough, y = metal, z = emissive, w = matFlags (1=chrome mirror, 2=showcase glass, 3=car/jet glass, 4=car body, 5=rock/boulder, 6=bark)
     uint32_t vertOff = 0;
     uint32_t idxOff = 0;
     uint32_t texId = 0;
@@ -42,18 +44,24 @@ public:
               const WorldMeshes& world,
               const ForestMeshes& forest,
               const CarMeshes& carMeshes,
+              const JetMeshes& jetMeshes,
               const TextureSet& tex);
     bool initProxyBuffer(VkContext& vk, const TrackData& track, const WorldMeshes& world);
+    void updateTextures(VkContext& vk, const TextureSet& tex);
     void destroy(VkContext& vk);
 
     void updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx,
                     const CarState& car, const Mat4& matCar, int paintIdx,
                     const std::vector<TrafficCar>& traffic,
-                    const ForestMeshes& forest, int quality);
+                    const ForestMeshes& forest, int quality,
+                    const PlayerState* player = nullptr,
+                    const JetState* jet = nullptr);
 
     void updateProxyScene(const CarState& car, int paintIdx,
                           const std::vector<TrafficCar>& traffic,
-                          const ForestMeshes& forest);
+                          const ForestMeshes& forest,
+                          const PlayerState* player = nullptr,
+                          const JetState* jet = nullptr);
 
     bool ready() const { return ready_; }
     VkDescriptorSetLayout dsl() const { return dslRt_; }
@@ -84,6 +92,8 @@ private:
     BlasObj blasShowcaseChrome_, blasShowcaseGlass_;
     BlasObj blasCityFacade_, blasCityPlaza_, blasJungleRoad_, blasAirportRunway_;
     BlasObj blasCarBody_, blasCarTrim_, blasCarGlass_;
+    BlasObj blasDriverBody_, blasDriverHelmet_, blasDriverVisor_, blasDriverLimb_;
+    BlasObj blasJetBody_, blasJetCanopy_;
     BlasObj blasTraffic_;
     BlasObj blasPineTrunk_, blasPineCrown_, blasBroadCrown_, blasPalmCrown_, blasBoulder_;
 

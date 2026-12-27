@@ -7,7 +7,9 @@
 #include "../scene/Track.h"
 #include "../scene/Forest.h"
 #include "../scene/VehicleMeshes.h"
+#include "../scene/JetMeshes.h"
 #include "../physics/VehiclePhysics.h"
+#include "../physics/JetPhysics.h"
 #include "../net/NetSession.h"
 #include "../ui/HudRenderer.h"
 
@@ -76,6 +78,7 @@ struct RenderState {
     Vec2 photoJitNdc{0.0f, 0.0f};  // subpixel Halton jitter for PT photo mode
     bool captureToPhoto = false;   // render UI-free comp pass into fgImg_[0] for readback
     const PlayerState* player = nullptr;
+    const JetState* jet = nullptr;
     float frameDtSec = 0.016f; // Real elapsed frame dt for FSR 3.1.4 & OF v5 pacing
     float lightningFlash = 0.0f;
     bool corrMode = false;
@@ -87,12 +90,30 @@ struct RenderState {
     Vec3 camTarget{0, 15, 505};
 };
 
+struct alignas(16) GpuParticle {
+    Vec4 posLife;  // xyz = pos, w = age (<0 dead)
+    Vec4 velMaxL;  // xyz = vel, w = maxLife
+    Vec4 colKind;  // rgb = color, w = kind (0=smoke/dust, 1=waterSpray, 2=spark, 3=afterburnerPlasma, 4=contrail, 5=ambientMote)
+    Vec4 szAlpha;  // x = size0, y = size1, z = baseAlpha, w = seed
+};
+
 class ApexRenderer {
 public:
+    static constexpr uint32_t kMaxGpuParticles = 4096;
+    static constexpr uint32_t kMaxGpuSpawns = 256;
+
     bool init(VkContext& vk, const PlatformIO& io, const TrackData& track,
-              WorldMeshes& world, ForestMeshes& forest, CarMeshes& carMeshes,
+              WorldMeshes& world, ForestMeshes& forest, CarMeshes& carMeshes, JetMeshes& jetMeshes,
               const TextureSet& tex);
     void resizeTargets(VkContext& vk, uint32_t outW, uint32_t outH, int quality, float resScale, int upMode, bool halfResAoRefl = true);
+    void refreshTextures(VkContext& vk, const TextureSet& tex, const WorldMeshes& world) {
+        vkDeviceWaitIdle(vk.device);
+        rt_.updateTextures(vk, tex);
+        descriptorsInitialized_ = false;
+        writeDescriptorSets(vk, tex, world);
+        descriptorsInitialized_ = true;
+        cubeDirty_ = true;
+    }
     void destroy(VkContext& vk);
 
     void renderFrame(VkContext& vk, uint32_t swapImgIdx,
@@ -105,6 +126,7 @@ public:
                      const WorldMeshes& world,
                      const ForestMeshes& forest,
                      const CarMeshes& carMeshes,
+                     const JetMeshes& jetMeshes,
                      const TextureSet& tex,
                      const HudRenderer& hud,
                      const std::vector<RemotePeer>* remotePeers = nullptr);
@@ -113,11 +135,13 @@ public:
     bool hasValidFgMid() const { return fgValid_ && ffx_.fgReady(); }
     bool copyFgMidToSwapchain(VkContext& vk, uint32_t swapImgIdx, int midIdx, const HudRenderer& hud);
     bool readbackPhotoRGBA(VkContext& vk, std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH);
+    bool readPhotoReadbackBuffer(std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH) const;
 
     void markCubeDirty() { cubeDirty_ = true; prevValid_ = false; fgFrames_ = 0; fgValid_ = false; }
     bool rtReady() const { return rt_.ready(); }
     bool ptReady() const { return rt_.ready() && pipePtTraceHw_ != VK_NULL_HANDLE; }
     bool computeReady() const { return computeReady_; }
+    bool gpuParticlesReady() const { return gpuPartsReady_; }
     bool vxgiReady() const { return vxgiReady_; }
     bool fsr3Ready() const { return ffx_.fsr3Ready(); }
     bool sgsr2Ready() const { return ffx_.sgsr2Ready(); }
@@ -146,6 +170,8 @@ private:
     void writeDescriptorSets(VkContext& vk, const TextureSet& tex, const WorldMeshes& world);
     void presentImageWithUI(VkCommandBuffer cmd, VkContext& vk, uint32_t swapImgIdx,
                             VkDescriptorSet blitDs, const HudRenderer& hud);
+    void syncRailIndexBuffer(const WorldMeshes& world, const CarState& car);
+    void drawActiveRail(VkCommandBuffer cmd, const WorldMeshes& world);
 
     void fillGlobalUBO(GlobalUBO& u, const RenderState& rs, const Mat4& vp, const Mat4& view,
                        const Mat4& proj, const Mat4& lightVP, const Mat4& reflVP,
@@ -158,6 +184,8 @@ private:
                        int paintIdx, const Mat4& matCar, bool gbufOrShadow);
     void recordDrawDriver(VkCommandBuffer cmd, VkPipelineLayout pl, const CarMeshes& cm,
                           const PlayerState& plState, bool gbufOrShadow);
+    void recordDrawJet(VkCommandBuffer cmd, VkPipelineLayout pl, const JetMeshes& jm,
+                       const JetState& jet, bool gbufOrShadow);
     void recordDrawForestCulled(VkCommandBuffer cmd, const ForestMeshes& forest,
                                 const Frustum& frustum, const Vec3& camPos,
                                 bool isShadow, bool isCube, bool isRefl,
@@ -165,7 +193,7 @@ private:
                                 bool drawGrassAndShrubs, float drawDistScale = 1.0f, float grassDensity = 1.0f);
     void recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, uint32_t frameIdx,
                          const WorldMeshes& world, const ForestMeshes& forest,
-                         const CarMeshes& cm, const AdaptedCar* customCar,
+                         const CarMeshes& cm, const JetMeshes& jm, const AdaptedCar* customCar,
                          const FitOptions& fit, const CarState& car, const RenderState& rs,
                          const std::vector<TrafficCar>& traffic, const Mat4& matCar,
                          const Frustum& frustum, bool isCube, bool isRefl, bool useRtHw,
@@ -292,6 +320,28 @@ private:
     VkPipeline pipeRtDenoise_ = VK_NULL_HANDLE;
     VkPipeline pipeVxInject_ = VK_NULL_HANDLE;
     VkPipeline pipeVxDiff_ = VK_NULL_HANDLE;
+    VkPipeline pipePartSim_ = VK_NULL_HANDLE;
+    VkPipeline pipePartDraw_ = VK_NULL_HANDLE;
+
+    // GPU-Driven Compute Particle System (vkCmdDrawIndirect!)
+    VkDescriptorSetLayout dslPartSim_ = VK_NULL_HANDLE, dslPartDraw_ = VK_NULL_HANDLE;
+    VkPipelineLayout plPartSim_ = VK_NULL_HANDLE, plPartDraw_ = VK_NULL_HANDLE;
+    VkDescriptorSet dsPartSim_ = VK_NULL_HANDLE, dsPartDraw_ = VK_NULL_HANDLE;
+    GpuBuffer partBuf_, aliveIdxBuf_, indirectCmdBuf_, spawnBuf_;
+    bool gpuPartsReady_ = false;
+    uint32_t spawnCursor_ = 0;
+    uint32_t partRng_ = 1337u;
+    std::vector<GpuParticle> spawnScratch_;
+
+    // Dynamic Breakable Guardrail Index Buffer (zero static rail piercing car hood!)
+    GpuBuffer railDynIb_;
+    uint32_t railDynIdxCount_ = 0;
+    int lastBrokenBarriers_ = -1;
+    std::vector<uint32_t> railIdxScratch_;
+
+    // Post-submit Photo / Path-Tracing screenshot readback buffer (prevents reading unsubmitted black frames!)
+    GpuBuffer photoReadbackBuf_;
+    uint32_t photoRbW_ = 0, photoRbH_ = 0;
 
     Vec4 ssaoSamples_[24]{};
     Mat4 prevUnjitVP_ = Mat4::identity();

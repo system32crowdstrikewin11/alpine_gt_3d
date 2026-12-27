@@ -19,7 +19,9 @@ set(ENGINE_SOURCES
     engine/scene/Track.cpp
     engine/scene/Forest.cpp
     engine/scene/VehicleMeshes.cpp
+    engine/scene/JetMeshes.cpp
     engine/physics/VehiclePhysics.cpp
+    engine/physics/JetPhysics.cpp
     engine/net/NetSession.cpp
     engine/audio/AudioEngine.cpp
     engine/ui/HudRenderer.cpp

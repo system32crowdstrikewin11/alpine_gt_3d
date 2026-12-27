@@ -1,0 +1,137 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct Particle {
+    vec4 posLife;  // xyz = world pos, w = age (<0 means dead)
+    vec4 velMaxL;  // xyz = velocity, w = maxLife
+    vec4 colKind;  // rgb = color, w = kind (0=smoke/dust, 1=waterSpray, 2=spark, 3=afterburnerPlasma, 4=contrail, 5=ambientMote)
+    vec4 szAlpha;  // x = size0, y = size1, z = baseAlpha, w = seed/rot
+};
+
+layout(set = 0, binding = 0, std430) buffer ParticleBuf {
+    Particle p[];
+} uParts;
+
+layout(set = 0, binding = 1, std430) buffer AliveIdxBuf {
+    uint idx[];
+} uAlive;
+
+layout(set = 0, binding = 2, std430) buffer IndirectCmdBuf {
+    uint vertexCount;
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+} uCmd;
+
+layout(set = 0, binding = 3, std430) readonly buffer SpawnBuf {
+    Particle s[];
+} uSpawn;
+
+layout(push_constant) uniform SimPush {
+    vec4 dtTimeCursorCount; // x = dt, y = timeSec, z = spawnCursorF, w = spawnCountF
+    vec4 focusNightDens;    // xyz = focusPos (car/jet/player), w = nightFlag (0/1)
+    vec4 miscParams;        // x = smokeDensity, y = moteCountF, z = windX, w = windZ
+} pc;
+
+const uint kMaxParticles = 4096u;
+const uint kMoteBase = 3968u; // last 128 slots dedicated to zero-CPU ambient pollen / fireflies!
+
+float hash11(float p) {
+    p = fract(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    if (gid >= kMaxParticles) return;
+
+    float dt = clamp(pc.dtTimeCursorCount.x, 0.001, 0.05);
+    float time = pc.dtTimeCursorCount.y;
+    uint spawnCursor = uint(max(pc.dtTimeCursorCount.z, 0.0));
+    uint spawnCount = uint(max(pc.dtTimeCursorCount.w, 0.0));
+    float dens = pc.miscParams.x;
+
+    // 1) Ring-buffer spawn injection (overwrite slots [spawnCursor .. spawnCursor+spawnCount) mod kMoteBase)
+    if (gid < kMoteBase && spawnCount > 0u) {
+        uint rel = (gid + kMoteBase - (spawnCursor % kMoteBase)) % kMoteBase;
+        if (rel < spawnCount) {
+            uParts.p[gid] = uSpawn.s[rel];
+        }
+    }
+
+    Particle pt = uParts.p[gid];
+
+    // 2) Zero-CPU persistent ambient alpine sun-motes / night fireflies in slots [kMoteBase .. kMaxParticles)
+    if (gid >= kMoteBase) {
+        uint mi = gid - kMoteBase;
+        uint wantMotes = uint(clamp(pc.miscParams.y, 0.0, 128.0));
+        if (mi >= wantMotes) {
+            pt.posLife.w = -1.0;
+            uParts.p[gid] = pt;
+            return;
+        }
+        float seed = float(mi) * 17.31 + 1.17;
+        float ox = sin(seed * 1.17 + time * (0.25 + float(mi % 5u) * 0.05)) * 28.0;
+        float oz = cos(seed * 0.83 + time * (0.21 + float(mi % 4u) * 0.06)) * 28.0;
+        float oy = 0.8 + mod(seed * 0.71 + time * 0.42, 7.5) + sin(time * 1.6 + seed) * 0.55;
+        float night = pc.focusNightDens.w;
+        float pulse = night > 0.5 ? max(0.0, sin(time * 2.5 + seed * 3.1)) : (0.45 + 0.45 * sin(time * 1.3 + seed));
+        pt.posLife = vec4(pc.focusNightDens.xyz + vec3(ox, oy, oz), 0.5);
+        pt.velMaxL = vec4(0.0, 0.0, 0.0, 1.0);
+        pt.colKind = vec4(night > 0.5 ? vec3(0.68, 1.05, 0.36) : vec3(1.05, 0.90, 0.52), 5.0);
+        pt.szAlpha = vec4(night > 0.5 ? 0.16 : 0.11, night > 0.5 ? 0.16 : 0.11, pulse * (night > 0.5 ? 0.72 : 0.38), seed);
+        uParts.p[gid] = pt;
+        if (pulse > 0.12) {
+            uint slot = atomicAdd(uCmd.instanceCount, 1u);
+            if (slot < kMaxParticles) uAlive.idx[slot] = gid;
+        }
+        return;
+    }
+
+    // 3) Simulate active particle
+    if (pt.posLife.w < 0.0) return;
+
+    float kind = pt.colKind.w;
+    pt.posLife.w += dt;
+    if (pt.posLife.w >= pt.velMaxL.w || dens <= 0.02) {
+        pt.posLife.w = -1.0;
+        uParts.p[gid] = pt;
+        return;
+    }
+
+    if (kind < 0.5) {
+        // Smoke / dust plume: gentle buoyancy + air drag + wind drift
+        pt.velMaxL.xyz *= exp(-1.65 * dt);
+        pt.velMaxL.y += 1.35 * dt;
+        pt.velMaxL.x += pc.miscParams.z * dt;
+        pt.velMaxL.z += pc.miscParams.w * dt;
+    } else if (kind < 1.5) {
+        // Water spray droplet: ballistic gravity arc
+        pt.velMaxL.y -= 9.8 * dt;
+        pt.velMaxL.xyz *= exp(-0.85 * dt);
+    } else if (kind < 2.5) {
+        // Metallic spark / ember: snappy gravity + low drag
+        pt.velMaxL.y -= 13.5 * dt;
+        pt.velMaxL.xyz *= exp(-0.55 * dt);
+    } else if (kind < 3.5) {
+        // Fighter jet / nitro afterburner plasma: high drag thermal expansion
+        pt.velMaxL.xyz *= exp(-2.8 * dt);
+        pt.velMaxL.y += 0.9 * dt;
+    } else {
+        // Wingtip contrail / vapor cone: soft slow expansion & drift
+        pt.velMaxL.xyz *= exp(-2.2 * dt);
+        pt.velMaxL.y += 0.15 * dt;
+    }
+
+    pt.posLife.xyz += pt.velMaxL.xyz * dt;
+    uParts.p[gid] = pt;
+
+    // GPU-driven alive compaction -> zero-CPU vkCmdDrawIndirect!
+    uint slot = atomicAdd(uCmd.instanceCount, 1u);
+    if (slot < kMaxParticles) {
+        uAlive.idx[slot] = gid;
+    }
+}

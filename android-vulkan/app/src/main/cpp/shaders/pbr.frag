@@ -194,19 +194,22 @@ float rtTraceShadow(vec3 origin, vec3 dir, float tMin, float tMax, uint mask) {
 }
 
 float rtTraceSoftSunShadow(vec3 wPos, vec3 N, vec3 sunDir, bool selfIgnoreCar) {
+    float ndl = dot(N, sunDir);
+    if (ndl <= 0.0 || g.uCustomGfxParams.y < 0.5) return 0.0;
     uint mask = selfIgnoreCar ? 0xFDu : 0xFFu;
     vec3 orig = wPos + N * 0.18;
     vec3 up = abs(sunDir.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 T = normalize(cross(up, sunDir));
     vec3 B = cross(sunDir, T);
     float sunDiskR = mix(0.020, 0.036, smoothstep(0.45, 0.08, sunDir.y));
-    int samples = (g.uRtParams.z > 1.5) ? 8 : ((g.uRtParams.z > 0.5) ? 6 : 4);
+    int samples = (g.uRtParams.z > 1.5) ? 6 : ((g.uRtParams.z > 0.5) ? 4 : 2);
     float sum = 0.0;
     const float kGolden = 2.39996323;
-    for (int i = 0; i < 8; ++i) {
+    float rot = ignHash(gl_FragCoord.xy) * 6.2831853;
+    for (int i = 0; i < 6; ++i) {
         if (i >= samples) break;
         float r = sqrt((float(i) + 0.5) / float(samples)) * sunDiskR;
-        float a = float(i) * kGolden;
+        float a = rot + float(i) * kGolden;
         vec3 jDir = normalize(sunDir + (T * cos(a) + B * sin(a)) * r);
         sum += rtTraceShadow(orig, jDir, 0.08, 220.0, mask);
     }

@@ -74,6 +74,26 @@ struct GeomBuilder {
             }
         }
     }
+    void addSphere(float cx, float cy, float cz, float rad, int stacks, int slices,
+                   const Vec3& col = {1,1,1}) {
+        uint32_t sb = (uint32_t)data.verts.size();
+        for (int r = 0; r <= stacks; ++r) {
+            float phi = ((float)r / stacks) * kPi;
+            float sp = std::sin(phi), cp = std::cos(phi);
+            for (int c = 0; c <= slices; ++c) {
+                float th = ((float)c / slices) * kTwoPi;
+                Vec3 n{sp * std::cos(th), cp, sp * std::sin(th)};
+                addVert({cx + n.x * rad, cy + n.y * rad, cz + n.z * rad}, n,
+                        {(float)c / slices, (float)r / stacks}, col);
+            }
+        }
+        for (int r = 0; r < stacks; ++r) {
+            for (int c = 0; c < slices; ++c) {
+                uint32_t a = sb + r * (slices + 1) + c;
+                addQuad(a, a + slices + 1, a + slices + 2, a + 1);
+            }
+        }
+    }
     void computeSmoothNormals() {
         for (auto& v : data.verts) { v.nx = v.ny = v.nz = 0.0f; }
         for (size_t i = 0; i + 2 < data.indices.size(); i += 3) {

@@ -381,7 +381,8 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
                     addOBB(bulbG, bp + Vec3{0, 0.92f, 0} + a.right * (-side * 0.20f), a.right, {0,1,0}, a.tan, 0.04f, 0.14f, 0.10f, {0.22f, 0.88f, 1.0f});
                 }
             } else {
-                // Galvanized steel 3D W-beam guardrail outside curb
+                // Galvanized steel 3D W-beam guardrail outside curb (tracked per segment for clean break hiding!)
+                uint32_t rFirstIdx = (uint32_t)railG.data.indices.size();
                 float roIn = side * (kRoadHalfW + 0.34f);
                 float roOut = side * (kRoadHalfW + 0.44f);
                 Vec3 ga0 = a.pos + a.right * roIn + Vec3{0, 0.56f, 0};
@@ -409,6 +410,8 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
                     Vec3 pBase = a.pos + a.right * (side * (kRoadHalfW + 0.46f));
                     railG.addBox(pBase.x, pBase.y + 0.44f, pBase.z, 0.13f, 0.90f, 0.13f, {0.42f,0.44f,0.47f});
                 }
+                uint32_t rCountIdx = (uint32_t)railG.data.indices.size() - rFirstIdx;
+                wm.railRanges.push_back({(uint32_t)i, side > 0.0f ? 1u : 0u, rFirstIdx, rCountIdx});
                 if (i % 8 == 0 && !a.isTunnel) {
                     Vec3 refP = a.pos + a.right * (side * (kRoadHalfW + 0.30f)) + Vec3{0, 0.88f, 0};
                     bulbG.addBox(refP.x, refP.y, refP.z, 0.08f, 0.09f, 0.08f, side > 0 ? Vec3{1.0f,0.62f,0.16f} : Vec3{0.92f,0.95f,1.0f});
@@ -908,6 +911,7 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
     wm.jungleRoadMesh = vk.uploadMesh(jungleRoadG.data, kc);
     wm.airportRunwayMesh = vk.uploadMesh(airportRunwayG.data, kc);
     wm.concMesh = vk.uploadMesh(concG.data, kc);
+    wm.railAllIndices = railG.data.indices;
     wm.railMesh = vk.uploadMesh(railG.data, kc);
     wm.lampPostMesh = vk.uploadMesh(postG.data, kc);
     wm.lampBulbMesh = vk.uploadMesh(bulbG.data, false);

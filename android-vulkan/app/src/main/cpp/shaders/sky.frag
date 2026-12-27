@@ -29,6 +29,19 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
     vec4 uQualityParams;
     vec4 uScreenBlur;
     vec4 uSsaoSamples[24];
+    vec4 uWaterWakePosStr;
+    vec4 uRtParams;
+    mat4 uPrevVP;
+    vec4 uJitterParams;
+    vec4 uFsrParams;
+    vec4 uPrevCarPosWet;
+    vec4 uWakeNodes[6];
+    vec4 uRtExtra;
+    vec4 uWeatherParams;
+    vec4 uVoxelOriginSz;
+    vec4 uGradeVxParams;
+    vec4 uMblurParams;
+    vec4 uCustomGfxParams;
 } g;
 
 layout(set = 1, binding = 0) uniform sampler2D uNoiseTex;
@@ -50,45 +63,103 @@ void main() {
 
     vec3 sunDir = normalize(g.uSunDirInt.xyz);
     vec3 sunColor = g.uSunColorExp.rgb;
+    float sunVis = smoothstep(-0.08, 0.05, sunDir.y);
     vec3 zenith = g.uZenithCov.rgb;
     vec3 horizon = g.uHorizonStar.rgb;
     vec3 ground = g.uGroundLamp.rgb;
     float time = g.uCamPosTime.w;
     float starAlpha = g.uHorizonStar.w;
     float skipCumulus = g.uHlDirSkipCum.w;
+    float wWet = clamp(g.uWeatherParams.x, 0.0, 1.0);
+    float cloudCover = clamp(g.uZenithCov.w, 0.0, 1.0);
 
+    // Opposite elevated lunar direction (visible prominently in Sunset / Blue Hour / Night, subtle in Day!)
+    vec3 moonDir = normalize(vec3(-sunDir.x * 0.82 + 0.18, max(-sunDir.y * 0.70 + 0.34, 0.28), -sunDir.z * 0.82 + 0.12));
+
+    // Rayleigh atmospheric sky gradient with warm horizon band
     float h = clamp(rd.y, 0.0, 1.0);
-    vec3 col = mix(horizon, zenith, pow(max(h, 1e-6), 0.48));
+    vec3 col = mix(horizon, zenith, pow(max(h, 1e-6), 0.46));
     if (rd.y < 0.0) {
         col = mix(horizon, ground, smoothstep(0.0, -0.35, rd.y));
     }
+    // Subtle horizon belt warmth during low sun
+    float sunsetBand = smoothstep(0.45, 0.04, sunDir.y) * exp(-abs(rd.y) * 9.5);
+    col += mix(horizon, sunColor, 0.55) * sunsetBand * (0.20 + 0.25 * max(dot(rd, sunDir), 0.0));
 
-    // Mie forward scatter + glowing solar halo + crisp sun disc
+    // Physical Sun: Mie forward scatter + glowing corona + limb-darkened solar disk + subtle glint
     float mu = max(dot(rd, sunDir), 0.0);
-    col += sunColor * pow(max(mu, 1e-6), 6.0) * 0.28;
-    col += sunColor * pow(max(mu, 1e-6), 64.0) * 0.85;
-    col += sunColor * smoothstep(0.9985, 0.9996, mu) * 14.0;
+    float stormDim = mix(1.0, 0.35, wWet * 0.65);
+    col += sunColor * pow(max(mu, 1e-6), 6.0) * 0.28 * stormDim * (0.4 + 0.6 * sunVis);
+    col += sunColor * pow(max(mu, 1e-6), 56.0) * 0.92 * stormDim * sunVis;
+    col += sunColor * pow(max(mu, 1e-6), 420.0) * 2.4 * stormDim * sunVis;
+    float sunDiscEdge = smoothstep(0.9986, 0.99945, mu);
+    if (sunDiscEdge > 0.001 && sunVis > 0.01) {
+        float cosAng = clamp((mu - 0.9986) / (1.0 - 0.9986), 0.0, 1.0);
+        float limb = mix(0.62, 1.0, sqrt(cosAng));
+        col += sunColor * sunDiscEdge * limb * 16.5 * sunVis * stormDim;
+    }
+
+    // Procedural Moon: maria plains, highlands, subtle craters, solar phase illumination & Earthshine!
+    float muMoon = dot(rd, moonDir);
+    float moonNightBoost = mix(0.28, 1.0, smoothstep(0.45, 0.05, sunDir.y) + starAlpha * 0.65);
+    // Cool lunar atmospheric aureole
+    col += vec3(0.46, 0.58, 0.86) * pow(max(muMoon, 0.0), 18.0) * 0.09 * moonNightBoost * stormDim;
+    col += vec3(0.66, 0.78, 1.00) * pow(max(muMoon, 0.0), 220.0) * 0.24 * moonNightBoost * stormDim;
+    float moonR = 0.044; // generous crisp angular radius (~2.5 deg) so clearly visible & reflected in water/car!
+    float moonCosEdge = cos(moonR);
+    if (muMoon > moonCosEdge && rd.y > 0.01) {
+        vec3 mRight = normalize(cross(vec3(0.0, 1.0, 0.0), moonDir));
+        vec3 mUp = cross(moonDir, mRight);
+        vec3 rel = rd - moonDir;
+        vec2 mUv = vec2(dot(rel, mRight), dot(rel, mUp)) / sin(moonR);
+        float r2 = dot(mUv, mUv);
+        if (r2 < 1.0) {
+            float z = sqrt(max(1.0 - r2, 0.0));
+            vec3 mN = normalize(mRight * mUv.x + mUp * mUv.y + moonDir * z);
+            // Lunar surface albedo via noise256: dark basaltic maria + cratered bright highlands
+            vec2 sUv = mUv * 0.32 + vec2(0.42, 0.19);
+            float maria = texture(uNoiseTex, sUv).r;
+            float detail = texture(uNoiseTex, sUv * 3.1 + 0.27).g;
+            float crater = smoothstep(0.62, 0.86, texture(uNoiseTex, sUv * 6.3 + 0.71).b);
+            vec3 mAlb = mix(vec3(0.44, 0.46, 0.50), vec3(0.92, 0.94, 0.98), smoothstep(0.32, 0.74, maria));
+            mAlb *= mix(0.84, 1.12, detail) * mix(1.0, 0.78, crater * 0.65);
+            // Realistic soft phase terminator (slightly gibbous toward sun) + Earthshine on dark limb
+            vec3 phaseLight = normalize(sunDir * 0.65 + vec3(0.35, 0.25, 0.25));
+            float phase = smoothstep(-0.18, 0.24, dot(mN, phaseLight));
+            float limbAA = smoothstep(1.0, 0.90, sqrt(r2));
+            vec3 moonLit = mAlb * (mix(0.14, 1.42, phase) + 0.14 * smoothstep(0.2, 0.8, z));
+            float dayBlend = mix(0.32, 1.0, clamp(moonNightBoost, 0.0, 1.0));
+            col = mix(col, moonLit * vec3(0.92, 0.95, 1.04) * dayBlend + col * (1.0 - dayBlend) * 0.55, limbAA * (0.45 + 0.55 * moonNightBoost) * stormDim);
+        }
+    }
+
+    // Night/Blue-hour starfield + soft Milky Way band
+    if (starAlpha > 0.01 && rd.y > 0.04) {
+        float mw = smoothstep(0.32, 0.0, abs(rd.x * 0.65 - rd.y * 0.55 + 0.22));
+        float mwN = texture(uNoiseTex, rd.xz * 1.4 + 0.15).r;
+        col += vec3(0.28, 0.36, 0.62) * mw * mwN * starAlpha * 0.22 * smoothstep(0.04, 0.25, rd.y);
+        vec2 suv = floor(rd.xz / max(rd.y, 0.08) * 145.0);
+        float st = hash21(suv);
+        if (st > 0.9925) {
+            float tw = 0.6 + 0.4 * sin(time * 2.8 + st * 900.0);
+            vec3 stCol = st > 0.997 ? vec3(1.0, 0.90, 0.78) : vec3(0.84, 0.92, 1.0);
+            col += stCol * starAlpha * tw * smoothstep(0.04, 0.28, rd.y) * 1.65;
+        }
+    }
 
     // Subtle high-altitude wispy cirrus & cubemap cloud layer (fast noise256 lookup!)
     if (rd.y > 0.025) {
-        vec2 cuv = rd.xz / (rd.y + 0.18) * 0.42 + vec2(time * 0.004, time * 0.002);
+        vec2 cuv = rd.xz / (rd.y + 0.18) * 0.40 + vec2(time * 0.004, time * 0.002);
         float c1 = texture(uNoiseTex, cuv).r;
         float c2 = texture(uNoiseTex, cuv * 2.3 + 0.41).g;
-        float cov = g.uZenithCov.w;
-        float cloud = smoothstep(0.62 - cov * 0.28, 0.88, c1 * 0.65 + c2 * 0.35);
-        if (skipCumulus > 0.5) cloud *= 0.28;
-        vec3 cCol = mix(g.uCloudShadeSpd.rgb, g.uCloudLitVol.rgb, smoothstep(0.35, 0.85, c1) * 0.6 + pow(max(mu, 1e-6), 3.0) * 0.4);
-        col = mix(col, cCol, cloud * smoothstep(0.025, 0.20, rd.y) * 0.78);
-    }
-
-    // Night/Blue-hour starfield
-    if (starAlpha > 0.01 && rd.y > 0.05) {
-        vec2 suv = floor(rd.xz / max(rd.y, 0.08) * 140.0);
-        float st = hash21(suv);
-        if (st > 0.994) {
-            float tw = 0.6 + 0.4 * sin(time * 3.0 + st * 900.0);
-            col += vec3(0.85, 0.92, 1.0) * starAlpha * tw * smoothstep(0.05, 0.28, rd.y) * 1.4;
-        }
+        float c3 = texture(uNoiseTex, cuv * 4.8 + 0.17).b;
+        float cloud = smoothstep(0.62 - cloudCover * 0.28, 0.88, c1 * 0.58 + c2 * 0.30 + c3 * 0.12);
+        if (skipCumulus > 0.5) cloud *= 0.30;
+        float sunGlow = pow(max(mu, 1e-6), 4.0) * sunVis;
+        float moonGlow = pow(max(muMoon, 0.0), 6.0) * moonNightBoost;
+        vec3 cCol = mix(g.uCloudShadeSpd.rgb, g.uCloudLitVol.rgb, smoothstep(0.35, 0.85, c1) * 0.6 + sunGlow * 0.45);
+        cCol += vec3(0.45, 0.58, 0.85) * moonGlow * 0.28;
+        col = mix(col, cCol, cloud * smoothstep(0.025, 0.20, rd.y) * 0.76);
     }
 
     fragColor = vec4(max(col, 0.0), 1.0);

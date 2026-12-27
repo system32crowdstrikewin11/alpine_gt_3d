@@ -86,6 +86,13 @@ struct WorldBoxProxy {
 
 constexpr float kTerrainSpan = 2360.0f;
 
+struct RailSegRange {
+    uint32_t segIdx = 0;
+    uint32_t sideIdx = 0; // 0 = left (-1), 1 = right (+1)
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = 0;
+};
+
 struct WorldMeshes {
     GpuMesh terrainMesh; // full unified mesh for RT BLAS
     TerrainChunk terrainChunks[16]; // 4x4 frustum-culled chunks for fast raster passes!
@@ -95,6 +102,8 @@ struct WorldMeshes {
     GpuMesh airportRunwayMesh; // Airport concrete runway + taxiway deck
     GpuMesh concMesh;
     GpuMesh railMesh;
+    std::vector<RailSegRange> railRanges;
+    std::vector<uint32_t> railAllIndices;
     GpuMesh lampPostMesh;
     GpuMesh lampBulbMesh;
     GpuMesh showcaseChromeMesh;

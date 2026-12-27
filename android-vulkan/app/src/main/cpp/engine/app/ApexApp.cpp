@@ -14,19 +14,22 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     io_ = io;
     loadTuning();
     loadGfxSettings();
+    vk.texCodecPref = std::clamp(pendingTexCodecPref_, 0, 4);
     const std::string pipeCachePath = io_.filesDir.empty() ? std::string() : (io_.filesDir + "/apex_vk_pipe.cache");
     if (!pipeCachePath.empty()) vk.loadPipelineCache(pipeCachePath);
-    tex_ = buildProceduralTextures(vk);
+    tex_ = buildProceduralTextures(vk, hudSnap_.potatoMode);
     track_ = buildTrackData();
     world_ = buildWorldMeshes(vk, track_);
     forest_ = buildForestAndProps(vk, track_);
     carMeshes_ = buildVehicleMeshes(vk);
+    jetMeshes_ = buildJetMeshes(vk);
     traffic_ = createTrafficFleet(track_);
     resetCarToStart(car_, track_);
+    spawnJetAtAirport(jet_, track_);
     camYaw_ = car_.yaw;
     forest_.updateGrassRing(vk, track_, car_.x, car_.z, hudSnap_.quality, 0.0, true);
     hud_.init(vk);
-    if (!renderer_.init(vk, io_, track_, world_, forest_, carMeshes_, tex_)) return false;
+    if (!renderer_.init(vk, io_, track_, world_, forest_, carMeshes_, jetMeshes_, tex_)) return false;
     if (!pipeCachePath.empty()) vk.savePipelineCache(pipeCachePath);
     hudSnap_.rtSupported = renderer_.rtReady();
     hudSnap_.ptSupported = renderer_.ptReady();
@@ -45,6 +48,8 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     hudSnap_.vrrTimingSupported = vk.displayTimingSupported;
     hudSnap_.astcActive = vk.astcLdrSupported;
     hudSnap_.texFormatLabel = vk.texFormatLabel();
+    hudSnap_.texCodecPref = vk.texCodecPref;
+    hudSnap_.texCodecPrefLabel = vk.texCodecPrefLabel();
     hudSnap_.renderW = renderer_.renderW();
     hudSnap_.renderH = renderer_.renderH();
     hudSnap_.aoW = renderer_.aoW();
@@ -62,11 +67,12 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     syncVrrHint(&vk);
     if (enableAudio) audio_.init();
     updateCamera(1.0f);
-    APEX_LOGI("ApexEngine v1.8.0 initialized (%.0fm track, threads=%u, Vulkan %s [%s], DRV=%s, TEX=%s, HW-RT=%d PT=%d CS-RT=%d VXGI=%d, FSR3=%d SGSR2=%d MFG=%d)",
+    APEX_LOGI("ApexEngine v1.9.0 initialized (%.0fm track, threads=%u, Vulkan %s [%s], DRV=%s, TEX=%s [%s], GPU-PART=%d, HW-RT=%d PT=%d CS-RT=%d VXGI=%d, FSR3=%d SGSR2=%d MFG=%d)",
               track_.totalLen, ThreadPool::global().workerCount(),
               vk.gpuName.c_str(), vk.isMali ? "Mali" : (vk.isAdreno ? "Adreno" : "Other"),
               hudSnap_.activeDriverStatus.c_str(),
-              hudSnap_.texFormatLabel.c_str(),
+              hudSnap_.texFormatLabel.c_str(), hudSnap_.texCodecPrefLabel.c_str(),
+              renderer_.gpuParticlesReady() ? 1 : 0,
               hudSnap_.rtSupported ? 1 : 0, hudSnap_.ptSupported ? 1 : 0, hudSnap_.computeSupported ? 1 : 0,
               hudSnap_.vxgiReady ? 1 : 0,
               hudSnap_.fsr3Supported ? 1 : 0, hudSnap_.sgsr2Supported ? 1 : 0,
@@ -81,6 +87,7 @@ void ApexApp::shutdown(VkContext& vk) {
     if (customCar_) { customCar_->destroy(vk); customCar_.reset(); }
     renderer_.destroy(vk);
     hud_.destroy(vk);
+    jetMeshes_.destroy(vk);
     carMeshes_.destroy(vk);
     forest_.destroy(vk);
     world_.destroy(vk);
@@ -119,8 +126,8 @@ void ApexApp::loadTuning() {
 }
 
 void ApexApp::saveGfxSettings() {
-    char buf[256];
-    std::snprintf(buf, sizeof(buf), "%d %d %d %d %d %d %d %d %d %d %d %d %d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f",
+    char buf[280];
+    std::snprintf(buf, sizeof(buf), "%d %d %d %d %d %d %d %d %d %d %d %d %d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %d",
                   hudSnap_.halfResAoRefl ? 1 : 0, hudSnap_.vrsOn ? 1 : 0, hudSnap_.vrrOn ? 1 : 0,
                   hudSnap_.fgMult, hudSnap_.drsOn ? 1 : 0,
                   hudSnap_.gradeMode, hudSnap_.vxgiOn ? 1 : 0,
@@ -128,7 +135,7 @@ void ApexApp::saveGfxSettings() {
                   hudSnap_.volFogOn ? 1 : 0, hudSnap_.waterReflOn ? 1 : 0, hudSnap_.barrierMode,
                   hudSnap_.motionBlur, hudSnap_.clearcoatBoost, hudSnap_.waterDetail,
                   hudSnap_.drawDistScale, hudSnap_.grassDensity, hudSnap_.smokeDensity,
-                  hudSnap_.bloomStrength, hudSnap_.exposureMul);
+                  hudSnap_.bloomStrength, hudSnap_.exposureMul, hudSnap_.texCodecPref);
     io_.saveSetting("apex_gfx_v2", buf);
 }
 
@@ -155,6 +162,11 @@ void ApexApp::loadGfxSettings() {
             hudSnap_.volFogOn = (vf != 0);
             hudSnap_.waterReflOn = (wr != 0);
             hudSnap_.barrierMode = std::clamp(bm, 0, 2);
+            int tcp = 0;
+            if (iss >> tcp) {
+                pendingTexCodecPref_ = std::clamp(tcp, 0, 4);
+                hudSnap_.texCodecPref = pendingTexCodecPref_;
+            }
             return;
         }
     }
@@ -404,6 +416,7 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
         case UIAction::StartRace:
             hudSnap_.timeTrial = true; hudSnap_.gameState = 1; hudSnap_.camMode = 0; hudSnap_.paused = false;
             hudSnap_.onFoot = false; player_.active = false; hudSnap_.photoMode = false;
+            jet_.active = false; hudSnap_.jetActive = false;
             resetBarriers(car_); resetCarToStart(car_, track_); camYaw_ = car_.yaw;
             forest_.invalidateGrass();
             showToast("GO! 3 LAPS");
@@ -411,21 +424,25 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
         case UIAction::StartCruise:
             hudSnap_.timeTrial = false; hudSnap_.gameState = 1; hudSnap_.camMode = 0; hudSnap_.paused = false;
             hudSnap_.onFoot = false; player_.active = false; hudSnap_.photoMode = false;
+            jet_.active = false; hudSnap_.jetActive = false;
             resetBarriers(car_); resetCarToStart(car_, track_); camYaw_ = car_.yaw;
             forest_.invalidateGrass();
             showToast("SCENIC CRUISE");
             break;
         case UIAction::RetryRace:
             hudSnap_.gameState = 1; hudSnap_.paused = false; hudSnap_.onFoot = false; player_.active = false;
+            jet_.active = false; hudSnap_.jetActive = false;
             resetBarriers(car_); resetCarToStart(car_, track_); camYaw_ = car_.yaw;
             break;
         case UIAction::FreeCruise:
             hudSnap_.timeTrial = false; hudSnap_.gameState = 1; hudSnap_.paused = false; hudSnap_.onFoot = false; player_.active = false;
+            jet_.active = false; hudSnap_.jetActive = false;
             resetBarriers(car_); resetCarToStart(car_, track_); camYaw_ = car_.yaw;
             break;
         case UIAction::Menu:
             hudSnap_.gameState = 0; hudSnap_.garageOpen = false; hudSnap_.photoMode = false;
             hudSnap_.onFoot = false; player_.active = false;
+            jet_.active = false; hudSnap_.jetActive = false;
             break;
         case UIAction::TogglePause:
             hudSnap_.paused = !hudSnap_.paused; audio_.setPaused(hudSnap_.paused);
@@ -473,6 +490,13 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
             break;
         case UIAction::ToggleOnFoot:
             if (hudSnap_.gameState != 1) break;
+            if (jet_.active) {
+                jet_.active = false;
+                hudSnap_.jetActive = false;
+                camYaw_ = car_.yaw;
+                showToast("RETURNED TO GT");
+                break;
+            }
             if (!player_.active) {
                 enterOnFoot(player_, car_, track_);
                 hudSnap_.onFoot = true;
@@ -488,6 +512,50 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
                 player_.active = false;
                 hudSnap_.onFoot = false;
                 camYaw_ = car_.yaw;
+            }
+            break;
+        case UIAction::ToggleJetMode:
+            if (hudSnap_.gameState == 0) hudSnap_.gameState = 1;
+            if (!jet_.spawned) spawnJetAtAirport(jet_, track_);
+            if (!jet_.active) {
+                player_.active = false;
+                hudSnap_.onFoot = false;
+                jet_.active = true;
+                hudSnap_.jetActive = true;
+                hudSnap_.garageOpen = false;
+                camYaw_ = jet_.yaw;
+                showToast("FIGHTER JET * J FOR CAR");
+            } else {
+                jet_.active = false;
+                hudSnap_.jetActive = false;
+                camYaw_ = car_.yaw;
+                showToast("ENTERED GT");
+            }
+            break;
+        case UIAction::ToggleJetGear:
+            gearTogglePending_ = true;
+            showToast(jet_.gearDown ? "GEAR UP" : "GEAR DOWN");
+            break;
+        case UIAction::CycleTexCodec:
+            hudSnap_.texCodecPref = (hudSnap_.texCodecPref + 1) % 5;
+            pendingTexCodecPref_ = hudSnap_.texCodecPref;
+            texRefreshPending_ = true;
+            saveGfxSettings();
+            if (vkOpt) {
+                vkOpt->texCodecPref = hudSnap_.texCodecPref;
+                vkDeviceWaitIdle(vkOpt->device);
+                tex_.destroy(*vkOpt);
+                tex_ = buildProceduralTextures(*vkOpt, hudSnap_.potatoMode);
+                renderer_.refreshTextures(*vkOpt, tex_, world_);
+                hudSnap_.texCodecPrefLabel = vkOpt->texCodecPrefLabel();
+                hudSnap_.texFormatLabel = vkOpt->texFormatLabel();
+                hudSnap_.astcActive = vkOpt->astcLdrSupported;
+                texRefreshPending_ = false;
+                showToast("TEX: " + hudSnap_.texCodecPrefLabel + " (" + hudSnap_.texFormatLabel + ")");
+            } else {
+                static const char* kPrefNames[] = {"AUTO", "ASTC", "BCN", "ETC2", "RGBA8"};
+                hudSnap_.texCodecPrefLabel = kPrefNames[hudSnap_.texCodecPref];
+                showToast("REBUILDING TEX: " + hudSnap_.texCodecPrefLabel + "...");
             }
             break;
         case UIAction::ToggleFirstPerson:
@@ -921,8 +989,16 @@ void ApexApp::onKey(int keyCode, bool down) {
         case 'A': case 'a': keyA_ = down; break;
         case 'S': case 's': keyS_ = down; break;
         case 'D': case 'd': keyD_ = down; break;
+        case 'I': case 'i': case 19: keyUp_ = down; break; // 19 = AKEYCODE_DPAD_UP
+        case 'K': case 'k': case 20: keyDn_ = down; break; // 20 = AKEYCODE_DPAD_DOWN
         case ' ': keySpace_ = down; break;
         case 16:  keyShift_ = down; break;
+        case 'J': case 'j':
+            if (down) dispatchUIAction(nullptr, UIAction::ToggleJetMode, 0);
+            break;
+        case 'L': case 'l':
+            if (down && jet_.active) dispatchUIAction(nullptr, UIAction::ToggleJetGear, 0);
+            break;
         case 'E': case 'e':
             if (down) dispatchUIAction(nullptr, UIAction::ToggleOnFoot, 0);
             break;
@@ -943,8 +1019,9 @@ void ApexApp::updateCamera(float dt) {
     float targetFov = 54.0f * kDeg2Rad;
     Vec3 cf{std::sin(car_.yaw), 0.0f, std::cos(car_.yaw)};
     if (hudSnap_.photoMode) {
-        Vec3 anchor = player_.active ? Vec3{player_.x, player_.y + 1.15f, player_.z}
-                                     : Vec3{car_.x, car_.y + 0.95f, car_.z};
+        Vec3 anchor = jet_.active ? Vec3{jet_.x, jet_.y + 1.25f, jet_.z}
+                    : (player_.active ? Vec3{player_.x, player_.y + 1.15f, player_.z}
+                                      : Vec3{car_.x, car_.y + 0.95f, car_.z});
         float dx = anchor.x + std::sin(orbitYaw_) * std::cos(orbitPitch_) * orbitDist_;
         float dy = anchor.y + std::sin(orbitPitch_) * orbitDist_;
         float dz = anchor.z + std::cos(orbitYaw_) * std::cos(orbitPitch_) * orbitDist_;
@@ -960,6 +1037,31 @@ void ApexApp::updateCamera(float dt) {
         float dz = car_.z + std::cos(orbitYaw_) * std::cos(orbitPitch_) * orbitDist_;
         camPos_ = {expLerp(camPos_.x, dx, 8.0f, dt), expLerp(camPos_.y, dy, 8.0f, dt), expLerp(camPos_.z, dz, 8.0f, dt)};
         camTarget_ = {car_.x, car_.y + 1.15f, car_.z};
+    } else if (jet_.active) {
+        if (hudSnap_.camMode == 2) {
+            float y = jet_.yaw + orbitYaw_;
+            camPos_ = {jet_.x + std::sin(y) * std::cos(orbitPitch_) * orbitDist_,
+                       std::max(jet_.y + 1.2f + std::sin(orbitPitch_) * orbitDist_, track_.getTerrainHeight(jet_.x, jet_.z) + 1.0f),
+                       jet_.z + std::cos(y) * std::cos(orbitPitch_) * orbitDist_};
+            camTarget_ = {jet_.x, jet_.y + 1.2f, jet_.z};
+            targetFov = 58.0f * kDeg2Rad;
+        } else {
+            camYaw_ += wrapAngle(jet_.yaw - camYaw_) * (1.0f - std::exp(-7.5f * dt));
+            float machN = clampf(jet_.mach / 1.45f, 0.0f, 1.0f);
+            camBack_ = expLerp(camBack_, 18.8f + machN * 5.2f + (jet_.afterburner ? 2.2f : 0.0f), 5.0f, dt);
+            camH_ = expLerp(camH_, 4.6f + machN * 0.9f, 5.0f, dt);
+            camSwing_ = expLerp(camSwing_, jet_.roll * -2.1f, 5.0f, dt);
+            float cp = std::cos(jet_.pitch), sp = std::sin(jet_.pitch);
+            float cfx = std::sin(camYaw_) * cp, cfy = sp, cfz = std::cos(camYaw_) * cp;
+            float crx = std::cos(camYaw_), crz = -std::sin(camYaw_);
+            camPos_ = {jet_.x - cfx * camBack_ + crx * camSwing_,
+                       jet_.y - cfy * camBack_ * 0.65f + camH_,
+                       jet_.z - cfz * camBack_ + crz * camSwing_};
+            float th = track_.getTerrainHeight(camPos_.x, camPos_.z);
+            if (camPos_.y < th + 2.0f) camPos_.y = th + 2.0f;
+            camTarget_ = {jet_.x + cfx * 18.0f, jet_.y + cfy * 14.0f + 1.4f, jet_.z + cfz * 18.0f};
+            targetFov = (58.0f + machN * 14.0f + (jet_.afterburner ? 6.0f : 0.0f)) * kDeg2Rad;
+        }
     } else if (player_.active) {
         float pfx = std::sin(player_.yaw), pfz = std::cos(player_.yaw);
         float bob = player_.moving ? std::sin(player_.walkPhase) * (player_.sprinting ? 0.065f : 0.038f) : 0.0f;
@@ -1013,7 +1115,27 @@ void ApexApp::stepSimOnly(float dt, const VehicleInput& in) {
     float wr = customCar_ ? customCar_->wheelRadius : 0.355f;
     const auto& wp = kWeatherPresets[std::clamp(hudSnap_.weatherIdx, 0, 4)];
     float wGrip = wp.gripMul;
-    if (player_.active) {
+    if (jet_.active) {
+        bool pUp = keyUp_ || hudSnap_.upPressed;
+        bool pDn = keyDn_ || hudSnap_.dnPressed;
+        stepJetPhysics(jet_, track_, in, pUp, pDn, gearTogglePending_, dt);
+        gearTogglePending_ = false;
+        hudSnap_.jetActive = true;
+        hudSnap_.jetGearDown = jet_.gearDown;
+        hudSnap_.jetAfterburner = jet_.afterburner;
+        hudSnap_.jetOnGround = jet_.onGround;
+        hudSnap_.jetSpeedKmh = jet_.speedKmh;
+        hudSnap_.jetMach = jet_.mach;
+        hudSnap_.jetAltAgl = jet_.altAgl;
+        hudSnap_.jetThrottle = jet_.throttle;
+        hudSnap_.jetPitch = jet_.pitch;
+        hudSnap_.jetRoll = jet_.roll;
+        VehicleInput parked{};
+        parked.handbrake = true;
+        stepVehiclePhysics(car_, traffic_, smoke_, track_, world_.checkpoints, tune_, parked,
+                           hw, hl, ox, oz, wr, false, false, dt, finished, chimeHz,
+                           wGrip, hudSnap_.barrierMode, hudSnap_.smokeDensity, wp.snowCover);
+    } else if (player_.active) {
         stepOnFootPhysics(player_, car_, track_, smoke_, in, dt, hudSnap_.smokeDensity);
         VehicleInput parked{};
         parked.handbrake = true;
@@ -1062,6 +1184,7 @@ void ApexApp::setPotatoForCapture(bool enabled) {
 void ApexApp::setOnFootForCapture(bool onFoot, bool firstPerson) {
     if (onFoot) {
         hudSnap_.gameState = 1;
+        jet_.active = false; hudSnap_.jetActive = false;
         enterOnFoot(player_, car_, track_);
         player_.active = true;
         player_.firstPerson = firstPerson;
@@ -1071,6 +1194,53 @@ void ApexApp::setOnFootForCapture(bool onFoot, bool firstPerson) {
     } else {
         player_.active = false;
         hudSnap_.onFoot = false;
+        camYaw_ = car_.yaw;
+    }
+    updateCamera(1.0f);
+}
+
+void ApexApp::setJetForCapture(bool active, bool airborne, float altM, bool afterburner) {
+    if (!jet_.spawned) spawnJetAtAirport(jet_, track_);
+    hudSnap_.gameState = 1;
+    player_.active = false; hudSnap_.onFoot = false;
+    jet_.active = active;
+    hudSnap_.jetActive = active;
+    hudSnap_.camMode = 0;
+    if (active) {
+        if (airborne) {
+            float th = track_.getTerrainHeight(jet_.x, jet_.z);
+            jet_.y = std::max(th + altM, altM);
+            jet_.altAgl = jet_.y - th;
+            jet_.onGround = false;
+            jet_.gearDown = false;
+            jet_.gearAnim = 0.0f;
+            jet_.pitch = 0.14f;
+            jet_.roll = 0.42f;
+            jet_.throttle = 1.0f;
+            jet_.afterburner = afterburner;
+            jet_.speedMs = afterburner ? 375.0f : 230.0f;
+            jet_.speedKmh = jet_.speedMs * 3.6f;
+            jet_.mach = jet_.speedMs / 340.3f;
+            float cp = std::cos(jet_.pitch), sp = std::sin(jet_.pitch);
+            jet_.vx = std::sin(jet_.yaw) * cp * jet_.speedMs;
+            jet_.vy = sp * jet_.speedMs;
+            jet_.vz = std::cos(jet_.yaw) * cp * jet_.speedMs;
+            jet_.flamePulse = 0.85f;
+        } else {
+            spawnJetAtAirport(jet_, track_);
+            jet_.active = true;
+        }
+        hudSnap_.jetGearDown = jet_.gearDown;
+        hudSnap_.jetAfterburner = jet_.afterburner;
+        hudSnap_.jetOnGround = jet_.onGround;
+        hudSnap_.jetSpeedKmh = jet_.speedKmh;
+        hudSnap_.jetMach = jet_.mach;
+        hudSnap_.jetAltAgl = jet_.altAgl;
+        hudSnap_.jetThrottle = jet_.throttle;
+        hudSnap_.jetPitch = jet_.pitch;
+        hudSnap_.jetRoll = jet_.roll;
+        camYaw_ = jet_.yaw;
+    } else {
         camYaw_ = car_.yaw;
     }
     updateCamera(1.0f);
@@ -1193,7 +1363,70 @@ uint64_t ApexApp::renderHeldFrame(VkContext& vk, float /*rawDt*/, uint32_t swapI
     return desiredNs;
 }
 
+void ApexApp::flushPendingPhoto(VkContext& vk, bool waitFence) {
+    if (!photoCopyInFlight_) return;
+    if (waitFence && photoCopySlot_ < VkContext::kMaxFramesInFlight && vk.inFlightFences[photoCopySlot_]) {
+        VkResult wr = vkWaitForFences(vk.device, 1, &vk.inFlightFences[photoCopySlot_], VK_TRUE, 5000000000ull);
+        if (wr != VK_SUCCESS) {
+            APEX_LOGW("flushPendingPhoto: fence wait returned %d", (int)wr);
+            return;
+        }
+    }
+    const bool isPt = photoCopyIsPt_;
+    photoCopyInFlight_ = false;
+    std::vector<uint8_t> rgba;
+    uint32_t pw = 0, ph = 0;
+    if (!renderer_.readPhotoReadbackBuffer(rgba, pw, ph) || pw == 0 || ph == 0) {
+        photoSnapPending_ = false;
+        photoPtPending_ = false;
+        hudSnap_.photoPtRunning = false;
+        showToast("PHOTO CAPTURE FAILED");
+        return;
+    }
+    bool forceSync = !photoOverridePath_.empty();
+    if (!isPt && photoSnapPending_) {
+        photoSnapPending_ = false;
+        finishAndSavePhoto(rgba, pw, ph, "APEX_SNAP", forceSync);
+    } else if (isPt && photoPtPending_) {
+        const size_t rgbN = (size_t)pw * ph * 3;
+        if (photoAccumRgb_.size() != rgbN || photoAccumW_ != pw || photoAccumH_ != ph) {
+            photoAccumRgb_.assign(rgbN, 0.0f);
+            photoAccumW_ = pw;
+            photoAccumH_ = ph;
+            hudSnap_.photoPtProgress = 0;
+        }
+        for (size_t i = 0, p = 0; i < (size_t)pw * ph; ++i, p += 3) {
+            float lr = std::pow(rgba[i*4+0] * (1.0f / 255.0f), 2.2f);
+            float lg = std::pow(rgba[i*4+1] * (1.0f / 255.0f), 2.2f);
+            float lb = std::pow(rgba[i*4+2] * (1.0f / 255.0f), 2.2f);
+            photoAccumRgb_[p+0] += std::isfinite(lr) ? lr : 0.0f;
+            photoAccumRgb_[p+1] += std::isfinite(lg) ? lg : 0.0f;
+            photoAccumRgb_[p+2] += std::isfinite(lb) ? lb : 0.0f;
+        }
+        hudSnap_.photoPtProgress++;
+        if (hudSnap_.photoPtProgress >= hudSnap_.photoPtSamples) {
+            float invN = 1.0f / (float)std::max(1, hudSnap_.photoPtProgress);
+            std::vector<uint8_t> outRgba((size_t)pw * ph * 4, 255);
+            for (size_t i = 0, p = 0; i < (size_t)pw * ph; ++i, p += 3) {
+                float r = std::max(0.0f, photoAccumRgb_[p+0] * invN);
+                float g = std::max(0.0f, photoAccumRgb_[p+1] * invN);
+                float b = std::max(0.0f, photoAccumRgb_[p+2] * invN);
+                outRgba[i*4+0] = (uint8_t)std::clamp((int)std::lround(std::pow(r, 1.0f / 2.2f) * 255.0f), 0, 255);
+                outRgba[i*4+1] = (uint8_t)std::clamp((int)std::lround(std::pow(g, 1.0f / 2.2f) * 255.0f), 0, 255);
+                outRgba[i*4+2] = (uint8_t)std::clamp((int)std::lround(std::pow(b, 1.0f / 2.2f) * 255.0f), 0, 255);
+                outRgba[i*4+3] = 255;
+            }
+            photoPtPending_ = false;
+            hudSnap_.photoPtRunning = false;
+            hudSnap_.rtMode = photoPtPrevRtMode_;
+            photoAccumRgb_.clear();
+            finishAndSavePhoto(outRgba, pw, ph, "APEX_PT", forceSync);
+        }
+    }
+}
+
 uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
+    if (photoCopyInFlight_) flushPendingPhoto(vk, true);
     float dt = clampf(rawDt, 0.001f, 0.05f);
     if (hudSnap_.drsOn && !hudSnap_.paused && activeSliders_.empty()) {
         drsTimer_ += dt;
@@ -1268,6 +1501,18 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
         }
     }
     if (pendingRebuild_ && rawModel_) rebuildCustomCar(vk);
+    if (texRefreshPending_) {
+        vk.texCodecPref = std::clamp(hudSnap_.texCodecPref, 0, 4);
+        vkDeviceWaitIdle(vk.device);
+        tex_.destroy(vk);
+        tex_ = buildProceduralTextures(vk, hudSnap_.potatoMode);
+        renderer_.refreshTextures(vk, tex_, world_);
+        hudSnap_.texCodecPrefLabel = vk.texCodecPrefLabel();
+        hudSnap_.texFormatLabel = vk.texFormatLabel();
+        hudSnap_.astcActive = vk.astcLdrSupported;
+        texRefreshPending_ = false;
+        showToast("TEX: " + hudSnap_.texCodecPrefLabel + " (" + hudSnap_.texFormatLabel + ")");
+    }
 
     // Consume any Wi-Fi Direct / P2P events from Android Java UI thread
     {
@@ -1293,12 +1538,15 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
 
     // Sync active multi-touch controls
     hudSnap_.leftPressed = hudSnap_.rightPressed = hudSnap_.brkPressed = hudSnap_.nosPressed = hudSnap_.gasPressed = false;
+    hudSnap_.upPressed = hudSnap_.dnPressed = false;
     for (const auto& kv : activeTouchBtns_) {
         if (kv.second == 1) hudSnap_.leftPressed = true;
         else if (kv.second == 2) hudSnap_.rightPressed = true;
         else if (kv.second == 3) hudSnap_.brkPressed = true;
         else if (kv.second == 4) hudSnap_.nosPressed = true;
         else if (kv.second == 5) hudSnap_.gasPressed = true;
+        else if (kv.second == 6) hudSnap_.dnPressed = true;
+        else if (kv.second == 7) hudSnap_.upPressed = true;
     }
 
     if (!hudSnap_.paused) {
@@ -1311,14 +1559,21 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
         in.boost = (keyShift_ || hudSnap_.nosPressed);
         stepSimOnly(dt, in);
         const auto& wp = kWeatherPresets[std::clamp(hudSnap_.weatherIdx, 0, 4)];
-        float baseSplash = car_.inWater ? clampf(car_.waterDepth * 3.8f * (0.28f + car_.speed / 110.0f), 0.0f, 1.0f) : 0.0f;
-        float wetHiss = (!car_.inWater && (car_.wetness > 0.12f || wp.roadWetness > 0.3f))
-                      ? std::max(car_.wetness, wp.roadWetness * 0.65f) * clampf(car_.speed / 180.0f, 0.0f, 0.28f) : 0.0f;
-        float splashSfx = clampf(baseSplash + car_.entrySplash * 0.55f + wetHiss, 0.0f, 1.0f);
         float rainAmb = wp.rainMode == 2 ? 1.0f : (wp.rainMode == 1 ? 0.58f : 0.0f);
-        audio_.update(car_.rpm, player_.active ? 0.0f : car_.speed,
-                      player_.active ? 0.0f : (in.gas > 0 ? in.gas : (in.brk > 0 && car_.vForward < -0.4f ? 0.5f : 0.0f)),
-                      car_.slip, hudSnap_.gameState == 1 && !player_.active, tune_.enginePitch, splashSfx, rainAmb);
+        if (jet_.active) {
+            float jetRpm = 2200.0f + jet_.throttle * 4800.0f + (jet_.afterburner ? 1600.0f : 0.0f);
+            float jetSpdFake = clampf(jet_.speedKmh * 0.28f, 0.0f, 320.0f);
+            audio_.update(jetRpm, jetSpdFake, clampf(jet_.throttle, 0.1f, 1.0f), 0.0f,
+                          hudSnap_.gameState == 1, 1.45f, jet_.afterburner ? 0.35f : 0.0f, rainAmb);
+        } else {
+            float baseSplash = car_.inWater ? clampf(car_.waterDepth * 3.8f * (0.28f + car_.speed / 110.0f), 0.0f, 1.0f) : 0.0f;
+            float wetHiss = (!car_.inWater && (car_.wetness > 0.12f || wp.roadWetness > 0.3f))
+                          ? std::max(car_.wetness, wp.roadWetness * 0.65f) * clampf(car_.speed / 180.0f, 0.0f, 0.28f) : 0.0f;
+            float splashSfx = clampf(baseSplash + car_.entrySplash * 0.55f + wetHiss, 0.0f, 1.0f);
+            audio_.update(car_.rpm, player_.active ? 0.0f : car_.speed,
+                          player_.active ? 0.0f : (in.gas > 0 ? in.gas : (in.brk > 0 && car_.vForward < -0.4f ? 0.5f : 0.0f)),
+                          car_.slip, hudSnap_.gameState == 1 && !player_.active, tune_.enginePitch, splashSfx, rainAmb);
+        }
     } else if (hudSnap_.photoMode) {
         updateCamera(dt);
     }
@@ -1332,8 +1587,11 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
         hudSnap_.toastAlpha = clampf(toastTimer_ * 2.0f, 0.0f, 1.0f);
     } else hudSnap_.toastAlpha = 0.0f;
 
-    Vec3 grassAnchor = player_.active ? Vec3{player_.x, player_.y, player_.z} : Vec3{car_.x, car_.y, car_.z};
-    forest_.updateGrassRing(vk, track_, grassAnchor.x, grassAnchor.z, hudSnap_.quality, timeSec_ * 1000.0);
+    if (!jet_.active || jet_.altAgl < 65.0f) {
+        Vec3 grassAnchor = jet_.active ? Vec3{jet_.x, jet_.y, jet_.z}
+                         : (player_.active ? Vec3{player_.x, player_.y, player_.z} : Vec3{car_.x, car_.y, car_.z});
+        forest_.updateGrassRing(vk, track_, grassAnchor.x, grassAnchor.z, hudSnap_.quality, timeSec_ * 1000.0);
+    }
     hud_.build((float)vk.swapExtent.width, (float)vk.swapExtent.height, hudSnap_, car_, track_, traffic_, fit_, tune_, hudSnap_.resScale);
     hud_.upload(vk);
 
@@ -1349,7 +1607,7 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
     rs.bloomOn = hudSnap_.bloomOn;
     rs.volFogOn = hudSnap_.volFogOn;
     rs.waterReflOn = hudSnap_.waterReflOn;
-    rs.potatoMode = hudSnap_.potatoMode;
+    rs.potatoMode = hudSnap_.potatoMode && !photoPtPending_;
     rs.motionBlur = hudSnap_.photoMode ? 0.0f : hudSnap_.motionBlur;
     rs.clearcoatBoost = hudSnap_.clearcoatBoost;
     rs.waterDetail = hudSnap_.waterDetail;
@@ -1379,8 +1637,10 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
     rs.camFov = camFov_;
     rs.camPos = camPos_;
     rs.camTarget = camTarget_;
-    rs.camRoll = hudSnap_.photoMode ? hudSnap_.photoRollDeg * kDeg2Rad : 0.0f;
+    rs.camRoll = hudSnap_.photoMode ? hudSnap_.photoRollDeg * kDeg2Rad
+                                    : (jet_.active && hudSnap_.camMode == 0 ? jet_.roll * 0.22f : 0.0f);
     rs.player = player_.active ? &player_ : nullptr;
+    rs.jet = jet_.spawned ? &jet_ : nullptr;
     rs.captureToPhoto = wantPhotoCap;
     if (photoPtPending_) {
         int sIdx = hudSnap_.photoPtProgress + 1;
@@ -1390,54 +1650,15 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
     }
 
     renderer_.renderFrame(vk, swapImgIdx, rs, car_, fit_, customCar_ ? &(*customCar_) : nullptr,
-                          traffic_, smoke_, world_, forest_, carMeshes_, tex_, hud_, &net_.peers());
+                          traffic_, smoke_, world_, forest_, carMeshes_, jetMeshes_, tex_, hud_, &net_.peers());
     hudSnap_.renderW = renderer_.renderW();
     hudSnap_.renderH = renderer_.renderH();
 
     if (wantPhotoCap) {
-        std::vector<uint8_t> rgba;
-        uint32_t pw = 0, ph = 0;
-        if (renderer_.readbackPhotoRGBA(vk, rgba, pw, ph) && pw > 0 && ph > 0) {
-            bool forceSync = !photoOverridePath_.empty();
-            if (photoSnapPending_) {
-                photoSnapPending_ = false;
-                finishAndSavePhoto(rgba, pw, ph, "APEX_SNAP", forceSync);
-            } else if (photoPtPending_) {
-                const size_t rgbN = (size_t)pw * ph * 3;
-                if (photoAccumRgb_.size() != rgbN || photoAccumW_ != pw || photoAccumH_ != ph) {
-                    photoAccumRgb_.assign(rgbN, 0.0f);
-                    photoAccumW_ = pw;
-                    photoAccumH_ = ph;
-                    hudSnap_.photoPtProgress = 0;
-                }
-                for (size_t i = 0, p = 0; i < (size_t)pw * ph; ++i, p += 3) {
-                    photoAccumRgb_[p+0] += std::pow(rgba[i*4+0] * (1.0f / 255.0f), 2.2f);
-                    photoAccumRgb_[p+1] += std::pow(rgba[i*4+1] * (1.0f / 255.0f), 2.2f);
-                    photoAccumRgb_[p+2] += std::pow(rgba[i*4+2] * (1.0f / 255.0f), 2.2f);
-                }
-                hudSnap_.photoPtProgress++;
-                if (hudSnap_.photoPtProgress >= hudSnap_.photoPtSamples) {
-                    float invN = 1.0f / (float)std::max(1, hudSnap_.photoPtProgress);
-                    std::vector<uint8_t> outRgba((size_t)pw * ph * 4, 255);
-                    for (size_t i = 0, p = 0; i < (size_t)pw * ph; ++i, p += 3) {
-                        outRgba[i*4+0] = (uint8_t)std::clamp((int)std::lround(std::pow(photoAccumRgb_[p+0] * invN, 1.0f / 2.2f) * 255.0f), 0, 255);
-                        outRgba[i*4+1] = (uint8_t)std::clamp((int)std::lround(std::pow(photoAccumRgb_[p+1] * invN, 1.0f / 2.2f) * 255.0f), 0, 255);
-                        outRgba[i*4+2] = (uint8_t)std::clamp((int)std::lround(std::pow(photoAccumRgb_[p+2] * invN, 1.0f / 2.2f) * 255.0f), 0, 255);
-                        outRgba[i*4+3] = 255;
-                    }
-                    photoPtPending_ = false;
-                    hudSnap_.photoPtRunning = false;
-                    hudSnap_.rtMode = photoPtPrevRtMode_;
-                    photoAccumRgb_.clear();
-                    finishAndSavePhoto(outRgba, pw, ph, "APEX_PT", forceSync);
-                }
-            }
-        } else {
-            photoSnapPending_ = false;
-            photoPtPending_ = false;
-            hudSnap_.photoPtRunning = false;
-            showToast("PHOTO CAPTURE FAILED");
-        }
+        // Defer readback until AFTER vk.endFrame() submits this command buffer & GPU signals its fence!
+        photoCopyInFlight_ = true;
+        photoCopyIsPt_ = photoPtPending_;
+        photoCopySlot_ = vk.frameIdx;
     }
 
     heldQueue_.clear();
