@@ -126,6 +126,26 @@ std::string PlatformIO::readClipboard() const {
     vm->DetachCurrentThread();
     return out;
 }
+std::string PlatformIO::getLocalIpv4() const {
+    if (!gNativeApp || !gNativeApp->activity) return "";
+    JavaVM* vm = gNativeApp->activity->vm;
+    JNIEnv* env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return "";
+    std::string out;
+    jclass cls = env->GetObjectClass(gNativeApp->activity->clazz);
+    jmethodID mid = env->GetStaticMethodID(cls, "getLocalIpv4FromNative", "()Ljava/lang/String;");
+    if (mid) {
+        jstring js = (jstring)env->CallStaticObjectMethod(cls, mid);
+        if (js) {
+            const char* cs = env->GetStringUTFChars(js, nullptr);
+            if (cs) { out = cs; env->ReleaseStringUTFChars(js, cs); }
+            env->DeleteLocalRef(js);
+        }
+    }
+    env->DeleteLocalRef(cls);
+    vm->DetachCurrentThread();
+    return out;
+}
 }
 
 extern "C" JNIEXPORT void JNICALL

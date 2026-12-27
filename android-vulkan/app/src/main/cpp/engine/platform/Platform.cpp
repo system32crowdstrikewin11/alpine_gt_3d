@@ -104,6 +104,7 @@ void PlatformIO::copyText(const std::string& text) const {
     APEX_LOGI("Clipboard copy (headless stub): %s", text.c_str());
 }
 std::string PlatformIO::readClipboard() const { return ""; }
+std::string PlatformIO::getLocalIpv4() const { return ""; }
 void PlatformIO::requestOpenDriverPicker() const {
     APEX_LOGI("Custom Vulkan driver .zip picker requested (headless stub).");
 }

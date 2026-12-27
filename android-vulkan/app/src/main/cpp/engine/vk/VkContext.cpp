@@ -59,9 +59,9 @@ bool VkContext::createInstanceCommon(const std::vector<const char*>& baseExts, b
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     appInfo.pApplicationName = "APEX PASS";
-    appInfo.applicationVersion = VK_MAKE_VERSION(1, 9, 0);
+    appInfo.applicationVersion = VK_MAKE_VERSION(1, 9, 1);
     appInfo.pEngineName = "ApexEngine";
-    appInfo.engineVersion = VK_MAKE_VERSION(1, 9, 0);
+    appInfo.engineVersion = VK_MAKE_VERSION(1, 9, 1);
     appInfo.apiVersion = apiVersionUsed;
 
     VkInstanceCreateInfo ci{};

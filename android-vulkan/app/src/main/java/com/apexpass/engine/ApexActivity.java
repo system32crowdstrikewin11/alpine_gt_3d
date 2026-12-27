@@ -231,8 +231,28 @@ public class ApexActivity extends NativeActivity {
     public static String readClipboardFromNative() {
         final ApexActivity act = sInstance;
         if (act == null || act.p2pBridge == null) return "";
+        final String[] res = new String[]{""};
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        act.runOnUiThread(() -> {
+            try {
+                res[0] = act.p2pBridge.readClipboardText();
+            } catch (Throwable ignored) {
+                res[0] = "";
+            } finally {
+                latch.countDown();
+            }
+        });
         try {
-            return act.p2pBridge.readClipboardText();
+            latch.await(250, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {}
+        return res[0] != null ? res[0] : "";
+    }
+
+    public static String getLocalIpv4FromNative() {
+        final ApexActivity act = sInstance;
+        if (act == null || act.p2pBridge == null) return "";
+        try {
+            return act.p2pBridge.getLocalIpv4();
         } catch (Throwable ignored) {
             return "";
         }

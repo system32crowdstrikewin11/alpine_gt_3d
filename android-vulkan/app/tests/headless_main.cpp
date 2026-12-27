@@ -95,7 +95,55 @@ static std::vector<uint8_t> buildMiniGlbTriangle() {
     return glb;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    bool p2pOnly = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--p2p-only") p2pOnly = true;
+    }
+
+    // -1) Live UDP P2P Loopback Handshake, Token Sync, Invite Code & Rebind test
+    {
+        NetSession host, client;
+        if (!host.startP2pHost(0, "192.168.49.1")) {
+            APEX_LOGE("P2P host start failed: %s (errno=%d)", host.statusText().c_str(), host.lastSockErrno());
+            return 40;
+        }
+        std::string decIp; uint16_t decPort = 0, decTok = 0;
+        bool decOk = NetSession::decodeInviteCode(host.inviteCode(), decIp, decPort, decTok);
+        if (!decOk || decPort != host.localPort()) {
+            APEX_LOGE("P2P invite decode failed: code='%s' decOk=%d port=%u/%u",
+                      host.inviteCode().c_str(), decOk ? 1 : 0, (unsigned)decPort, (unsigned)host.localPort());
+            return 41;
+        }
+        // Simulate Wi-Fi Direct auto-pair with token=0 -> client adopts host token via PktJoinAck
+        if (!client.connectDirect("127.0.0.1", host.localPort(), 0, false)) {
+            APEX_LOGE("P2P client connect failed: %s (errno=%d)", client.statusText().c_str(), client.lastSockErrno());
+            return 42;
+        }
+        CarState cH{}, cC{};
+        cH.x = 12.0f; cH.z = 34.0f;
+        cC.x = 56.0f; cC.z = 78.0f;
+        for (int i = 0; i < 15; ++i) {
+            host.tick(1.0f / 30.0f, cH, 0, "HOST");
+            client.tick(1.0f / 30.0f, cC, 2, "PEER");
+        }
+        bool paired = host.isConnected() && client.isConnected() && host.totalPlayers() == 2 && client.totalPlayers() == 2;
+        bool stateOk = !host.peers().empty() && std::fabs(host.peers()[0].x - 56.0f) < 1.0f &&
+                       !client.peers().empty() && std::fabs(client.peers()[0].x - 12.0f) < 1.0f;
+        uint16_t prevPort = host.localPort();
+        host.stop();
+        client.stop();
+        bool rebindOk = host.startP2pHost(prevPort, "");
+        host.stop();
+        // Verify whitespace/lowercase invite decode robustness
+        bool fuzzyOk = NetSession::decodeInviteCode("  " + host.encodeInviteCode("192.168.43.1", 47211, 0xABCD) + " \n", decIp, decPort, decTok)
+                       && decIp == "192.168.43.1" && decPort == 47211 && decTok == 0xABCD;
+        APEX_LOGI("P2P loopback test: paired=%d stateOk=%d rebindOk=%d fuzzyOk=%d",
+                  paired ? 1 : 0, stateOk ? 1 : 0, rebindOk ? 1 : 0, fuzzyOk ? 1 : 0);
+        if (!paired || !stateOk || !rebindOk || !fuzzyOk) return 43;
+        if (p2pOnly) return 0;
+    }
+
     std::string outDir = "tests/out";
     std::filesystem::create_directories(outDir);
     std::filesystem::remove(outDir + "/apex_gfx_v1.cfg");

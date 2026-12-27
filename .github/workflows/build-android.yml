@@ -70,7 +70,7 @@ jobs:
       - name: Upload APK & source archive as GitHub Actions artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: apex-pass-vulkan-v1.9.0
+          name: apex-pass-vulkan-v1.9.1
           path: |
             android-vulkan/build/apk/apex-pass-vulkan-arm64.apk
             android-vulkan/build/apk/SHA256SUMS.txt
@@ -94,17 +94,15 @@ jobs:
               android-vulkan/build/apk/apex-pass-vulkan-arm64.apk \
               android-vulkan/build/apk/SHA256SUMS.txt \
               apex-pass-vulkan-source.zip \
-              --title "APEX PASS ${TAG} — Full ASTC 4x4/6x6/8x8, Stealth Fighter Jet, GPU Indirect Particles, Sun/Moon & Clouds, RT Driver/Jet Reflections & PT Photo Fix" \
-              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.8.0, \`versionCode 11\`).
+              --title "APEX PASS ${TAG} — P2P / LAN / Wi-Fi Direct Fix & Socket Diagnostics" \
+              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.9.0, \`versionCode 12\`).
 
-          **What's New in ${TAG}:**
-          - **Fixed Black Path-Traced & Photo Screenshots (\`PT RENDER\` / \`SNAP PNG\`)**: replaced premature pre-submit \`vkDeviceWaitIdle\` readback with an in-command-buffer \`fgImg_[0] -> photoReadbackBuf_\` copy + \`TRANSFER_WRITE -> HOST_READ\` memory barrier waited via \`vkWaitForFences\` right after \`vk.endFrame()\` submits, plus finite/NaN sanitizers in \`pt_trace_hw.comp\`, \`comp.frag\`, and linear accumulation. Verified non-black single-frame \`SNAP PNG\` and 4-SPP \`PT RENDER\`!
-          - **Full Multi-Footprint ASTC Compression (\`4x4\`, \`6x6\`, \`8x8\`)**: Khronos LDR spec encoder (\`block_mode 0x053\`, C.2.19 exact bilinear weight-grid infill + LS refinement + \`ThreadPool\` parallel mip chains) verified at \`4x4\` (8 bpp, 40.96 dB), \`6x6\` (3.56 bpp, 30.44 dB), and \`8x8\` (2.0 bpp, 29.06 dB) with \`VK_EXT_astc_decode_mode\` (\`UNORM8\`), \`VK_EXT_texture_compression_astc_hdr\` probe, ASTC preferred on both Mali and Adreno, and runtime \`TEX:\` codec switcher (\`AUTO / ASTC / BCN / ETC2 / RGBA8\`).
-          - **Flyable High-Poly Stealth Fighter Jet (\`JET / CAR\`, \`J\`)**: lofted chined stealth fuselage, DSI intakes, gold bubble canopy, interior cockpit/seat/helmet/green HUD, swept delta wings, 4 AIM missiles, 2 drop tanks, canted twin tails, retractable tricycle landing gear (\`L\` or \`GR:DN/UP\`), twin vectoring nozzles with HDR afterburners & Mach vapor cone, artificial pitch/roll horizon reticle, flight telemetry (\`KM/H\`, \`MACH\`, \`ALT\`, \`THR\`), and 7-button flight touch controls.
-          - **GPU Compute Indirect Particle System (\`particles_sim.comp\` + \`vkCmdDrawIndirect\`)**: 4,096-particle SSBO with \`atomicAdd\` compaction and single indirect draw call powering tire/lockup smoke, water spray, off-road dust, guardrail sparks, Fighter Jet afterburner trails & wingtip contrails, and persistent zero-CPU ambient pollen/fireflies.
-          - **Sun, Cratered Moon & Upgraded 3D Volumetric Clouds**: limb-darkened physical Sun disk + Mie corona, basaltic maria/cratered phase-lit Moon with Earthshine + Milky Way/stars in \`sky.frag\`, and towering cumulus slab supporting below/inside/above-cloud flight with Sun+Moon dual-lobe HG silver lining in \`cloud.frag\`.
-          - **Fixed Ghost Character & Jet Reflections in RT/PT**: added driver body/helmet/visor/limb & Fighter Jet BLASes + \`kind = 9.0\` shading in \`rt_refl_hw.comp\` and \`pt_trace_hw.comp\`, rounded racing shoulders/limbs, and \`RtContext::updateTextures()\` fix for zero validation errors across runtime texture codec switching.
-          - **Fixed Guardrail-Through-Hood & Off-Road Sinking Bugs**: dynamic breakable guardrail index buffer (\`railDynIb_\`) removes smashed rail segments immediately across main, reflection, cubemap, shadow, and G-buffer passes; 4-wheel diagonal terrain clearance keeps the GT chassis cleanly above steep grassy slopes.
-          - **Lossless Mobile Vulkan / TBDR Optimizations**: exact per-layout \`transitionImage\` stage/access barriers (removing \`ALL_COMMANDS_BIT\`), removed \`TRANSFER_DST_BIT\` from \`ssrCol_\`/\`hdrCol_\` for ARM AFBC / Qualcomm UBWC compatibility, and tuned HW-RT soft shadow taps (\`2/4/6\`) with early-out.
-          - **Zero-Legacy \`main\` Branch**: moved archived single-file WebGL2 build (\`web/alpine_gt_3d_v2.html\`) to the \`legacy-web\` branch so \`main\` is 100% pure native C++20/Vulkan."
+          **What's Fixed in ${TAG}:**
+          - **Hardened UDP Socket Creation (\`NetSession\`)**: switched to explicit \`IPPROTO_UDP\`, dropped \`SO_REUSEPORT\` from unicast P2P game sockets (kept only for multicast discovery listeners), added clean plain \`AF_INET\` port-0 retry and full dual-stack \`AF_INET6\` (\`IPV6_V6ONLY = 0\`) fallback with IPv4-mapped address conversion.
+          - **Exact Socket Error Diagnostics (instead of generic \`P2P BIND ERR\`)**: surfaces real \`errno\` & stage (\`SOCK4/BIND4/E13/E98\`) directly in the \`MULTI\` panel & toast — highlighting \`NET BLOCKED E13 - ALLOW NET/REINSTALL\` when Android/HyperOS denies app socket access (e.g., stale upgrade permission state from \`v1.6.0\` or OS firewall toggle).
+          - **Fixed Android 10–16 Clipboard Read (\`JOIN CLIP\`)**: moved \`ClipboardManager.getPrimaryClip()\` onto the Android UI thread with a \`CountDownLatch\` (250 ms timeout) so \`JOIN CLIP\` no longer returns empty/fails from the native render thread.
+          - **Smarter Local IPv4 Selection (Wi-Fi Direct / Hotspot / LAN)**: checks \`IFF_UP && !IFF_LOOPBACK\`, ranks \`p2p*\` (\`192.168.49.*\`) → \`swlan*\`/\`ap*\`/\`rndis*\` (hotspot) → \`wlan*\` (Wi-Fi) → other LAN, avoids cellular CGNAT when Wi-Fi exists, caches \`hostIp_\` (zero per-frame \`getifaddrs()\`), and adds a Java \`NetworkInterface\` fallback via \`ApexP2pBridge.getLocalIpv4()\`.
+          - **Hardened Wi-Fi Direct Bridge (\`ApexP2pBridge\`)**: listens for \`WIFI_P2P_STATE_CHANGED_ACTION\`, checks existing Wi-Fi Direct groups immediately via \`requestConnectionInfo()\`, catches \`SecurityException\`, and displays readable errors (\`TURN ON WIFI FOR WFD\`, \`WFD BUSY - RETRY\`, \`WFD UNSUPPORTED\`).
+          - **Token Sync Fix on \`PktJoinAck\`**: clients connecting with \`token = 0\` (Wi-Fi Direct auto-pair) now adopt the host token automatically. Verified via live UDP loopback P2P test (\`paired=1 stateOk=1 rebindOk=1 fuzzyOk=1\`).
+          - Includes all \`v1.9.0\` features: PT/photo screenshot black-screen fix, ASTC \`4x4/6x6/8x8\`, Stealth Fighter Jet, GPU indirect particles, Sun/Moon & volumetric clouds, RT driver/jet reflections, dynamic breakable guardrails, and zero-legacy \`main\` branch."
           fi

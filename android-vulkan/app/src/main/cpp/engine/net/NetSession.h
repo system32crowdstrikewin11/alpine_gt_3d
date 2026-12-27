@@ -56,13 +56,13 @@ public:
     NetSession(const NetSession&) = delete;
     NetSession& operator=(const NetSession&) = delete;
 
-    bool startLanHost(const std::string& roomName, uint16_t gamePort = kDefaultGamePort);
+    bool startLanHost(const std::string& roomName, uint16_t gamePort = kDefaultGamePort, const std::string& fallbackIp = "");
     bool startLanScan(uint16_t discPort = kDiscoveryPort);
     bool joinLanRoom(const LanRoom& room);
 
-    bool startP2pHost(uint16_t gamePort = kDefaultGamePort);
+    bool startP2pHost(uint16_t gamePort = kDefaultGamePort, const std::string& fallbackIp = "");
     bool joinP2pCode(const std::string& code);
-    bool connectDirect(const std::string& ip, uint16_t port, uint16_t token = 0, bool isHost = false);
+    bool connectDirect(const std::string& ip, uint16_t port, uint16_t token = 0, bool isHost = false, const std::string& fallbackIp = "");
     void stop();
 
     void tick(float dt, const CarState& localCar, int paintIdx, const std::string& playerName);
@@ -73,6 +73,7 @@ public:
     int totalPlayers() const;
     uint32_t localId() const { return localId_; }
     uint16_t localPort() const { return boundPort_; }
+    int lastSockErrno() const { return lastSockErr_; }
     const std::string& inviteCode() const { return inviteCode_; }
     const std::string& statusText() const { return status_; }
     const std::vector<LanRoom>& discoveredRooms() const { return rooms_; }
@@ -81,10 +82,12 @@ public:
 
     static std::string encodeInviteCode(const std::string& ip, uint16_t port, uint16_t token);
     static bool decodeInviteCode(const std::string& code, std::string& outIp, uint16_t& outPort, uint16_t& outToken);
-    static std::string queryLocalIPv4();
+    static std::string queryLocalIPv4(const std::string& fallbackIp = "");
 
 private:
-    bool openUdpSocket(int& outFd, uint16_t port, bool reuse, bool broadcast, bool joinMulticast);
+    bool openUdpSocket(int& outFd, bool& outIsV6, uint16_t port, bool reuse, bool broadcast, bool joinMulticast);
+    void sendToIPv4(int fd, bool isV6, uint32_t addrNet, uint16_t portNet, const void* data, size_t len);
+    ssize_t recvFromIPv4(int fd, void* buf, size_t maxLen, uint32_t& outAddrNet, uint16_t& outPortNet);
     void closeFd(int& fd);
     void recvDiscovery();
     void recvGame();
@@ -92,10 +95,15 @@ private:
     void sendPunch();
     void sendState(const CarState& car, int paintIdx, const std::string& playerName);
     void upsertPeer(uint32_t peerId, const uint8_t* pkt, size_t len, uint32_t addrNet, uint16_t portNet);
+    std::string formatSockErr(const char* prefix) const;
 
     NetMode mode_ = NetMode::Off;
     int discFd_ = -1;
     int gameFd_ = -1;
+    bool discV6_ = false;
+    bool gameV6_ = false;
+    int lastSockErr_ = 0;
+    const char* lastSockOp_ = "";
     uint16_t discPort_ = kDiscoveryPort;
     uint16_t boundPort_ = 0;
     uint16_t roomToken_ = 0;
@@ -104,6 +112,7 @@ private:
     uint32_t targetAddrNet_ = 0;
     uint16_t targetPortNet_ = 0;
     std::string roomName_ = "APEX PASS ROOM";
+    std::string hostIp_;
     std::string inviteCode_;
     std::string status_ = "OFFLINE";
 
