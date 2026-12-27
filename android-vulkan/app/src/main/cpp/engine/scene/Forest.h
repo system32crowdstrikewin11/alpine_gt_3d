@@ -28,6 +28,13 @@ struct ForestMeshes {
     GpuMesh pineCrownLod1;
     GpuMesh broadTrunkLod1;
     GpuMesh broadCrownLod1;
+    GpuMesh palmTrunkLod1;
+    GpuMesh palmCrownLod1;
+    GpuMesh boulderLod1;
+
+    // Far LOD2 cross-card impostors (4 tris / 8 verts) for >340m pines & broadleaves!
+    GpuMesh pineLod2;
+    GpuMesh broadLod2;
 
     std::vector<ForestChunk> pineChunks;
     std::vector<ForestChunk> broadChunks;

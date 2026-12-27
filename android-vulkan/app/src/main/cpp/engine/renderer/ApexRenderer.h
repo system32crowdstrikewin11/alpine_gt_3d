@@ -2,6 +2,7 @@
 #include "../vk/VkContext.h"
 #include "../vk/RtContext.h"
 #include "FfxAndSgsr.h"
+#include "OcclusionCuller.h"
 #include "../assets/ProceduralTextures.h"
 #include "../assets/ModelImporter.h"
 #include "../scene/Track.h"
@@ -159,6 +160,11 @@ public:
     uint32_t reflH() const { return reflH_; }
     uint32_t lastCulledChunks() const { return culledChunks_; }
     uint32_t lastDrawnChunks() const { return drawnChunks_; }
+    uint32_t lastOccludedChunks() const { return occludedChunks_; }
+    uint32_t lastForestDrawCalls() const { return forestDrawCalls_; }
+    uint32_t lastForestVisibleChunks() const { return forestChunksVisible_; }
+    uint32_t lastDrawCallsSaved() const { return forestChunksVisible_ > forestDrawCalls_ ? (forestChunksVisible_ - forestDrawCalls_) : 0; }
+    const OcclusionCuller& occlusionCuller() const { return occ_; }
 
 private:
     bool createLayoutsAndDescriptors(VkContext& vk);
@@ -214,9 +220,11 @@ private:
     bool vrsSupported_ = false, vrsAttSupported_ = false;
     bool vrsAppliedOn_ = false;
     uint32_t culledChunks_ = 0, drawnChunks_ = 0;
+    uint32_t occludedChunks_ = 0, forestDrawCalls_ = 0, forestChunksVisible_ = 0;
 
     RtContext rt_;
     FfxAndSgsr ffx_;
+    OcclusionCuller occ_;
 
     // Render targets
     GpuImage shadowImg_, gbufNorm_, gbufDepth_;
@@ -280,7 +288,7 @@ private:
 
     VkDescriptorSet dsPbrRoad_ = VK_NULL_HANDLE, dsPbrConc_ = VK_NULL_HANDLE, dsPbrRail_ = VK_NULL_HANDLE;
     VkDescriptorSet dsPbrCity_ = VK_NULL_HANDLE, dsPbrJungle_ = VK_NULL_HANDLE, dsPbrAirport_ = VK_NULL_HANDLE;
-    VkDescriptorSet dsPbrWhite_ = VK_NULL_HANDLE, dsPbrReflSafe_ = VK_NULL_HANDLE, dsPbrCubeSafe_ = VK_NULL_HANDLE;
+    VkDescriptorSet dsPbrWhite_ = VK_NULL_HANDLE, dsPbrTrim_ = VK_NULL_HANDLE, dsPbrReflSafe_ = VK_NULL_HANDLE, dsPbrCubeSafe_ = VK_NULL_HANDLE;
     VkDescriptorSet dsInst_ = VK_NULL_HANDLE;
     VkDescriptorSet dsSky_ = VK_NULL_HANDLE, dsSsao_ = VK_NULL_HANDLE;
     VkDescriptorSet dsBlurH_ = VK_NULL_HANDLE, dsBlurV_ = VK_NULL_HANDLE;

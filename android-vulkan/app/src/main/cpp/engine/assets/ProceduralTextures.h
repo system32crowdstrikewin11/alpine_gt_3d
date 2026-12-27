@@ -13,6 +13,8 @@ struct TextureSet {
     GpuImage cityAlb, cityNrm, cityRgh;
     GpuImage jungleAlb, jungleNrm;
     GpuImage airportAlb, airportNrm;
+    GpuImage trimSheet, trimNrm;   // 512x512 8-band PBR architectural trim atlas (steel/concrete/hazard/curb/vents/chrome/LED/plinth)
+    GpuImage lightmapTex;          // 256x256 baked horizon AO + static sun shadow + indirect warm bounce
     GpuImage noise256;
     GpuImage flatNrm, white;
     GpuImage fontAtlas; // 16x6 ASCII 32..127
@@ -20,6 +22,8 @@ struct TextureSet {
     void destroy(VkContext& vk);
 };
 
+struct TrackData;
 TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8 = false);
+GpuImage bakeWorldLightmap(VkContext& vk, const TrackData& track, bool prefer8x8 = false);
 
 } // namespace apex

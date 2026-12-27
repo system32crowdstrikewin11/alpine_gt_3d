@@ -1,5 +1,6 @@
 #include "ProceduralTextures.h"
 #include "../core/ThreadPool.h"
+#include "../scene/Track.h"
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -155,6 +156,8 @@ void TextureSet::destroy(VkContext& vk) {
     vk.destroyImage(cityAlb); vk.destroyImage(cityNrm); vk.destroyImage(cityRgh);
     vk.destroyImage(jungleAlb); vk.destroyImage(jungleNrm);
     vk.destroyImage(airportAlb); vk.destroyImage(airportNrm);
+    vk.destroyImage(trimSheet); vk.destroyImage(trimNrm);
+    vk.destroyImage(lightmapTex);
     vk.destroyImage(noise256); vk.destroyImage(flatNrm); vk.destroyImage(white);
     vk.destroyImage(fontAtlas);
 }
@@ -557,8 +560,205 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8) {
         ts.airportNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true, 4);
     }
 
+    // 12) 512x512 8-Band PBR Architectural Trim Sheet + Sobel Normal Map
+    //     Band 0 (v 0.000-0.125): Riveted steel girder
+    //     Band 1 (v 0.125-0.250): Ribbed architectural concrete coping
+    //     Band 2 (v 0.250-0.375): Yellow/black hazard stripe
+    //     Band 3 (v 0.375-0.500): Concrete curb bevel with expansion joints
+    //     Band 4 (v 0.500-0.625): Slatted HVAC vent louvers
+    //     Band 5 (v 0.625-0.750): Brushed chrome architectural molding
+    //     Band 6 (v 0.750-0.875): Dark anodized bezel + cyan/amber accent LED seam
+    //     Band 7 (v 0.875-1.000): Fluted limestone / granite plinth
+    {
+        const uint32_t S = 512;
+        std::vector<uint8_t> alb(S * S * 4);
+        std::vector<float> hmap(S * S, 0.5f);
+        ThreadPool::global().parallelFor(S, 32, [&](size_t y0, size_t y1) {
+            for (size_t y = y0; y < y1; ++y) {
+                float v = (float)y / (float)S;
+                int band = std::clamp((int)(v * 8.0f), 0, 7);
+                float bv = clampf(v * 8.0f - (float)band, 0.0f, 1.0f);
+                for (uint32_t x = 0; x < S; ++x) {
+                    float u = (float)x / (float)S;
+                    size_t p = y * S + x, i = p * 4;
+                    float n = pFbm(u, v, 16, 223);
+                    float fine = hash2((float)x * 1.3f, (float)y * 1.7f);
+                    float R = 140.0f, G = 142.0f, B = 146.0f, H = 0.5f;
+
+                    if (band == 0) {
+                        // Riveted structural steel girder
+                        float seam = (std::fabs(u - 0.5f) < 0.012f || bv < 0.10f || bv > 0.90f) ? 1.0f : 0.0f;
+                        float rv = 0.0f;
+                        if ((bv > 0.16f && bv < 0.28f) || (bv > 0.72f && bv < 0.84f)) {
+                            float rx = std::fabs(fractf(u * 8.0f) - 0.5f);
+                            float ry = std::fabs(bv - (bv < 0.5f ? 0.22f : 0.78f));
+                            float d = std::hypot(rx, ry * 1.35f);
+                            if (d < 0.12f) rv = 1.0f - d / 0.12f;
+                        }
+                        float lum = 108.0f + (n - 0.5f) * 24.0f - seam * 30.0f + rv * 36.0f;
+                        R = lum * 0.94f; G = lum * 0.98f; B = lum * 1.06f;
+                        H = 0.52f - seam * 0.26f + rv * 0.34f + (fine - 0.5f) * 0.05f;
+                    } else if (band == 1) {
+                        // Ribbed architectural concrete coping
+                        float rib = 0.5f + 0.5f * std::cos(u * kTwoPi * 16.0f);
+                        float groove = (bv < 0.10f || bv > 0.90f || std::fabs(bv - 0.5f) < 0.045f) ? 1.0f : 0.0f;
+                        float lum = 154.0f + rib * 24.0f + (n - 0.5f) * 22.0f - groove * 38.0f;
+                        R = lum; G = lum * 0.98f; B = lum * 0.94f;
+                        H = 0.45f + rib * 0.25f - groove * 0.32f + (n - 0.5f) * 0.10f;
+                    } else if (band == 2) {
+                        // Industrial yellow/black hazard stripe
+                        float diag = fractf(u * 8.0f + bv * 0.9f);
+                        bool yel = (diag < 0.50f) && (bv > 0.10f && bv < 0.90f);
+                        float wear = (fine - 0.5f) * 18.0f + (n - 0.5f) * 16.0f;
+                        if (yel) { R = 232.0f + wear; G = 178.0f + wear * 0.7f; B = 28.0f + wear * 0.2f; }
+                        else     { R = 36.0f + wear * 0.4f; G = 38.0f + wear * 0.4f; B = 42.0f + wear * 0.4f; }
+                        H = (bv < 0.10f || bv > 0.90f) ? 0.30f : (yel ? 0.62f : 0.50f);
+                    } else if (band == 3) {
+                        // Concrete curb bevel with expansion joints
+                        float joint = (fractf(u * 4.0f) < 0.04f) ? 1.0f : 0.0f;
+                        float bevel = (bv < 0.22f) ? (bv / 0.22f) : ((bv > 0.82f) ? (1.0f - bv) / 0.18f : 1.0f);
+                        float lum = 138.0f + bevel * 32.0f + (n - 0.5f) * 26.0f - joint * 42.0f;
+                        R = lum; G = lum * 0.99f; B = lum * 0.96f;
+                        H = 0.28f + bevel * 0.48f - joint * 0.28f;
+                    } else if (band == 4) {
+                        // Slatted HVAC vent louvers
+                        float slat = fractf(bv * 6.0f);
+                        float frame = (u < 0.04f || u > 0.96f || bv < 0.08f || bv > 0.92f) ? 1.0f : 0.0f;
+                        float shade = (frame > 0.5f) ? 0.82f : (0.30f + slat * 0.70f);
+                        float lum = 74.0f + shade * 68.0f + (n - 0.5f) * 14.0f;
+                        R = lum * 0.92f; G = lum * 0.97f; B = lum * 1.06f;
+                        H = (frame > 0.5f) ? 0.82f : (0.20f + slat * 0.65f);
+                    } else if (band == 5) {
+                        // Brushed chrome architectural molding
+                        float brush = pNoise(u * 2.0f, bv * 24.0f, 16, 251);
+                        float crown = std::sin(bv * kPi);
+                        float lum = 166.0f + crown * 48.0f + (brush - 0.5f) * 20.0f;
+                        R = lum * 0.97f; G = lum * 0.99f; B = lum * 1.03f;
+                        H = 0.35f + crown * 0.45f + (brush - 0.5f) * 0.04f;
+                    } else if (band == 6) {
+                        // Dark anodized bezel with clean emissive LED strip core
+                        bool led = (std::fabs(bv - 0.5f) < 0.14f);
+                        if (led) {
+                            R = 72.0f; G = 216.0f; B = 248.0f; H = 0.85f;
+                        } else {
+                            float lum = 44.0f + (n - 0.5f) * 10.0f;
+                            R = lum; G = lum * 1.04f; B = lum * 1.12f; H = 0.42f;
+                        }
+                    } else {
+                        // Fluted limestone / granite plinth
+                        float flute = std::pow(std::fabs(std::sin(u * kTwoPi * 10.0f)), 0.55f);
+                        float cap = (bv < 0.14f || bv > 0.86f) ? 1.0f : 0.0f;
+                        float lum = 130.0f + (cap > 0.5f ? 28.0f : flute * 26.0f) + (n - 0.5f) * 24.0f;
+                        R = lum * 1.01f; G = lum * 0.99f; B = lum * 0.95f;
+                        H = (cap > 0.5f) ? 0.78f : (0.35f + flute * 0.38f + (fine - 0.5f) * 0.06f);
+                    }
+                    alb[i+0] = toU8f(clampf(R, 0.0f, 255.0f));
+                    alb[i+1] = toU8f(clampf(G, 0.0f, 255.0f));
+                    alb[i+2] = toU8f(clampf(B, 0.0f, 255.0f));
+                    alb[i+3] = 255;
+                    hmap[p] = H;
+                }
+            }
+        });
+        ts.trimSheet = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true, worldBlk);
+        auto nrm = heightToSobelNormal(hmap, S, S, 2.15f);
+        ts.trimNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true, 4);
+    }
+
     ts.fontAtlas = buildFontAtlas(vk);
     return ts;
+}
+
+GpuImage bakeWorldLightmap(VkContext& vk, const TrackData& track, bool prefer8x8) {
+    // Parallel 256x256 baked world lightmap across kTerrainSpan:
+    //   R = static horizon sky-visibility AO (8 azimuths x 8 heightfield steps)
+    //   G = static directional valley/mountain sun shadow visibility (Golden sun direction)
+    //   B = warm indirect bounce irradiance (city/airport/road + sunlit alpine slopes)
+    const uint32_t LM = 256;
+    const float half = kTerrainSpan * 0.5f;
+    std::vector<float> hGrid(LM * LM);
+    ThreadPool::global().parallelFor(LM, 16, [&](size_t z0, size_t z1) {
+        for (size_t gz = z0; gz < z1; ++gz) {
+            float vz = ((float)gz + 0.5f) / (float)LM * kTerrainSpan - half;
+            for (uint32_t gx = 0; gx < LM; ++gx) {
+                float vx = ((float)gx + 0.5f) / (float)LM * kTerrainSpan - half;
+                hGrid[gz * LM + gx] = track.getTerrainHeight(vx, vz);
+            }
+        }
+    });
+
+    auto sampleH = [&](float x, float z) -> float {
+        float u = clampf((x + half) / kTerrainSpan, 0.0f, 0.9999f) * (float)(LM - 1);
+        float v = clampf((z + half) / kTerrainSpan, 0.0f, 0.9999f) * (float)(LM - 1);
+        int x0 = (int)u, z0 = (int)v;
+        int x1 = std::min(x0 + 1, (int)LM - 1), z1 = std::min(z0 + 1, (int)LM - 1);
+        float fx = u - x0, fz = v - z0;
+        float h0 = lerpf(hGrid[z0 * LM + x0], hGrid[z0 * LM + x1], fx);
+        float h1 = lerpf(hGrid[z1 * LM + x0], hGrid[z1 * LM + x1], fx);
+        return lerpf(h0, h1, fz);
+    };
+
+    const Vec3 sunDir = Vec3{-0.72f, 0.24f, -0.65f}.normalized();
+    const float sunH = std::max(sunDir.y, 0.08f);
+    const float sunDx = sunDir.x, sunDz = sunDir.z;
+    const float sunHL = std::max(std::hypot(sunDx, sunDz), 1e-4f);
+    const float sdx = sunDx / sunHL, sdz = sunDz / sunHL;
+    const float slopeSun = sunH / sunHL;
+
+    std::vector<uint8_t> px(LM * LM * 4);
+    ThreadPool::global().parallelFor(LM, 16, [&](size_t z0, size_t z1) {
+        for (size_t gz = z0; gz < z1; ++gz) {
+            float vz = ((float)gz + 0.5f) / (float)LM * kTerrainSpan - half;
+            for (uint32_t gx = 0; gx < LM; ++gx) {
+                float vx = ((float)gx + 0.5f) / (float)LM * kTerrainSpan - half;
+                float h0 = hGrid[gz * LM + gx];
+
+                // 1) Horizon sky-visibility AO (8 azimuths x 8 steps)
+                float occSum = 0.0f;
+                for (int a = 0; a < 8; ++a) {
+                    float ang = (float)a * (kTwoPi / 8.0f);
+                    float dx = std::cos(ang), dz = std::sin(ang);
+                    float maxTan = 0.0f;
+                    for (int st = 1; st <= 8; ++st) {
+                        float dist = 10.0f + (float)(st * st) * 2.8f;
+                        float hs = sampleH(vx + dx * dist, vz + dz * dist);
+                        float t = (hs - (h0 + 0.8f)) / dist;
+                        if (t > maxTan) maxTan = t;
+                    }
+                    occSum += clampf(maxTan / std::sqrt(1.0f + maxTan * maxTan), 0.0f, 1.0f);
+                }
+                float skyAO = clampf(1.0f - (occSum / 8.0f) * 0.92f, 0.24f, 1.0f);
+
+                // 2) Static directional sun visibility (12 heightfield steps)
+                float maxPen = 0.0f;
+                for (int st = 1; st <= 12; ++st) {
+                    float dist = 12.0f + (float)st * 26.0f;
+                    float hs = sampleH(vx + sdx * dist, vz + sdz * dist);
+                    float rayY = h0 + 1.2f + dist * slopeSun;
+                    float pen = clampf((hs - rayY) / (dist * 0.085f + 4.0f), 0.0f, 1.0f);
+                    if (pen > maxPen) maxPen = pen;
+                }
+                float sunVis = clampf(1.0f - maxPen, 0.12f, 1.0f);
+
+                // 3) Baked warm valley / road / city bounce irradiance
+                TrackQuery q = track.queryNearest(vx, vz);
+                float roadBounce = (q.dist < 34.0f) ? (1.0f - smoothstep(6.0f, 34.0f, q.dist)) * 0.24f : 0.0f;
+                float cityBounce = (q.sample.isCity && q.dist < 85.0f) ? (1.0f - smoothstep(18.0f, 85.0f, q.dist)) * 0.42f : 0.0f;
+                float airBounce  = (q.sample.isAirport && q.dist < 95.0f) ? (1.0f - smoothstep(20.0f, 95.0f, q.dist)) * 0.25f : 0.0f;
+                float ridgeBounce = smoothstep(20.0f, 140.0f, h0) * 0.28f;
+                float bounce = clampf(0.18f + skyAO * 0.26f + roadBounce + cityBounce + airBounce + ridgeBounce, 0.0f, 1.0f);
+
+                size_t o = (gz * LM + gx) * 4;
+                px[o + 0] = toU8(skyAO);
+                px[o + 1] = toU8(sunVis);
+                px[o + 2] = toU8(bounce);
+                px[o + 3] = 255;
+            }
+        }
+    });
+
+    // Keep mipmapped ASTC/BC1/ETC2 compression consistent with world textures!
+    return vk.uploadTextureAutoCompressed(px.data(), LM, LM, false, false, true, prefer8x8 ? 8 : 6);
 }
 
 } // namespace apex

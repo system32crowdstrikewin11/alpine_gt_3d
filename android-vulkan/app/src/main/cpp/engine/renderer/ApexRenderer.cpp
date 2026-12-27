@@ -67,7 +67,8 @@ bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& tr
         ssaoSamples_[i] = {s.x, s.y, s.z, 0.0f};
     }
 
-    // Init pure world-space proxy buffer (Mirror Plaza + City towers + Airport terminal/airliners!) + HW BLAS/TLAS
+    // Init pure world-space proxy buffer + HW BLAS/TLAS + conservative CPU occlusion culler
+    occ_.cacheWorld(track, world.extraProxies);
     rt_.initProxyBuffer(vk, track, world);
     if (vk.rtSupported) {
         rt_.init(vk, world, forest, carMeshes, jetMeshes, tex);
@@ -200,8 +201,8 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
         for (uint32_t i = 0; i < n; ++i) b.push_back({i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
         return mkDsl(b);
     };
-    dslPbrTex_ = mkTexDsl(14); // 0..12 + binding 13 = uVoxelTex (3D VXGI!)
-    dslInstTex_ = mkTexDsl(7); // 0..5 + binding 6 = uVoxelTex (3D VXGI!)
+    dslPbrTex_ = mkTexDsl(15); // 0..12 + binding 13 = uVoxelTex (3D VXGI!) + binding 14 = uBakedLightmap (<=16 Vulkan min!)
+    dslInstTex_ = mkTexDsl(8); // 0..5 + binding 6 = uVoxelTex (3D VXGI!) + binding 7 = uBakedLightmap
     dslPost1_ = mkTexDsl(1);
     dslPost2_ = mkTexDsl(2);
     dslPost3_ = mkTexDsl(3);
@@ -306,7 +307,7 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
     for (int f = 0; f < 6; ++f) mkUbo(uboCubeBuf_[f], dsUboCube_[f]);
 
     dsPbrRoad_ = allocSet(dslPbrTex_); dsPbrConc_ = allocSet(dslPbrTex_);
-    dsPbrRail_ = allocSet(dslPbrTex_); dsPbrWhite_ = allocSet(dslPbrTex_);
+    dsPbrRail_ = allocSet(dslPbrTex_); dsPbrWhite_ = allocSet(dslPbrTex_); dsPbrTrim_ = allocSet(dslPbrTex_);
     dsPbrCity_ = allocSet(dslPbrTex_); dsPbrJungle_ = allocSet(dslPbrTex_); dsPbrAirport_ = allocSet(dslPbrTex_);
     dsPbrReflSafe_ = allocSet(dslPbrTex_); dsPbrCubeSafe_ = allocSet(dslPbrTex_);
     dsInst_ = allocSet(dslInstTex_);
@@ -690,6 +691,7 @@ void ApexRenderer::writeDescriptorSets(VkContext& vk, const TextureSet& tex, con
     const auto D = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
     const auto G = VK_IMAGE_LAYOUT_GENERAL;
     const GpuImage& voxSafe = vxgiReady_ ? voxelB_ : dummyVoxel3D_;
+    VkImageView lmView = tex.lightmapTex.view ? tex.lightmapTex.view : tex.white.view;
     auto bindPbr = [&](VkDescriptorSet ds, const GpuImage& alb, const GpuImage& nrm, const GpuImage& rgh,
                        const GpuImage& cube, const GpuImage& refl, const GpuImage& rtRefl, const GpuImage& ptGi, const GpuImage& vox) {
         upd(ds, {
@@ -700,10 +702,12 @@ void ApexRenderer::writeDescriptorSets(VkContext& vk, const TextureSet& tex, con
             {8, tex.rockNrm.view, vk.sampLinearRepeat, S}, {9, refl.view, vk.sampLinearClamp, S},
             {10, tex.noise256.view, vk.sampLinearRepeat, S}, {11, rtRefl.view, vk.sampLinearClamp, S},
             {12, ptGi.view, vk.sampLinearClamp, S}, {13, vox.view, vk.sampLinearClamp, S},
+            {14, lmView, vk.sampLinearClamp, S},
         });
     };
     bindPbr(dsPbrRoad_,     tex.roadAlb,    tex.roadNrm,     tex.roadRgh,      envCube_,   reflCol_,   rtReflCol_, ptGiCol_,   voxSafe);
     bindPbr(dsPbrConc_,     tex.concrete,   tex.concreteNrm, tex.concreteRgh,  envCube_,   reflCol_,   rtReflCol_, ptGiCol_,   voxSafe);
+    bindPbr(dsPbrTrim_,     tex.trimSheet,  tex.trimNrm,     tex.concreteRgh,  envCube_,   reflCol_,   rtReflCol_, ptGiCol_,   voxSafe);
     bindPbr(dsPbrRail_,     tex.guardrail,  tex.flatNrm,     tex.guardrailRgh, envCube_,   reflCol_,   rtReflCol_, ptGiCol_,   voxSafe);
     bindPbr(dsPbrCity_,     tex.cityAlb,    tex.cityNrm,     tex.cityRgh,      envCube_,   reflCol_,   rtReflCol_, ptGiCol_,   voxSafe);
     bindPbr(dsPbrJungle_,   tex.jungleAlb,  tex.jungleNrm,   tex.concreteRgh,  envCube_,   reflCol_,   rtReflCol_, ptGiCol_,   voxSafe);
@@ -716,7 +720,7 @@ void ApexRenderer::writeDescriptorSets(VkContext& vk, const TextureSet& tex, con
         {0, tex.bark.view, vk.sampLinearRepeat, S}, {1, tex.barkNrm.view, vk.sampLinearRepeat, S},
         {2, tex.rockNrm.view, vk.sampLinearRepeat, S}, {3, shadowImg_.view, vk.sampNearestClamp, D},
         {4, blurV_.view, vk.sampLinearClamp, S}, {5, tex.noise256.view, vk.sampLinearRepeat, S},
-        {6, voxSafe.view, vk.sampLinearClamp, S},
+        {6, voxSafe.view, vk.sampLinearClamp, S}, {7, lmView, vk.sampLinearClamp, S},
     });
     upd(dsSky_, {{0, tex.noise256.view, vk.sampLinearRepeat, S}});
     upd(dsSsao_, {{0, gbufDepth_.view, vk.sampNearestClamp, D}, {1, gbufNorm_.view, vk.sampNearestClamp, S}, {2, tex.noise256.view, vk.sampLinearRepeat, S}});
@@ -950,19 +954,6 @@ static void bindAndDrawMesh(VkCommandBuffer cmd, const GpuMesh& m) {
     }
 }
 
-static void bindAndDrawInstRange(VkCommandBuffer cmd, const GpuMesh& mesh, const GpuBuffer& instBuf, uint32_t first, uint32_t count) {
-    if (count == 0 || mesh.vertexCount == 0) return;
-    VkBuffer bufs[2] = {mesh.vb.buffer, instBuf.buffer};
-    VkDeviceSize offs[2] = {0, 0};
-    vkCmdBindVertexBuffers(cmd, 0, 2, bufs, offs);
-    if (mesh.indexed) {
-        vkCmdBindIndexBuffer(cmd, mesh.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, mesh.indexCount, count, 0, 0, first);
-    } else {
-        vkCmdDraw(cmd, mesh.vertexCount, count, 0, first);
-    }
-}
-
 void ApexRenderer::recordDrawForestCulled(VkCommandBuffer cmd, const ForestMeshes& forest,
                                           const Frustum& frustum, const Vec3& camPos,
                                           bool isShadow, bool isCube, bool isRefl,
@@ -971,45 +962,108 @@ void ApexRenderer::recordDrawForestCulled(VkCommandBuffer cmd, const ForestMeshe
     constexpr float kKeepNear = 64.0f;
     float dMul = clampf(drawDistScale, 0.30f, 1.50f);
     float kLod1Dist = 175.0f * clampf(dMul, 0.45f, 1.25f);
+    float kLod2Dist = 340.0f * clampf(dMul, 0.55f, 1.30f);
+    float kPalmBoulderLod1Dist = 150.0f * clampf(dMul, 0.45f, 1.25f);
     constexpr float kPad = 14.0f;
-    auto pushInst = [&](int isGrass, int kind) {
+    const bool trackStats = (!isShadow && !isCube && !isRefl);
+
+    int lastKind = -999;
+    int lastIsGrass = -999;
+    VkBuffer lastVb = VK_NULL_HANDLE, lastIb = VK_NULL_HANDLE, lastInstBuf = VK_NULL_HANDLE;
+
+    auto pushInstIfChanged = [&](int isGrass, int kind) {
+        if (lastIsGrass == isGrass && lastKind == kind) return;
+        lastIsGrass = isGrass; lastKind = kind;
         DrawPush pc{Mat4::identity(), {1,1,1,0}, {0,0,0,0.9f}, {0,0,0,0}, {0,0,isGrass,kind}};
         vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
     };
-    auto drawChunkList = [&](const std::vector<ForestChunk>& chunks, const GpuInstancedMesh& lod0, const GpuMesh* lod1, int kind, float maxCullDist) {
+    auto drawBatched = [&](const GpuMesh& mesh, const GpuBuffer& instBuf, uint32_t first, uint32_t count) {
+        if (count == 0 || mesh.vertexCount == 0) return;
+        if (lastVb != mesh.vb.buffer || lastInstBuf != instBuf.buffer) {
+            VkBuffer bufs[2] = {mesh.vb.buffer, instBuf.buffer};
+            VkDeviceSize offs[2] = {0, 0};
+            vkCmdBindVertexBuffers(cmd, 0, 2, bufs, offs);
+            lastVb = mesh.vb.buffer; lastInstBuf = instBuf.buffer;
+        }
+        if (mesh.indexed) {
+            if (lastIb != mesh.ib.buffer) {
+                vkCmdBindIndexBuffer(cmd, mesh.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+                lastIb = mesh.ib.buffer;
+            }
+            vkCmdDrawIndexed(cmd, mesh.indexCount, count, 0, 0, first);
+        } else {
+            vkCmdDraw(cmd, mesh.vertexCount, count, 0, first);
+        }
+        if (trackStats) forestDrawCalls_++;
+    };
+
+    // Coalesce contiguous visible instance spans sharing the exact same LOD mesh into ONE draw call!
+    auto drawChunkList = [&](const std::vector<ForestChunk>& chunks, const GpuInstancedMesh& lod0,
+                             const GpuMesh* lod1, const GpuMesh* lod2,
+                             int kind, float maxCullDist, float lod1Dist, float lod2Dist,
+                             bool skipWhenLod2Only) {
+        const GpuMesh* pendingMesh = nullptr;
+        uint32_t pendingFirst = 0, pendingCount = 0;
+        auto flush = [&]() {
+            if (!pendingMesh || pendingCount == 0) return;
+            if (trackStats) pushInstIfChanged(0, kind);
+            drawBatched(*pendingMesh, lod0.instBuf, pendingFirst, pendingCount);
+            pendingMesh = nullptr;
+            pendingCount = 0;
+        };
         for (const auto& ch : chunks) {
             Vec3 cp{clampf(camPos.x, ch.aabbMin.x, ch.aabbMax.x),
                     clampf(camPos.y, ch.aabbMin.y, ch.aabbMax.y),
                     clampf(camPos.z, ch.aabbMin.z, ch.aabbMax.z)};
             float d = (cp - camPos).len();
-            if (d > maxCullDist) { if (!isShadow && !isCube && !isRefl) culledChunks_++; continue; }
+            if (d > maxCullDist) {
+                if (trackStats) culledChunks_++;
+                continue;
+            }
             if (!isShadow && !isCube && d > kKeepNear && !frustum.intersectsAABB(ch.aabbMin, ch.aabbMax, kPad)) {
+                if (trackStats) culledChunks_++;
+                continue;
+            }
+            if (trackStats && d > kKeepNear && !occ_.isAABBVisible(ch.aabbMin, ch.aabbMax, camPos, kPad)) {
+                occludedChunks_++;
                 culledChunks_++;
                 continue;
             }
-            const GpuMesh& useM = (lod1 && (d > kLod1Dist || isCube || isRefl)) ? *lod1 : lod0.base;
-            if (!isShadow && !isCube && !isRefl) {
-                pushInst(0, kind);
-                drawnChunks_++;
+            const bool useLod2 = (lod2 && lod2->vertexCount > 0 && d > lod2Dist);
+            if (skipWhenLod2Only && useLod2) continue; // Trunks folded into cross-card impostor!
+            const GpuMesh* useM = useLod2
+                ? lod2
+                : ((lod1 && lod1->vertexCount > 0 && (d > lod1Dist || isCube || isRefl)) ? lod1 : &lod0.base);
+
+            if (trackStats) { drawnChunks_++; forestChunksVisible_++; }
+            if (pendingMesh == useM && (pendingFirst + pendingCount) == ch.first) {
+                pendingCount += ch.count;
+            } else {
+                flush();
+                pendingMesh = useM;
+                pendingFirst = ch.first;
+                pendingCount = ch.count;
             }
-            bindAndDrawInstRange(cmd, useM, lod0.instBuf, ch.first, ch.count);
         }
+        flush();
     };
+
     float maxTreeD = (isShadow ? 140.0f : (isCube ? 320.0f : 680.0f)) * dMul;
-    drawChunkList(forest.pineChunks, forest.pineTrunk, &forest.pineTrunkLod1, 1, maxTreeD);
-    drawChunkList(forest.pineChunks, forest.pineCrown, &forest.pineCrownLod1, 0, maxTreeD);
-    drawChunkList(forest.broadChunks, forest.broadTrunk, &forest.broadTrunkLod1, 1, maxTreeD);
-    drawChunkList(forest.broadChunks, forest.broadCrown, &forest.broadCrownLod1, 0, maxTreeD);
-    drawChunkList(forest.palmChunks, forest.palmTrunk, nullptr, 1, maxTreeD);
-    drawChunkList(forest.palmChunks, forest.palmCrown, nullptr, 0, maxTreeD);
-    drawChunkList(forest.boulderChunks, forest.boulder, nullptr, 2, (isShadow ? 120.0f : 480.0f) * dMul);
+    // Skip pine/broad trunk draws beyond LOD2 threshold because cross-card impostors carry full silhouette!
+    drawChunkList(forest.pineChunks, forest.pineTrunk, &forest.pineTrunkLod1, &forest.pineLod2, 1, maxTreeD, kLod1Dist, kLod2Dist, true);
+    drawChunkList(forest.pineChunks, forest.pineCrown, &forest.pineCrownLod1, &forest.pineLod2, 0, maxTreeD, kLod1Dist, kLod2Dist, false);
+    drawChunkList(forest.broadChunks, forest.broadTrunk, &forest.broadTrunkLod1, &forest.broadLod2, 1, maxTreeD, kLod1Dist, kLod2Dist, true);
+    drawChunkList(forest.broadChunks, forest.broadCrown, &forest.broadCrownLod1, &forest.broadLod2, 0, maxTreeD, kLod1Dist, kLod2Dist, false);
+    drawChunkList(forest.palmChunks, forest.palmTrunk, &forest.palmTrunkLod1, nullptr, 1, maxTreeD, kPalmBoulderLod1Dist, 9999.0f, false);
+    drawChunkList(forest.palmChunks, forest.palmCrown, &forest.palmCrownLod1, nullptr, 0, maxTreeD, kPalmBoulderLod1Dist, 9999.0f, false);
+    drawChunkList(forest.boulderChunks, forest.boulder, &forest.boulderLod1, nullptr, 2, (isShadow ? 120.0f : 480.0f) * dMul, kPalmBoulderLod1Dist, 9999.0f, false);
     if (drawGrassAndShrubs && !isCube && !isRefl && grassDensity > 0.03f) {
-        drawChunkList(forest.shrubChunks, forest.shrub, nullptr, 0, 260.0f * dMul);
+        drawChunkList(forest.shrubChunks, forest.shrub, nullptr, nullptr, 0, 260.0f * dMul, 9999.0f, 9999.0f, false);
         uint32_t gCount = (uint32_t)std::clamp((float)forest.grass.activeInstances * clampf(grassDensity, 0.0f, 1.0f), 0.0f, (float)forest.grass.activeInstances);
         if (pipeGrass && gCount > 0) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeGrass);
-            pushInst(1, 0);
-            bindAndDrawInstRange(cmd, forest.grass.base, forest.grass.instBuf, 0, gCount);
+            pushInstIfChanged(1, 0);
+            drawBatched(forest.grass.base, forest.grass.instBuf, 0, gCount);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeStd);
         }
     }
@@ -1205,12 +1259,17 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 2, 1, &rtDs, 0, nullptr);
     }
 
-    // 4x4 Frustum-culled Terrain chunks (with generous guard band!)
+    // 4x4 Frustum + Occlusion culled Terrain chunks (with generous guard band!)
     pushPbr(id, 1, 0.0f, 0.92f);
     for (int c = 0; c < 16; ++c) {
         const auto& tc = world.terrainChunks[c];
         if (!isCube && !frustum.intersectsAABB(tc.aabbMin, tc.aabbMax, 28.0f)) {
             if (!isRefl) culledChunks_++;
+            continue;
+        }
+        if (!isCube && !isRefl && !occ_.isAABBVisible(tc.aabbMin, tc.aabbMax, rs.camPos, 28.0f)) {
+            occludedChunks_++;
+            culledChunks_++;
             continue;
         }
         if (!isRefl && !isCube) drawnChunks_++;
@@ -1226,8 +1285,16 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
     pushPbr(id, 0, 0.02f, 0.84f); bindAndDrawMesh(cmd, world.airportRunwayMesh);
 
     if (!isCube && !isRefl) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, &dsPbrConc_, 0, nullptr);
-    pushPbr(id, 0, 0.0f, 0.96f); bindAndDrawMesh(cmd, world.concMesh);
-    bindAndDrawMesh(cmd, world.airportApronMesh);
+    pushPbr(id, 0, 0.0f, 0.96f); bindAndDrawMesh(cmd, world.airportApronMesh);
+
+    // Architectural trim surfaces (viaduct box girders, piers, gallery roof, city podiums, colonnades, curbs) share ONE 8-band PBR trim sheet!
+    if (!isCube && !isRefl) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, &dsPbrTrim_, 0, nullptr);
+        pushPbr(id, 8, 0.12f, 0.92f);
+    } else {
+        pushPbr(id, 0, 0.0f, 0.96f);
+    }
+    bindAndDrawMesh(cmd, world.concMesh);
     bindAndDrawMesh(cmd, world.cityPlazaMesh);
 
     if (!isCube && !isRefl) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, &dsPbrCity_, 0, nullptr);
@@ -1396,6 +1463,9 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     frameCount_++;
     culledChunks_ = 0;
     drawnChunks_ = 0;
+    occludedChunks_ = 0;
+    forestDrawCalls_ = 0;
+    forestChunksVisible_ = 0;
     VkCommandBuffer cmd = vk.cmds[vk.frameIdx];
     const auto& tod = kTodPresets[std::clamp(rs.todIdx, 0, 3)];
     const auto& wth = kWeatherPresets[std::clamp(rs.weatherIdx, 0, 4)];
@@ -1460,6 +1530,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     // Wide guard-band culling frustum (+40% FOV!) so quick camera turns NEVER expose missing sides!
     Mat4 cullProj = Mat4::perspectiveVK(std::min(rs.camFov * 1.40f, 2.15f), aspect, 0.1f, 1750.0f);
     Frustum cullFrustum = Frustum::fromVP(Mat4::mul(cullProj, view));
+    occ_.buildFrame(vpUnjit, rs.camPos);
 
     float snapX = std::round(car.x / 0.25f) * 0.25f;
     float snapY = std::round(car.y / 0.25f) * 0.25f;
@@ -1691,8 +1762,10 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     shPc.uEmissiveCC.w = 0.0f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     for (int c = 0; c < 16; ++c) {
-        if (!cullFrustum.intersectsAABB(world.terrainChunks[c].aabbMin, world.terrainChunks[c].aabbMax, 28.0f)) continue;
-        bindAndDrawMesh(cmd, world.terrainChunks[c].mesh);
+        const auto& tc = world.terrainChunks[c];
+        if (!cullFrustum.intersectsAABB(tc.aabbMin, tc.aabbMax, 28.0f)) continue;
+        if (!occ_.isAABBVisible(tc.aabbMin, tc.aabbMax, rs.camPos, 28.0f)) continue;
+        bindAndDrawMesh(cmd, tc.mesh);
     }
     shPc.uEmissiveCC.w = (wth.roadWetness > 0.1f) ? 0.78f : 0.10f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);

@@ -11,8 +11,8 @@ android {
         applicationId = "com.apexpass.engine"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.9.1"
+        versionCode = 13
+        versionName = "1.10.0"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

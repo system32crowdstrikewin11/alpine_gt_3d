@@ -69,6 +69,7 @@ layout(set = 1, binding = 10) uniform sampler2D uNoiseTex;
 layout(set = 1, binding = 11) uniform sampler2D uRtReflTex; // denoised HW-RT / CS-RT / PT specular reflection buffer!
 layout(set = 1, binding = 12) uniform sampler2D uPtGiTex;   // denoised 2-bounce PT indirect diffuse GI buffer!
 layout(set = 1, binding = 13) uniform sampler3D uVoxelTex;  // 32x16x32 VXGI 3D radiance clipmap!
+layout(set = 1, binding = 14) uniform sampler2D uBakedLightmap; // 256x256 baked horizon AO (R), static sun vis (G), bounce (B)
 
 #ifdef USE_RAY_QUERY
 struct RtMat {
@@ -608,6 +609,49 @@ void main() {
         rough = pc.uFlakeRough.w;
         metal = pc.uBaseMetal.w;
         clearcoat = pc.uEmissiveCC.w;
+    } else if (matMode == 8) {
+        // 512x512 8-Band PBR Architectural Trim Sheet (uAlbedoTex=trimSheet, uNormalTex=trimNrm, uRoughTex=concreteRgh)
+        // Selects trim bands cleanly by surface orientation, height & color tint (zero extra vertex attributes!)
+        float bandIdx = 1.0; // Default: ribbed concrete coping
+        if (abs(N.y) > 0.72) {
+            bandIdx = (vWPos.y > 22.0) ? 4.0 : 3.0; // Roof louvers vs beveled concrete curb/sidewalk
+        } else if (vCol.b > vCol.r + 0.025) {
+            bandIdx = 5.0; // Brushed chrome molding
+        } else if (vWPos.y < 1.8 && vWPos.x > -240.0 && vWPos.x < 680.0) {
+            bandIdx = 2.0; // Industrial hazard stripe near low abutments/bases
+        } else if (vWPos.y > 5.8 && vWPos.y < 7.2 && vWPos.x < -120.0) {
+            bandIdx = 6.0; // City podium cyan LED bezel accent band
+        } else if (vWPos.y < 16.0 && vWPos.z > 240.0 && vWPos.x < -80.0) {
+            bandIdx = 0.0; // Riveted steel viaduct girder
+        } else if (vWPos.y > 24.0) {
+            bandIdx = 4.0; // High rooftop HVAC louver band
+        } else {
+            bandIdx = 7.0; // Fluted limestone / granite plinth
+        }
+        vec2 triUv = (abs(N.y) > 0.72) ? (vWPos.xz * 0.14) : vec2((vWPos.x + vWPos.z) * 0.16, vWPos.y * 0.24);
+        float uTrim = fract(triUv.x);
+        float vLocal = clamp(fract(triUv.y), 0.06, 0.94);
+        vec2 trimUv = vec2(uTrim, (bandIdx + vLocal) * 0.125);
+        vec3 tCol = texture(uAlbedoTex, trimUv).rgb;
+        vec3 nSample = texture(uNormalTex, trimUv).xyz * 2.0 - 1.0;
+        vec3 dPdx = dFdx(vWPos), dPdy = dFdy(vWPos);
+        vec2 dUdx = dFdx(triUv), dUdy = dFdy(triUv);
+        vec3 tRaw = dPdx * dUdy.y - dPdy * dUdx.y;
+        float tLen2 = dot(tRaw, tRaw);
+        if (tLen2 > 1e-8) {
+            vec3 T = tRaw * inversesqrt(tLen2);
+            vec3 B = normalize(cross(N, T) + vec3(0.0, 1e-6, 0.0));
+            T = normalize(cross(B, N) + vec3(1e-6, 0.0, 0.0));
+            float nStr = mix(0.85, 0.18, smoothstep(25.0, 180.0, distCam));
+            N = normalize(N + (T * nSample.x + B * nSample.y) * nStr * 0.70);
+        }
+        albedo = tCol * mix(vCol, vec3(1.0), 0.35);
+        rough = clamp(texture(uRoughTex, triUv).r * pc.uFlakeRough.w, 0.18, 0.96);
+        metal = (bandIdx == 0.0 || bandIdx == 4.0) ? 0.55 : ((bandIdx == 5.0) ? 0.88 : 0.08);
+        clearcoat = (bandIdx == 5.0) ? 0.65 : 0.0;
+        if (bandIdx == 6.0 && tCol.g > 0.65 && tCol.b > 0.75) {
+            emissive += tCol * (0.45 + 1.15 * smoothstep(0.35, -0.04, sunDir.y));
+        }
     } else if (matMode == 4) {
         // Realistic Beer-Lambert Alpine Lake & Shallow River Ford Water (Planar + HW-RT + Caustics + Multi-Octave Ripples + Foam + 6-Node Kelvin V-Wake!)
         float wDet = clamp(g.uCustomGfxParams.x, 0.0, 1.6);
@@ -876,7 +920,21 @@ void main() {
     vec3 Fenv = F_SchlickRough(NdotV, F0, rough) * msComp;
     vec3 kDenv = (1.0 - min(Fenv, vec3(1.0))) * (1.0 - metal);
 
-    float totalAO = clamp(ssao * rtAo * contactAO * vAo * vxAO, 0.04, 1.0);
+    // 1-tap baked world lightmap (256x256 across kTerrainSpan=2360m): horizon AO (R), static sun vis (G), warm bounce (B)
+    float bakedAO = 1.0;
+    if (matMode == 0 || matMode == 1 || matMode == 6 || matMode == 8) {
+        vec2 lmUv = clamp((vWPos.xz + 1180.0) / 2360.0, vec2(0.002), vec2(0.998));
+        vec3 lm = texture(uBakedLightmap, lmUv).rgb;
+        bakedAO = mix(0.62, 1.05, lm.r);
+        float bakedBounce = lm.b * (matMode == 1 ? 0.24 : 0.16);
+        envDiff += mix(horizon, sunColor, 0.45) * bakedBounce;
+        if (g.uCustomGfxParams.y < 0.5) {
+            // In POTATO/shadow-off mode, use baked directional valley sun shadow!
+            direct *= mix(0.45, 1.0, lm.g);
+        }
+    }
+
+    float totalAO = clamp(ssao * rtAo * contactAO * vAo * vxAO * bakedAO, 0.04, 1.0);
     float specAO = clamp(pow(max(totalAO + NdotV, 1e-5), exp2(-16.0 * rough - 1.0)) - 1.0 + totalAO, 0.06, 1.0);
 
     bool isPureMirror = (matMode == 3 && metal > 0.85 && rough < 0.09);

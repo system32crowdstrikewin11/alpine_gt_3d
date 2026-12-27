@@ -141,17 +141,6 @@ float lanczos2(float x) {
     return (2.0f * std::sin(px) * std::sin(px * 0.5f)) / (px * px);
 }
 
-uint16_t floatToHalf(float v) {
-    uint32_t x;
-    std::memcpy(&x, &v, 4);
-    uint32_t s = (x >> 16) & 0x8000u;
-    int32_t e = (int32_t)((x >> 23) & 0xFFu) - 127 + 15;
-    uint32_t m = x & 0x007FFFFFu;
-    if (e <= 0) return (uint16_t)s;
-    if (e >= 31) return (uint16_t)(s | 0x7C00u);
-    return (uint16_t)(s | ((uint32_t)e << 10) | (m >> 13));
-}
-
 void ffxSpdSetupLocal(uint32_t outTgXY[2], uint32_t outOff[2], uint32_t outWgMips[2], uint32_t w, uint32_t h) {
     outOff[0] = 0; outOff[1] = 0;
     uint32_t endX = (std::max(1u, w) - 1u) / 64u;

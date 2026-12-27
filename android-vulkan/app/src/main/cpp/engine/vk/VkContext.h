@@ -199,6 +199,8 @@ public:
     float maxAnisotropy = 1.0f;
     bool hasValidation = false;
     uint32_t validationErrors = 0;
+    uint64_t quantizedVertBytesSaved = 0;
+    uint64_t totalVertsUploaded = 0;
     std::string gpuName;
     bool customDriverActive = false;
     std::string customDriverStatus = "SYSTEM VULKAN";

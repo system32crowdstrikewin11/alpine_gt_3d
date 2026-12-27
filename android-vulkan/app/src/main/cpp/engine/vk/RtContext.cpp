@@ -41,7 +41,7 @@ bool RtContext::buildBlas(VkContext& vk, const GpuMesh& mesh, BlasObj& out,
     VkAccelerationStructureGeometryTrianglesDataKHR tri{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR};
     tri.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
     tri.vertexData.deviceAddress = mesh.vb.deviceAddress;
-    tri.vertexStride = sizeof(Vertex);
+    tri.vertexStride = sizeof(QuantVertex);
     tri.maxVertex = mesh.vertexCount > 0 ? (mesh.vertexCount - 1) : 0;
     tri.indexType = VK_INDEX_TYPE_UINT32;
     tri.indexData.deviceAddress = mesh.ib.deviceAddress;

@@ -219,6 +219,91 @@ struct Vertex {
     float r, g, b;
 };
 
+// Portable IEEE 754 binary32 -> binary16 (round-to-nearest-even) for quantized mesh UVs.
+inline uint16_t floatToHalf(float val) {
+    uint32_t x = 0;
+    std::memcpy(&x, &val, sizeof(x));
+    uint32_t sign = (x >> 16) & 0x8000u;
+    int32_t exp = (int32_t)((x >> 23) & 0xFFu) - 127 + 15;
+    uint32_t mant = x & 0x007FFFFFu;
+    if (exp <= 0) {
+        if (exp < -10) return (uint16_t)sign;
+        mant |= 0x00800000u;
+        uint32_t shift = (uint32_t)(14 - exp);
+        uint32_t halfM = mant >> shift;
+        if ((mant >> (shift - 1)) & 1u) halfM += 1u;
+        return (uint16_t)(sign | halfM);
+    }
+    if (exp >= 31) {
+        return (uint16_t)(sign | 0x7C00u); // Clamp huge values to +/-inf safely
+    }
+    uint32_t halfM = mant >> 13;
+    if ((mant & 0x00001000u) != 0u) {
+        halfM += 1u;
+        if (halfM == 0x400u) {
+            halfM = 0;
+            exp += 1;
+            if (exp >= 31) return (uint16_t)(sign | 0x7C00u);
+        }
+    }
+    return (uint16_t)(sign | ((uint32_t)exp << 10) | halfM);
+}
+
+inline float halfToFloat(uint16_t h) {
+    uint32_t sign = ((uint32_t)h & 0x8000u) << 16;
+    uint32_t exp = (h >> 10) & 0x1Fu;
+    uint32_t mant = h & 0x03FFu;
+    uint32_t out = 0;
+    if (exp == 0) {
+        if (mant == 0) {
+            out = sign;
+        } else {
+            exp = 127 - 15 + 1;
+            while ((mant & 0x0400u) == 0u) { mant <<= 1; exp--; }
+            mant &= 0x03FFu;
+            out = sign | (exp << 23) | (mant << 13);
+        }
+    } else if (exp == 31) {
+        out = sign | 0x7F800000u | (mant << 13);
+    } else {
+        out = sign | ((exp + 127 - 15) << 23) | (mant << 13);
+    }
+    float f = 0.0f;
+    std::memcpy(&f, &out, sizeof(f));
+    return f;
+}
+
+// Hardware-native 24-byte quantized GPU vertex (45.5% smaller than 44-byte float Vertex).
+// Keeps fp32 position at offset 0 for exact 2.36km terrain precision and zero-cost RT BLAS input!
+struct QuantVertex {
+    float px, py, pz;        // 12B: VK_FORMAT_R32G32B32_SFLOAT
+    int8_t nx, ny, nz, npad; //  4B: VK_FORMAT_R8G8B8A8_SNORM
+    uint16_t u_h, v_h;       //  4B: VK_FORMAT_R16G16_SFLOAT
+    uint8_t r, g, b, a;      //  4B: VK_FORMAT_R8G8B8A8_UNORM
+};
+static_assert(sizeof(QuantVertex) == 24, "QuantVertex must be exactly 24 bytes");
+
+inline QuantVertex quantizeVertex(const Vertex& v) {
+    float nLen = std::sqrt(v.nx * v.nx + v.ny * v.ny + v.nz * v.nz);
+    float invL = nLen > 1e-6f ? (1.0f / nLen) : 0.0f;
+    float nx = nLen > 1e-6f ? (v.nx * invL) : 0.0f;
+    float ny = nLen > 1e-6f ? (v.ny * invL) : 1.0f;
+    float nz = nLen > 1e-6f ? (v.nz * invL) : 0.0f;
+    auto toSnorm8 = [](float f) -> int8_t {
+        return (int8_t)std::clamp((int)std::lround(clampf(f, -1.0f, 1.0f) * 127.0f), -127, 127);
+    };
+    auto toUnorm8 = [](float f) -> uint8_t {
+        return (uint8_t)std::clamp((int)std::lround(clampf(f, 0.0f, 1.0f) * 255.0f), 0, 255);
+    };
+    QuantVertex q{};
+    q.px = v.px; q.py = v.py; q.pz = v.pz;
+    q.nx = toSnorm8(nx); q.ny = toSnorm8(ny); q.nz = toSnorm8(nz); q.npad = 0;
+    q.u_h = floatToHalf(v.u);
+    q.v_h = floatToHalf(v.v);
+    q.r = toUnorm8(v.r); q.g = toUnorm8(v.g); q.b = toUnorm8(v.b); q.a = 255;
+    return q;
+}
+
 struct InstanceData {
     float x, y, z, scale;
     float yaw, hue, tiltX, tiltZ;

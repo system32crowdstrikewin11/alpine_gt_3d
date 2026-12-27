@@ -62,6 +62,7 @@ layout(set = 1, binding = 3) uniform sampler2D uShadowMap;
 layout(set = 1, binding = 4) uniform sampler2D uSSAOMap;
 layout(set = 1, binding = 5) uniform sampler2D uNoiseTex;
 layout(set = 1, binding = 6) uniform sampler3D uVoxelTex;
+layout(set = 1, binding = 7) uniform sampler2D uBakedLightmap;
 
 #ifdef USE_RAY_QUERY
 layout(set = 2, binding = 0) uniform accelerationStructureEXT uTLAS;
@@ -252,8 +253,15 @@ void main() {
         }
     }
 
-    vec3 amb = (mix(ground, skyAmb, N.y * 0.5 + 0.5) * ambBoost + vxBounce) * ao * (isGrass == 0 && useAlphaTex == 0 ? 0.72 : 1.0);
+    vec2 lmUv = clamp((vWPos.xz + 1180.0) / 2360.0, vec2(0.002), vec2(0.998));
+    vec3 lm = texture(uBakedLightmap, lmUv).rgb;
+    float bakedAO = mix(0.68, 1.04, lm.r);
+    vec3 amb = (mix(ground, skyAmb, N.y * 0.5 + 0.5) * ambBoost + mix(horizon, sunColor, 0.4) * (lm.b * 0.14) + vxBounce)
+             * (ao * bakedAO) * (isGrass == 0 && useAlphaTex == 0 ? 0.72 : 1.0);
     vec3 direct = sunRad * (wrapNdotL * 0.85 * mix(0.42, 1.0, shadow));
+    if (g.uCustomGfxParams.y < 0.5) {
+        direct *= mix(0.55, 1.0, lm.g);
+    }
     if (useAlphaTex == 2 && vWPos.y < waterY + 0.18) {
         float depth = clamp(waterY - vWPos.y, 0.0, 8.0);
         float cMask = smoothstep(-0.18, 0.25, depth) * exp(-depth * 0.16);

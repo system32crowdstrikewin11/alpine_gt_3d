@@ -309,6 +309,75 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
         addLowLobe(bcLod1, 0.0f, 6.2f, 0.0f, 2.85f, 2.25f, 2.85f, {0.075f,0.18f,0.06f}, {0.27f,0.41f,0.11f});
     }
 
+    // 5b) Low-poly LOD1 Palm & Boulder + 4-triangle cross-card LOD2 Impostors for distant pines/broadleaves (>340m)!
+    GeomBuilder palmTLod1, palmCLod1, boulderLod1G, pineLod2G, broadLod2G;
+    {
+        palmTLod1.addCyl(0.0f, -0.35f, 0.0f, 0.34f, 0.14f, 10.6f, 4, {0.46f,0.34f,0.24f}, {0.58f,0.44f,0.32f}, false, true);
+        Vec3 apex{0.0f, 10.2f, 0.0f};
+        for (int fi = 0; fi < 5; ++fi) {
+            float ang = (float)fi / 5.0f * kTwoPi;
+            float dx = std::cos(ang), dz = std::sin(ang), sx = -dz, sz = dx;
+            uint32_t b = (uint32_t)palmCLod1.data.verts.size();
+            palmCLod1.addVert(apex + Vec3{sx*0.45f, 0.0f, sz*0.45f}, {0,1,0}, {0,0}, {0.09f,0.30f,0.07f});
+            palmCLod1.addVert(apex - Vec3{sx*0.45f, 0.0f, sz*0.45f}, {0,1,0}, {1,0}, {0.09f,0.30f,0.07f});
+            palmCLod1.addVert(apex + Vec3{dx*4.4f, -1.0f, dz*4.4f}, {dx*0.35f,0.6f,dz*0.35f}, {0.5f,1}, {0.20f,0.48f,0.10f});
+            palmCLod1.addTri(b, b+1, b+2);
+            palmCLod1.addTri(b, b+2, b+1); // double-sided far frond
+        }
+        // Simplified low-subdiv octahedral boulder LOD1
+        const int bLat = 3, bLon = 5;
+        for (int j = 0; j <= bLat; ++j) {
+            float v = (float)j / bLat, phi = v * kPi, sp = std::sin(phi), cp = std::cos(phi);
+            for (int i = 0; i <= bLon; ++i) {
+                float u = (float)i / bLon, th = u * kTwoPi;
+                Vec3 n{std::cos(th)*sp, cp, std::sin(th)*sp};
+                float jag = 0.85f + 0.18f * std::sin(th * 2.0f + phi * 3.0f);
+                Vec3 col = Vec3::lerp({0.42f,0.41f,0.39f}, {0.66f,0.64f,0.61f}, 0.5f + 0.5f * cp);
+                boulderLod1G.addVert({n.x*1.15f*jag, n.y*0.85f*jag + 0.3f, n.z*1.05f*jag}, n, {u, v}, col);
+            }
+        }
+        for (int j = 0; j < bLat; ++j)
+            for (int i = 0; i < bLon; ++i) {
+                uint32_t i0 = j*(bLon+1) + i;
+                boulderLod1G.addQuad(i0, i0+bLon+1, i0+bLon+2, i0+1);
+            }
+
+        // Cross-card tree impostor helper (two orthogonal double-sided vertical silhouettes with soft upward foliage normals)
+        auto addCrossTriCard = [&](GeomBuilder& g, float halfW, float baseY, float topY, const Vec3& cBot, const Vec3& cTop) {
+            for (int p = 0; p < 2; ++p) {
+                Vec3 ax = (p == 0) ? Vec3{1, 0, 0} : Vec3{0, 0, 1};
+                Vec3 n  = (p == 0) ? Vec3{0, 0, 1} : Vec3{1, 0, 0};
+                for (float sgn : {-1.0f, 1.0f}) {
+                    Vec3 nn = (n * (sgn * 0.42f) + Vec3{0, 0.90f, 0}).normalized();
+                    uint32_t b = (uint32_t)g.data.verts.size();
+                    g.addVert(ax * (-halfW) + Vec3{0, baseY, 0}, nn, {0, 1}, cBot);
+                    g.addVert(ax * ( halfW) + Vec3{0, baseY, 0}, nn, {1, 1}, cBot);
+                    g.addVert(Vec3{0, topY, 0}, nn, {0.5f, 0}, cTop);
+                    if (sgn > 0) g.addTri(b, b+1, b+2);
+                    else g.addTri(b, b+2, b+1);
+                }
+            }
+        };
+        auto addCrossQuadCard = [&](GeomBuilder& g, float halfW, float baseY, float topY, const Vec3& cBot, const Vec3& cTop) {
+            for (int p = 0; p < 2; ++p) {
+                Vec3 ax = (p == 0) ? Vec3{1, 0, 0} : Vec3{0, 0, 1};
+                Vec3 n  = (p == 0) ? Vec3{0, 0, 1} : Vec3{1, 0, 0};
+                for (float sgn : {-1.0f, 1.0f}) {
+                    Vec3 nn = (n * (sgn * 0.38f) + Vec3{0, 0.92f, 0}).normalized();
+                    uint32_t b = (uint32_t)g.data.verts.size();
+                    g.addVert(ax * (-halfW) + Vec3{0, baseY, 0}, nn, {0, 1}, cBot);
+                    g.addVert(ax * ( halfW) + Vec3{0, baseY, 0}, nn, {1, 1}, cBot);
+                    g.addVert(ax * ( halfW * 0.72f) + Vec3{0, topY, 0}, nn, {1, 0}, cTop);
+                    g.addVert(ax * (-halfW * 0.72f) + Vec3{0, topY, 0}, nn, {0, 0}, cTop);
+                    if (sgn > 0) g.addQuad(b, b+1, b+2, b+3);
+                    else g.addQuad(b, b+3, b+2, b+1);
+                }
+            }
+        };
+        addCrossTriCard(pineLod2G, 3.25f, 0.6f, 14.5f, {0.062f, 0.145f, 0.056f}, {0.142f, 0.295f, 0.098f});
+        addCrossQuadCard(broadLod2G, 3.05f, 3.4f, 8.6f, {0.088f, 0.195f, 0.068f}, {0.275f, 0.415f, 0.118f});
+    }
+
     // 6) Spatial 8x8 chunk bucketing so camera frustum culling skips off-screen chunks with ZERO per-frame CPU uploads!
     auto buildChunks = [](std::vector<InstanceData>& insts, float radPad, float heightMax, std::vector<ForestChunk>& outChunks) {
         const int G = 8;
@@ -361,6 +430,11 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
     fm.pineCrownLod1 = vk.uploadMesh(pcLod1.data, false);
     fm.broadTrunkLod1 = vk.uploadMesh(btLod1.data, false);
     fm.broadCrownLod1 = vk.uploadMesh(bcLod1.data, false);
+    fm.palmTrunkLod1 = vk.uploadMesh(palmTLod1.data, false);
+    fm.palmCrownLod1 = vk.uploadMesh(palmCLod1.data, false);
+    fm.boulderLod1 = vk.uploadMesh(boulderLod1G.data, false);
+    fm.pineLod2 = vk.uploadMesh(pineLod2G.data, false);
+    fm.broadLod2 = vk.uploadMesh(broadLod2G.data, false);
     fm.pineInsts = std::move(pines);
     fm.broadInsts = std::move(broads);
     fm.palmInsts = std::move(palms);
@@ -426,6 +500,11 @@ void ForestMeshes::destroy(VkContext& vk) {
     vk.destroyMesh(pineCrownLod1);
     vk.destroyMesh(broadTrunkLod1);
     vk.destroyMesh(broadCrownLod1);
+    vk.destroyMesh(palmTrunkLod1);
+    vk.destroyMesh(palmCrownLod1);
+    vk.destroyMesh(boulderLod1);
+    vk.destroyMesh(pineLod2);
+    vk.destroyMesh(broadLod2);
 }
 
 } // namespace apex

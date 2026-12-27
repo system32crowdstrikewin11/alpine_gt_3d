@@ -1,5 +1,6 @@
 #include "VehiclePhysics.h"
 #include "../core/ThreadPool.h"
+#include "../core/ObjectPool.h"
 #include <cmath>
 #include <algorithm>
 
@@ -683,8 +684,8 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
             d.vx *= 0.78f; d.vz *= 0.78f;
             d.vrx *= 0.78f; d.vry *= 0.78f; d.vrz *= 0.78f;
         }
-        if (d.age >= d.life) car.debris.erase(car.debris.begin() + i);
     }
+    poolEraseIfSwapPop(car.debris, [](const RailDebris& d) { return d.age >= d.life; });
 
     // Parallel smoke/spray/spark advection when pool is active
     if (smoke.size() >= 32) {
@@ -719,9 +720,7 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
             }
         }
     }
-    for (int i = (int)smoke.size() - 1; i >= 0; --i) {
-        if (smoke[i].age >= smoke[i].life) smoke.erase(smoke.begin() + i);
-    }
+    poolEraseIfSwapPop(smoke, [](const SmokePuff& p) { return p.age >= p.life; });
 
     // Subtle AI traffic river wakes when oncoming traffic crosses the ford!
     if (std::fmod(car.waterSimTime + clampedDt, 0.18f) < clampedDt) {

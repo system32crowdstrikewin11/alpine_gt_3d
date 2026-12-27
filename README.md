@@ -1,6 +1,6 @@
-# APEX PASS — Native Android Vulkan Engine (`ApexEngine` v1.9.0)
+# APEX PASS — Native Android Vulkan Engine (`ApexEngine` v1.10.0)
 
-Pure native C++20 / Vulkan `arm64-v8a` edition of **APEX PASS** — a zero-external-runtime-dependency 3D driving & supersonic flight engine featuring `VK_KHR_ray_query` HW-RT & 2-bounce Path Tracing, CS-RT fallback, full multi-footprint ASTC (`4x4`/`6x6`/`8x8` + `decode_mode`) / BCn / ETC2+EAC texture compression, GPU compute indirect particle system, flyable stealth Fighter Jet, Sun/Moon & volumetric clouds, VXGI 3D radiance lighting, vendored AMD FSR 3.1.4 + MFG 2x/3x/4x (MIT), vendored Qualcomm SGSR2 (BSD-3-Clause), universal custom Vulkan driver loader (`.zip`), true `ThreadPool` multi-threading, breakable guardrails, water splash physics, On-Foot mode, Photo/PT Screenshot Mode, and zero-server LAN/P2P/Wi-Fi Direct multiplayer.
+Pure native C++20 / Vulkan `arm64-v8a` edition of **APEX PASS** — a zero-external-runtime-dependency 3D driving & supersonic flight engine featuring `VK_KHR_ray_query` HW-RT & 2-bounce Path Tracing, CS-RT fallback, conservative CPU occlusion culling, frustum culling, forest draw-call batching, 256×256 baked world lightmap, 512×512 8-band PBR trim sheet, 24-byte quantized GPU vertices (-45.5% vertex VRAM/BW), `ObjectPool` swap-pop pooling, multi-tier LOD0/1/2 cross-card impostors, compiler/linker tree shaking, full multi-footprint ASTC (`4x4`/`6x6`/`8x8` + `decode_mode`) / BCn / ETC2+EAC texture compression, GPU compute indirect particle system, flyable stealth Fighter Jet, Sun/Moon & volumetric clouds, VXGI 3D radiance lighting, vendored AMD FSR 3.1.4 + MFG 2x/3x/4x (MIT), vendored Qualcomm SGSR2 (BSD-3-Clause), universal custom Vulkan driver loader (`.zip`), true `ThreadPool` multi-threading, breakable guardrails, water splash physics, On-Foot mode, Photo/PT Screenshot Mode, and zero-server LAN/P2P/Wi-Fi Direct multiplayer.
 
 > **Legacy WebGL2 Edition:** Moved out of `main` to keep `main` 100% pure native C++20/Vulkan. Find the archived single-file WebGL2 build on the [`legacy-web`](https://github.com/system32crowdstrikewin11/alpine_gt_3d/tree/legacy-web/web) branch.
 
@@ -18,6 +18,12 @@ cd android-vulkan
 chmod +x app/scripts/compile_shaders.sh app/scripts/build_apk.sh
 ./app/scripts/build_apk.sh
 ```
+
+## v1.10.0 Optimization Showcase (0 Validation Errors on `llvmpipe`)
+![Alpine Viaduct Trim Sheet](docs/screenshots/vk_v20_viaduct_trim.png)
+![Apex City Trim Sheet & Occlusion](docs/screenshots/vk_v20_city_trim_occ.png)
+![Forest LOD0/LOD1/LOD2 Cross-Cards](docs/screenshots/vk_v20_forest_lod.png)
+![POTATO Mode Baked World Lightmap](docs/screenshots/vk_v20_potato_baked_lm.png)
 
 ## v1.9.0 Vulkan Highlights (0 Validation Errors on `llvmpipe`)
 ![Supersonic Stealth Fighter Jet](docs/screenshots/vk_v19_jet_flight_afterburner.png)

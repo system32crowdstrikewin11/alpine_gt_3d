@@ -26,6 +26,7 @@ set(ENGINE_SOURCES
     engine/audio/AudioEngine.cpp
     engine/ui/HudRenderer.cpp
     engine/renderer/FfxAndSgsr.cpp
+    engine/renderer/OcclusionCuller.cpp
     engine/renderer/ApexRenderer.cpp
     engine/app/ApexApp.cpp
 )
@@ -35,6 +36,7 @@ if(ANDROID)
     add_library(native_app_glue STATIC
         ${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c
     )
+    target_compile_options(native_app_glue PRIVATE -O2 -ffunction-sections -fdata-sections)
     target_include_directories(native_app_glue PUBLIC
         ${ANDROID_NDK}/sources/android/native_app_glue
     )
@@ -43,8 +45,8 @@ if(ANDROID)
         ${ENGINE_SOURCES}
         engine/platform/android_main.cpp
     )
-    target_compile_options(apexpass PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
-    target_link_options(apexpass PRIVATE -u ANativeActivity_onCreate -Wl,-z,max-page-size=16384)
+    target_compile_options(apexpass PRIVATE -O2 -ffunction-sections -fdata-sections -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+    target_link_options(apexpass PRIVATE -u ANativeActivity_onCreate -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
     target_include_directories(apexpass PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(apexpass
         native_app_glue
@@ -61,7 +63,8 @@ else()
         ${ENGINE_SOURCES}
         ../../../tests/headless_main.cpp
     )
-    target_compile_options(apex_headless PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+    target_compile_options(apex_headless PRIVATE -O2 -ffunction-sections -fdata-sections -fvisibility=hidden -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+    target_link_options(apex_headless PRIVATE -Wl,--gc-sections)
     target_include_directories(apex_headless PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(apex_headless Vulkan::Vulkan pthread dl m)
 endif()

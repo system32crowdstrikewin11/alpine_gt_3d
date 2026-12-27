@@ -543,7 +543,7 @@ bool VkContext::createCommonObjects() {
 
     std::vector<VkDescriptorPoolSize> sizes = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 80},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 340},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 420},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 40},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 72},
     };
@@ -1475,7 +1475,17 @@ GpuMesh VkContext::uploadMesh(const MeshData& data, bool keepCpu) {
     if (m.vertexCount == 0) return m;
     if (keepCpu) m.cpuData = data;
 
-    VkDeviceSize vbSz = sizeof(Vertex) * m.vertexCount;
+    // Quantize GPU vertex buffer: 44-byte float Vertex -> 24-byte QuantVertex (45.5% VRAM/BW savings!)
+    // Keeps fp32 position at offset 0 for exact terrain precision and zero-cost RT BLAS input.
+    std::vector<QuantVertex> qVerts;
+    qVerts.reserve(m.vertexCount);
+    for (uint32_t vi = 0; vi < m.vertexCount; ++vi) {
+        qVerts.push_back(quantizeVertex(data.verts[vi]));
+    }
+    totalVertsUploaded += m.vertexCount;
+    quantizedVertBytesSaved += (uint64_t)(sizeof(Vertex) - sizeof(QuantVertex)) * m.vertexCount;
+
+    VkDeviceSize vbSz = sizeof(QuantVertex) * m.vertexCount;
     VkDeviceSize ibSz = sizeof(uint32_t) * m.indexCount;
     VkBufferUsageFlags rtFlags = rtSupported
         ? (VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
@@ -1488,7 +1498,7 @@ GpuMesh VkContext::uploadMesh(const MeshData& data, bool keepCpu) {
                                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         m.vb = createBuffer(vbSz, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags, zcProps, true);
         if (m.vb.mapped) {
-            std::memcpy(m.vb.mapped, data.verts.data(), vbSz);
+            std::memcpy(m.vb.mapped, qVerts.data(), vbSz);
             vkUnmapMemory(device, m.vb.memory);
             m.vb.mapped = nullptr;
             bool okIb = true;
@@ -1512,7 +1522,7 @@ GpuMesh VkContext::uploadMesh(const MeshData& data, bool keepCpu) {
 
     GpuBuffer vStage = createBuffer(vbSz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
-    std::memcpy(vStage.mapped, data.verts.data(), vbSz);
+    std::memcpy(vStage.mapped, qVerts.data(), vbSz);
     m.vb = createBuffer(vbSz, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false);
 
@@ -1772,11 +1782,11 @@ VkPipeline VkContext::createPipeline(const PlatformIO& io, const PipelineDesc& d
     std::vector<VkVertexInputBindingDescription> binds;
     std::vector<VkVertexInputAttributeDescription> attrs;
     if (desc.vertexLayout == VertexLayout::Mesh3D || desc.vertexLayout == VertexLayout::Instanced3D) {
-        binds.push_back({0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX});
-        attrs.push_back({0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, px)});
-        attrs.push_back({1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, nx)});
-        attrs.push_back({2, 0, VK_FORMAT_R32G32_SFLOAT,    offsetof(Vertex, u)});
-        attrs.push_back({3, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, r)});
+        binds.push_back({0, sizeof(QuantVertex), VK_VERTEX_INPUT_RATE_VERTEX});
+        attrs.push_back({0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(QuantVertex, px)});
+        attrs.push_back({1, 0, VK_FORMAT_R8G8B8A8_SNORM,   offsetof(QuantVertex, nx)});
+        attrs.push_back({2, 0, VK_FORMAT_R16G16_SFLOAT,    offsetof(QuantVertex, u_h)});
+        attrs.push_back({3, 0, VK_FORMAT_R8G8B8A8_UNORM,   offsetof(QuantVertex, r)});
         if (desc.vertexLayout == VertexLayout::Instanced3D) {
             binds.push_back({1, sizeof(InstanceData), VK_VERTEX_INPUT_RATE_INSTANCE});
             attrs.push_back({4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0});

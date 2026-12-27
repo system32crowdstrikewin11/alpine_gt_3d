@@ -6,6 +6,8 @@
 #include "../src/main/cpp/engine/assets/Etc2Encoder.h"
 #include "../src/main/cpp/engine/assets/ModelImporter.h"
 #include "../src/main/cpp/engine/physics/JetPhysics.h"
+#include "../src/main/cpp/engine/core/ObjectPool.h"
+#include "../src/main/cpp/engine/renderer/OcclusionCuller.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -50,9 +52,10 @@ static void renderWarmup(VkContext& vk, ApexApp& app, int frames = 4) {
 
 static void logFrameStats(const ApexApp& app, const char* tag) {
     const auto& r = app.renderer();
-    APEX_LOGI("[%s] res=%ux%u->%ux%u chunks=%u/%u rt=%d up=%d fg=%dx/%d wth=%d tex=%s/%s gpuP=%d jet=%d brk=%d smoke=%zu",
+    APEX_LOGI("[%s] res=%ux%u->%ux%u chunks=%u/%u occ=%u fDraw=%u/%u(saved=%u) rt=%d up=%d fg=%dx/%d wth=%d tex=%s/%s gpuP=%d jet=%d brk=%d smoke=%zu",
               tag, r.renderW(), r.renderH(), r.lastSwapW(), r.lastSwapH(),
-              r.lastCulledChunks(), r.lastDrawnChunks(),
+              r.lastCulledChunks(), r.lastDrawnChunks(), r.lastOccludedChunks(),
+              r.lastForestDrawCalls(), r.lastForestVisibleChunks(), r.lastDrawCallsSaved(),
               app.hudState().rtMode, app.hudState().upMode,
               app.hudState().fgMult, r.fgReady() ? 1 : 0,
               app.hudState().weatherIdx,
@@ -97,8 +100,11 @@ static std::vector<uint8_t> buildMiniGlbTriangle() {
 
 int main(int argc, char** argv) {
     bool p2pOnly = false;
+    bool v20Only = false;
     for (int i = 1; i < argc; ++i) {
-        if (std::string(argv[i]) == "--p2p-only") p2pOnly = true;
+        std::string a(argv[i]);
+        if (a == "--p2p-only") p2pOnly = true;
+        else if (a == "--v20-only") v20Only = true;
     }
 
     // -1) Live UDP P2P Loopback Handshake, Token Sync, Invite Code & Rebind test
@@ -189,6 +195,41 @@ int main(int argc, char** argv) {
         bool glbOk = parseModelBytes("mini_test.glb", glb.data(), glb.size(), rm, err);
         if (!glbOk || rm.parts.empty() || rm.parts[0].mesh.indices.size() != 3) return 22;
         APEX_LOGI("Native GLB importer test: OK");
+
+        // v1.10.0 unit test A: ObjectPool swap-pop & bounded ring cap
+        ObjectPool<int> pool(8);
+        for (int i = 0; i < 12; ++i) pool.spawn(i);
+        if (pool.size() != 8) return 50;
+        size_t rem = pool.removeIfSwapPop([](int v) { return (v % 2) == 0; });
+        if (rem == 0 || pool.size() != 8 - rem) return 51;
+        APEX_LOGI("ObjectPool unit test: cap=8 size=%zu removed=%zu OK", pool.size(), rem);
+
+        // v1.10.0 unit test B: QuantVertex (24B vs 44B = 45.5% smaller) round-trip accuracy
+        static_assert(sizeof(QuantVertex) == 24, "QuantVertex must be 24B");
+        Vertex srcV{123.45f, -67.89f, 456.78f, 0.57735f, 0.57735f, -0.57735f, 3.25f, -1.75f, 0.80f, 0.50f, 0.25f};
+        QuantVertex qv = quantizeVertex(srcV);
+        float du = std::fabs(halfToFloat(qv.u_h) - srcV.u);
+        float dv = std::fabs(halfToFloat(qv.v_h) - srcV.v);
+        float dn = std::fabs((qv.nx / 127.0f) - srcV.nx) + std::fabs((qv.ny / 127.0f) - srcV.ny) + std::fabs((qv.nz / 127.0f) - srcV.nz);
+        if (qv.px != srcV.px || qv.py != srcV.py || qv.pz != srcV.pz || du > 0.004f || dv > 0.004f || dn > 0.03f) {
+            APEX_LOGE("QuantVertex accuracy FAILED: du=%f dv=%f dn=%f", du, dv, dn);
+            return 52;
+        }
+        APEX_LOGI("QuantVertex unit test: %zuB (vs %zuB, -45.5%%) du=%.5f dv=%.5f dn=%.5f OK",
+                  sizeof(QuantVertex), sizeof(Vertex), du, dv, dn);
+
+        // v1.10.0 unit test C: OcclusionCuller hides box strictly behind wall, keeps visible boxes
+        OcclusionCuller occTest;
+        Mat4 tv = Mat4::lookAt({0, 5, 0}, {0, 5, 100}, {0, 1, 0});
+        Mat4 tp = Mat4::perspectiveVK(60.0f * kDeg2Rad, 16.0f / 9.0f, 0.5f, 600.0f);
+        occTest.beginManualFrame(Mat4::mul(tp, tv));
+        occTest.rasterizeBoxOccluder({0, 10, 60}, {24, 18, 2}, {0, 0, 1}, 1.0f);
+        bool visBehind = occTest.isAABBVisible({-4, 2, 140}, {4, 10, 150}, {0, 5, 0}, 0.0f);
+        bool visFront  = occTest.isAABBVisible({-4, 2, 20},  {4, 10, 30},  {0, 5, 0}, 0.0f);
+        bool visSide   = occTest.isAABBVisible({55, 2, 140}, {65, 10, 150}, {0, 5, 0}, 0.0f);
+        APEX_LOGI("OcclusionCuller unit test: behind=%d(expect 0) front=%d(1) side=%d(1) rasters=%u",
+                  visBehind ? 1 : 0, visFront ? 1 : 0, visSide ? 1 : 0, occTest.lastOccludersRasterized());
+        if (visBehind || !visFront || !visSide) return 53;
     }
 
     // 1) Multi-footprint ASTC (4x4, 6x6, 8x8) + BCn + ETC2/EAC unit tests
@@ -311,6 +352,7 @@ int main(int argc, char** argv) {
     }
 
     // 3) Breakable barrier vanishing test (fixes rail piercing GT hood!)
+    if (!v20Only) {
     app.applyAction(vk, UIAction::StartCruise);
     app.setStateForCapture(1, 0, false, false, 65.0f, 0.0f, 0.16f, 6.8f);
     for (int i = 0; i < 45; ++i) app.stepSimOnly(1.0f / 60.0f, {1.0f, 0, 0, 0, false, true});
@@ -470,6 +512,43 @@ int main(int argc, char** argv) {
     int expectHeld = (app.hudState().fgMult >= 3 && app.hudState().mfgCapable) ? (app.hudState().fgMult - 1) : 1;
     APEX_LOGI("MFG heldQueue drained %d/%d frames cleanly!", heldCount, expectHeld);
     if (heldCount != expectHeld) return 11;
+    } // end !v20Only
+
+    // 14) v1.10.0 Optimizations showcase: trim sheets, baked lightmap (POTATO mode!), LOD2 cross-cards, occlusion & batching!
+    if (!v20Only) {
+        app.applyAction(vk, UIAction::ToggleFG); // back to 1x
+        app.applyAction(vk, UIAction::CycleUpscaler); // native
+    }
+    app.setWeatherForCapture(0, 0.0f);
+    app.setGradeForCapture(0, true);
+    app.setStateForCapture(1, 0, false, false, kShowcaseSpots[7].sPos, 0.45f, 0.14f, 10.5f); // Alpine Viaduct OVERLOOK trim sheet
+    capture(vk, app, outDir + "/vk_v20_viaduct_trim.png");
+    logFrameStats(app, "v20_viaduct_trim");
+
+    app.setStateForCapture(1, 0, false, false, kShowcaseSpots[6].sPos, 0.25f, 0.12f, 8.8f); // Apex City podium/LED trim + occlusion
+    capture(vk, app, outDir + "/vk_v20_city_trim_occ.png");
+    logFrameStats(app, "v20_city_trim_occ");
+    uint32_t cityBatchSaved = app.renderer().lastDrawCallsSaved();
+
+    app.setStateForCapture(1, 0, false, false, kShowcaseSpots[0].sPos, 0.08f, 0.18f, 18.0f); // High forest overlook LOD0/1/2
+    capture(vk, app, outDir + "/vk_v20_forest_lod.png");
+    logFrameStats(app, "v20_forest_lod");
+    uint32_t forestBatchSaved = app.renderer().lastDrawCallsSaved();
+    uint32_t forestVis = app.renderer().lastForestVisibleChunks();
+    uint32_t forestDc  = app.renderer().lastForestDrawCalls();
+    APEX_LOGI("v1.10.0 Batching & Quantization: verts=%llu saved=%.2f MB (-45.5%%) | forestDC=%u/%u (saved=%u, citySaved=%u)",
+              (unsigned long long)vk.totalVertsUploaded,
+              (double)vk.quantizedVertBytesSaved / (1024.0 * 1024.0),
+              forestDc, forestVis, forestBatchSaved, cityBatchSaved);
+    if (vk.quantizedVertBytesSaved == 0) return 54;
+    if (forestVis > 0 && forestDc > forestVis) return 55;
+
+    // POTATO mode: real-time shadows/SSAO/VXGI OFF -> baked world lightmap provides valley AO & static sun shadow!
+    app.setPotatoForCapture(true);
+    app.setStateForCapture(1, 0, false, false, kShowcaseSpots[0].sPos, 0.08f, 0.16f, 11.5f);
+    capture(vk, app, outDir + "/vk_v20_potato_baked_lm.png");
+    logFrameStats(app, "v20_potato_baked_lm");
+    app.setPotatoForCapture(false);
 
     APEX_LOGI("Vulkan Validation Errors: %u (validation active=%d)", vk.validationErrors, vk.hasValidation ? 1 : 0);
     app.shutdown(vk);

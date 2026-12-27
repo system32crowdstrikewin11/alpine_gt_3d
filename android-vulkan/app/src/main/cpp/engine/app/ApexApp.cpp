@@ -19,6 +19,9 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     if (!pipeCachePath.empty()) vk.loadPipelineCache(pipeCachePath);
     tex_ = buildProceduralTextures(vk, hudSnap_.potatoMode);
     track_ = buildTrackData();
+    tex_.lightmapTex = bakeWorldLightmap(vk, track_, hudSnap_.potatoMode);
+    smoke_.reserve(384);
+    car_.debris.reserve(96);
     world_ = buildWorldMeshes(vk, track_);
     forest_ = buildForestAndProps(vk, track_);
     carMeshes_ = buildVehicleMeshes(vk);
@@ -67,11 +70,12 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     syncVrrHint(&vk);
     if (enableAudio) audio_.init();
     updateCamera(1.0f);
-    APEX_LOGI("ApexEngine v1.9.1 initialized (%.0fm track, threads=%u, Vulkan %s [%s], DRV=%s, TEX=%s [%s], GPU-PART=%d, HW-RT=%d PT=%d CS-RT=%d VXGI=%d, FSR3=%d SGSR2=%d MFG=%d)",
+    APEX_LOGI("ApexEngine v1.10.0 initialized (%.0fm track, threads=%u, Vulkan %s [%s], DRV=%s, TEX=%s [%s], QVERT=-%.2fMB, GPU-PART=%d, HW-RT=%d PT=%d CS-RT=%d VXGI=%d, FSR3=%d SGSR2=%d MFG=%d)",
               track_.totalLen, ThreadPool::global().workerCount(),
               vk.gpuName.c_str(), vk.isMali ? "Mali" : (vk.isAdreno ? "Adreno" : "Other"),
               hudSnap_.activeDriverStatus.c_str(),
               hudSnap_.texFormatLabel.c_str(), hudSnap_.texCodecPrefLabel.c_str(),
+              (double)vk.quantizedVertBytesSaved / (1024.0 * 1024.0),
               renderer_.gpuParticlesReady() ? 1 : 0,
               hudSnap_.rtSupported ? 1 : 0, hudSnap_.ptSupported ? 1 : 0, hudSnap_.computeSupported ? 1 : 0,
               hudSnap_.vxgiReady ? 1 : 0,
@@ -546,6 +550,7 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
                 vkDeviceWaitIdle(vkOpt->device);
                 tex_.destroy(*vkOpt);
                 tex_ = buildProceduralTextures(*vkOpt, hudSnap_.potatoMode);
+                tex_.lightmapTex = bakeWorldLightmap(*vkOpt, track_, hudSnap_.potatoMode);
                 renderer_.refreshTextures(*vkOpt, tex_, world_);
                 hudSnap_.texCodecPrefLabel = vkOpt->texCodecPrefLabel();
                 hudSnap_.texFormatLabel = vkOpt->texFormatLabel();
@@ -1506,6 +1511,7 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
         vkDeviceWaitIdle(vk.device);
         tex_.destroy(vk);
         tex_ = buildProceduralTextures(vk, hudSnap_.potatoMode);
+        tex_.lightmapTex = bakeWorldLightmap(vk, track_, hudSnap_.potatoMode);
         renderer_.refreshTextures(vk, tex_, world_);
         hudSnap_.texCodecPrefLabel = vk.texCodecPrefLabel();
         hudSnap_.texFormatLabel = vk.texFormatLabel();
