@@ -70,7 +70,7 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     syncVrrHint(&vk);
     if (enableAudio) audio_.init();
     updateCamera(1.0f);
-    APEX_LOGI("ApexEngine v1.10.2 initialized (%.0fm track, threads=%u, Vulkan %s [%s], DRV=%s, TEX=%s [%s], QVERT=-%.2fMB, GPU-PART=%d, HW-RT=%d PT=%d CS-RT=%d VXGI=%d, FSR3=%d SGSR2=%d MFG=%d)",
+    APEX_LOGI("ApexEngine v1.10.3 initialized (%.0fm track, threads=%u, Vulkan %s [%s], DRV=%s, TEX=%s [%s], QVERT=-%.2fMB, GPU-PART=%d, HW-RT=%d PT=%d CS-RT=%d VXGI=%d, FSR3=%d SGSR2=%d MFG=%d)",
               track_.totalLen, ThreadPool::global().workerCount(),
               vk.gpuName.c_str(), vk.isMali ? "Mali" : (vk.isAdreno ? "Adreno" : "Other"),
               hudSnap_.activeDriverStatus.c_str(),

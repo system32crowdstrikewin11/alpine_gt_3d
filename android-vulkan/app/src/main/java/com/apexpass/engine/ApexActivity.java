@@ -3,6 +3,7 @@ package com.apexpass.engine;
 import android.Manifest;
 import android.app.AlertDialog;
 import android.app.NativeActivity;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -10,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.util.Log;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Toast;
@@ -83,7 +85,7 @@ public class ApexActivity extends NativeActivity {
                         Toast.makeText(ApexActivity.this, "Network & multiplayer access ready!", Toast.LENGTH_SHORT).show();
                         nativeOnP2pStatus("NETWORK READY");
                     } else if (!sockOk) {
-                        Toast.makeText(ApexActivity.this, "Network still blocked by OS — try uninstall & reinstall if upgraded from v1.6.0.", Toast.LENGTH_LONG).show();
+                        Toast.makeText(ApexActivity.this, "Network still blocked — try Permissions button or reinstall if upgraded from v1.6.0.", Toast.LENGTH_LONG).show();
                         nativeOnP2pStatus("NET BLOCKED - REINSTALL?");
                     } else if (!wifiOk) {
                         Toast.makeText(ApexActivity.this, "Tap Allow on Nearby Wi-Fi Devices for P2P discovery.", Toast.LENGTH_SHORT).show();
@@ -269,21 +271,142 @@ public class ApexActivity extends NativeActivity {
         }).start();
     }
 
+    private boolean hasMiuiSecurityCenter() {
+        try {
+            getPackageManager().getPackageInfo("com.miui.securitycenter", 0);
+            return true;
+        } catch (Throwable ignored) {
+            String mfg = (Build.MANUFACTURER != null ? Build.MANUFACTURER : "").toLowerCase();
+            String brand = (Build.BRAND != null ? Build.BRAND : "").toLowerCase();
+            return mfg.contains("xiaomi") || mfg.contains("redmi") || mfg.contains("poco")
+                || brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco");
+        }
+    }
+
+    private boolean tryLaunchDirectIntent(Intent intent, String label) {
+        try {
+            startActivity(intent);
+            Log.i("ApexPass", "Opened direct network settings: " + label);
+            Toast.makeText(ApexActivity.this, "Opened " + label, Toast.LENGTH_LONG).show();
+            return true;
+        } catch (Throwable t) {
+            Log.w("ApexPass", "Skipped " + label + ": " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            return false;
+        }
+    }
+
+    private void openDirectNetworkAccessSettings(final boolean preferPermissions) {
+        final String pkg = getPackageName();
+        final int uid = getApplicationInfo().uid;
+        final Uri pkgUri = Uri.fromParts("package", pkg, null);
+        String appLabel = "APEX PASS";
+        try {
+            CharSequence cs = getApplicationInfo().loadLabel(getPackageManager());
+            if (cs != null && cs.length() > 0) appLabel = cs.toString();
+        } catch (Throwable ignored) {}
+
+        final boolean isMiui = hasMiuiSecurityCenter();
+
+        // Build MIUI / HyperOS candidates (verified exported/common Security Center activities).
+        final Intent miuiFirewall = new Intent()
+            .setComponent(new ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.networkassistant.ui.activity.FirewallActivity"))
+            .putExtra("package_name", pkg)
+            .putExtra("extra_pkgname", pkg)
+            .putExtra("package_uid", uid)
+            .putExtra("app_uid", uid);
+
+        final Intent miuiAppDetail = new Intent("miui.intent.action.APP_MANAGER_APPLICATION_DETAIL")
+            .setComponent(new ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.appmanager.ApplicationsDetailsActivity"))
+            .putExtra("package_name", pkg)
+            .putExtra("extra_pkgname", pkg)
+            .putExtra("package_uid", uid)
+            .putExtra("package_label", appLabel);
+
+        final Intent miuiAppDetailImplicit = new Intent("miui.intent.action.APP_MANAGER_APPLICATION_DETAIL")
+            .setPackage("com.miui.securitycenter")
+            .putExtra("package_name", pkg)
+            .putExtra("extra_pkgname", pkg)
+            .putExtra("package_uid", uid)
+            .putExtra("package_label", appLabel);
+
+        final Intent miuiPermEditor = new Intent("miui.intent.action.APP_PERM_EDITOR")
+            .setComponent(new ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.permissions.PermissionsEditorActivity"))
+            .putExtra("extra_pkgname", pkg);
+
+        final Intent miuiPermEditorLegacy = new Intent("miui.intent.action.APP_PERM_EDITOR")
+            .setComponent(new ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.permissions.AppPermissionsEditorActivity"))
+            .putExtra("extra_pkgname", pkg);
+
+        final Intent miuiPermEditorImplicit = new Intent("miui.intent.action.APP_PERM_EDITOR")
+            .setPackage("com.miui.securitycenter")
+            .putExtra("extra_pkgname", pkg);
+
+        // Universal AOSP / LineageOS / GrapheneOS / CalyxOS / OEM candidates.
+        final Intent aospBgData = new Intent(Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS)
+            .setData(pkgUri);
+        final Intent aospManagePerms = new Intent("android.intent.action.MANAGE_APP_PERMISSIONS")
+            .putExtra("android.intent.extra.PACKAGE_NAME", pkg);
+        final Intent aospDataSummary = new Intent()
+            .setComponent(new ComponentName(
+                "com.android.settings",
+                "com.android.settings.Settings$DataUsageSummaryActivity"));
+        final Intent aospAppInfo = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+            .setData(pkgUri);
+
+        if (preferPermissions) {
+            if (isMiui) {
+                if (tryLaunchDirectIntent(miuiPermEditor, "HyperOS/MIUI Permissions — enable Network/Wi-Fi")) return;
+                if (tryLaunchDirectIntent(miuiPermEditorLegacy, "MIUI Permissions — enable Network/Wi-Fi")) return;
+                if (tryLaunchDirectIntent(miuiPermEditorImplicit, "Security Permissions — enable Network/Wi-Fi")) return;
+            }
+            if (tryLaunchDirectIntent(aospManagePerms, "App Permissions — enable Network access")) return;
+            if (isMiui) {
+                if (tryLaunchDirectIntent(miuiAppDetail, "HyperOS/MIUI App Controls — allow Network/Data")) return;
+                if (tryLaunchDirectIntent(miuiAppDetailImplicit, "Security App Controls — allow Network/Data")) return;
+            }
+            if (tryLaunchDirectIntent(aospBgData, "Data Restrictions — allow network data")) return;
+            if (tryLaunchDirectIntent(aospAppInfo, "App Info — check Permissions & Data")) return;
+        } else {
+            if (isMiui) {
+                if (tryLaunchDirectIntent(miuiFirewall, "HyperOS/MIUI Firewall — enable Wi-Fi & Mobile data")) return;
+                if (tryLaunchDirectIntent(miuiAppDetail, "HyperOS/MIUI App Controls — allow Network/Data")) return;
+                if (tryLaunchDirectIntent(miuiAppDetailImplicit, "Security App Controls — allow Network/Data")) return;
+                if (tryLaunchDirectIntent(miuiPermEditor, "HyperOS/MIUI Permissions — enable Network/Wi-Fi")) return;
+                if (tryLaunchDirectIntent(miuiPermEditorLegacy, "MIUI Permissions — enable Network/Wi-Fi")) return;
+                if (tryLaunchDirectIntent(miuiPermEditorImplicit, "Security Permissions — enable Network/Wi-Fi")) return;
+            }
+            if (tryLaunchDirectIntent(aospBgData, "Data Restrictions — allow network data")) return;
+            if (tryLaunchDirectIntent(aospManagePerms, "App Permissions — enable Network access")) return;
+            if (tryLaunchDirectIntent(aospDataSummary, "Data Usage — allow Wi-Fi & Mobile data")) return;
+            if (tryLaunchDirectIntent(aospAppInfo, "App Info — enable Wi-Fi & Mobile data")) return;
+        }
+
+        Toast.makeText(ApexActivity.this, "Open Android Settings > Apps > APEX PASS > Network/Data.", Toast.LENGTH_LONG).show();
+    }
+
     private void showNetworkPermissionDialog(final boolean forceShow, final boolean netBlocked) {
         if (isFinishing() || isDestroyed() || netDialogShowing) return;
         final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         if (!forceShow && !netBlocked && prefs.getBoolean(KEY_NET_DISMISSED, false)) return;
 
         final boolean needWifiPerm = (p2pBridge != null && !p2pBridge.hasWifiDirectPerm());
-        final String title = netBlocked ? "Allow Network Access" : "Allow Multiplayer Access";
+        final String title = netBlocked ? "Allow Internet & Network Access" : "Allow Multiplayer Access";
         final String msg = netBlocked
-            ? "Android is currently blocking socket/network access for APEX PASS (often caused by OS data/Wi-Fi restriction or upgrading over v1.6.0).\n\nTap \"Allow / Settings\" to enable Wi-Fi & Mobile Data in App Info. Android does not allow apps to bypass this directly. If multiplayer stays blocked after enabling, uninstall & reinstall once."
+            ? "This ROM is blocking socket/network access for APEX PASS (often a hidden firewall toggle or an upgrade over v1.6.0).\n\nTap \"Allow\" to open the direct Network/Firewall activity, or \"Permissions\" to jump straight to App Permissions. Android forbids apps from granting install-time INTERNET silently."
             : "Allow Nearby Wi-Fi Devices so LAN and Wi-Fi Direct P2P multiplayer can discover and connect to friends without a server.";
-        final String posLabel = netBlocked ? "Allow / Settings" : "Allow";
+        final String posLabel = "Allow";
 
         netDialogShowing = true;
         try {
-            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            AlertDialog.Builder builder = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle(title)
                 .setMessage(msg)
                 .setCancelable(true)
@@ -292,13 +415,7 @@ public class ApexActivity extends NativeActivity {
                     prefs.edit().putBoolean(KEY_NET_DISMISSED, false).apply();
                     if (netBlocked) {
                         openedSettingsForNet = true;
-                        try {
-                            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                            i.setData(Uri.fromParts("package", getPackageName(), null));
-                            startActivity(i);
-                        } catch (Throwable t) {
-                            Toast.makeText(ApexActivity.this, "Open Android Settings > Apps > APEX PASS > Data/Network.", Toast.LENGTH_LONG).show();
-                        }
+                        openDirectNetworkAccessSettings(false);
                     } else if (needWifiPerm) {
                         String perm = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                             ? Manifest.permission.NEARBY_WIFI_DEVICES
@@ -317,11 +434,21 @@ public class ApexActivity extends NativeActivity {
                 .setOnCancelListener(dialog -> {
                     netDialogShowing = false;
                     applyImmersiveFullscreen();
-                })
-                .show();
+                });
+
+            if (netBlocked) {
+                builder.setNeutralButton("Permissions", (dialog, which) -> {
+                    netDialogShowing = false;
+                    prefs.edit().putBoolean(KEY_NET_DISMISSED, false).apply();
+                    openedSettingsForNet = true;
+                    openDirectNetworkAccessSettings(true);
+                    applyImmersiveFullscreen();
+                });
+            }
+            builder.show();
         } catch (Throwable t) {
             netDialogShowing = false;
-            Toast.makeText(this, "Enable network & Nearby Devices in App Info for multiplayer.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Enable network & Nearby Devices in App Permissions for multiplayer.", Toast.LENGTH_LONG).show();
         }
     }
 

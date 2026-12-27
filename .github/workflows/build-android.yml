@@ -83,7 +83,7 @@ jobs:
       - name: Upload APK & source archive as GitHub Actions artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: apex-pass-vulkan-v1.10.2
+          name: apex-pass-vulkan-v1.10.3
           path: |
             android-vulkan/build/apk/apex-pass-vulkan-arm64.apk
             android-vulkan/build/apk/SHA256SUMS.txt
@@ -107,12 +107,14 @@ jobs:
               android-vulkan/build/apk/apex-pass-vulkan-arm64.apk \
               android-vulkan/build/apk/SHA256SUMS.txt \
               apex-pass-vulkan-source.zip \
-              --title "APEX PASS ${TAG} — Interactive Network & Multiplayer Permission Prompt" \
-              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.10.1, \`versionCode 15\`).
+              --title "APEX PASS ${TAG} — Direct OEM/ROM Network Permission Activity Launcher" \
+              --notes "Built & signed automatically via GitHub Actions using persistent signing key (upgrades seamlessly in-place over v1.0.0–v1.10.2, \`versionCode 16\`).
 
-          **Added in ${TAG}:**
-          - **Interactive Multiplayer Permission Prompt (\`ApexActivity\`)**: checks UDP socket access (\`DatagramSocket\`) and \`NEARBY_WIFI_DEVICES\` / \`ACCESS_FINE_LOCATION\` permission off the UI thread at launch and whenever LAN/P2P hits \`E13\`/\`E1\`.
-            - When Wi-Fi Direct discovery permission is missing, tapping **Allow** opens the real Android system Allow dialog.
-            - When OS/HyperOS blocks socket/\`INTERNET\` access (\`E13\`), Android forbids apps from self-granting install-time \`INTERNET\` via a popup — so tapping **Allow / Settings** opens **App Info** directly to toggle Wi-Fi/Data/Network Access (and re-probes automatically on return).
+          **Updated in ${TAG}:**
+          - **Direct Hidden Network/Firewall Activity Launcher (\`ApexActivity\`)**: tapping **Allow** in the network prompt no longer jumps straight to generic App Info — it tries direct per-app OEM/AOSP network control activities in order (with \`try/catch\` safety against unexported activities):
+            - **Xiaomi / HyperOS / MIUI**: \`com.miui.networkassistant.ui.activity.FirewallActivity\` -> \`com.miui.appmanager.ApplicationsDetailsActivity\` (\`APP_MANAGER_APPLICATION_DETAIL\`) -> \`PermissionsEditorActivity\` / \`AppPermissionsEditorActivity\` (\`miui.intent.action.APP_PERM_EDITOR\`).
+            - **AOSP / LineageOS / GrapheneOS / CalyxOS / other ROMs**: \`ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS\` -> \`MANAGE_APP_PERMISSIONS\` -> \`DataUsageSummaryActivity\` -> \`ACTION_APPLICATION_DETAILS_SETTINGS\` fallback.
+          - Added a **Permissions** button directly on the prompt to jump straight to the hidden App Permissions Editor / \`MANAGE_APP_PERMISSIONS\` screen, plus a floating \`Toast\` naming the screen opened.
+          - Added targeted \`<queries>\` entries in \`AndroidManifest.xml\` (no \`QUERY_ALL_PACKAGES\`).
           - Keeps \`v1.10.1\` \`ANativeActivity_onCreate\` export fix + mandatory CI \`llvm-nm -D\` check and all \`v1.10.0\` engine optimizations."
           fi
