@@ -1,12 +1,19 @@
 package com.apexpass.engine;
 
+import android.Manifest;
+import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.Toast;
+import java.net.DatagramSocket;
 import android.database.Cursor;
 import android.provider.OpenableColumns;
 import android.view.Display;
@@ -21,6 +28,9 @@ import java.io.InputStream;
 public class ApexActivity extends NativeActivity {
     private static final int REQ_PICK_MODEL = 4107;
     private static final int REQ_PICK_DRIVER = 4109;
+    private static final int REQ_NET_PERM = 4110;
+    private static final String PREFS_NAME = "apex_prefs";
+    private static final String KEY_NET_DISMISSED = "net_perm_dismissed";
     private static ApexActivity sInstance;
 
     static {
@@ -32,6 +42,8 @@ public class ApexActivity extends NativeActivity {
     private static native void nativeOnP2pConnected(String groupOwnerIp, boolean isGroupOwner);
     private static native void nativeOnP2pStatus(String status);
     private ApexP2pBridge p2pBridge;
+    private boolean netDialogShowing = false;
+    private boolean openedSettingsForNet = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -53,6 +65,33 @@ public class ApexActivity extends NativeActivity {
             }
         });
         applyImmersiveFullscreen();
+        // Probe network socket access off the UI thread so startup never stalls.
+        getWindow().getDecorView().postDelayed(() -> checkNetworkPermissionsAsync(false), 650);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (openedSettingsForNet) {
+            openedSettingsForNet = false;
+            new Thread(() -> {
+                final boolean sockOk = probeUdpSocketAllowed();
+                final boolean wifiOk = (p2pBridge != null && p2pBridge.hasWifiDirectPerm());
+                runOnUiThread(() -> {
+                    applyImmersiveFullscreen();
+                    if (sockOk && wifiOk) {
+                        Toast.makeText(ApexActivity.this, "Network & multiplayer access ready!", Toast.LENGTH_SHORT).show();
+                        nativeOnP2pStatus("NETWORK READY");
+                    } else if (!sockOk) {
+                        Toast.makeText(ApexActivity.this, "Network still blocked by OS — try uninstall & reinstall if upgraded from v1.6.0.", Toast.LENGTH_LONG).show();
+                        nativeOnP2pStatus("NET BLOCKED - REINSTALL?");
+                    } else if (!wifiOk) {
+                        Toast.makeText(ApexActivity.this, "Tap Allow on Nearby Wi-Fi Devices for P2P discovery.", Toast.LENGTH_SHORT).show();
+                        nativeOnP2pStatus("ALLOW WIFI DIRECT");
+                    }
+                });
+            }).start();
+        }
     }
 
     @Override
@@ -186,9 +225,116 @@ public class ApexActivity extends NativeActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        applyImmersiveFullscreen();
         if (requestCode == 4108 && p2pBridge != null && p2pBridge.hasWifiDirectPerm()) {
             p2pBridge.startWifiDirectDiscovery();
+        } else if (requestCode == REQ_NET_PERM) {
+            boolean granted = (grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+            if (granted) {
+                Toast.makeText(this, "Multiplayer Wi-Fi access allowed!", Toast.LENGTH_SHORT).show();
+                nativeOnP2pStatus("NETWORK READY");
+            } else {
+                Toast.makeText(this, "Wi-Fi Direct permission denied — enable in App Info for P2P.", Toast.LENGTH_SHORT).show();
+                nativeOnP2pStatus("ALLOW WIFI DIRECT");
+            }
         }
+    }
+
+    private boolean probeUdpSocketAllowed() {
+        try {
+            if (checkSelfPermission(Manifest.permission.INTERNET) != PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+        } catch (Throwable ignored) {}
+        DatagramSocket ds = null;
+        try {
+            ds = new DatagramSocket(0);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (ds != null) {
+                try { ds.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private void checkNetworkPermissionsAsync(final boolean forceShow) {
+        if (isFinishing() || isDestroyed()) return;
+        new Thread(() -> {
+            final boolean sockOk = probeUdpSocketAllowed();
+            final boolean wifiOk = (p2pBridge != null && p2pBridge.hasWifiDirectPerm());
+            if (sockOk && wifiOk) return;
+            runOnUiThread(() -> showNetworkPermissionDialog(forceShow, !sockOk));
+        }).start();
+    }
+
+    private void showNetworkPermissionDialog(final boolean forceShow, final boolean netBlocked) {
+        if (isFinishing() || isDestroyed() || netDialogShowing) return;
+        final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (!forceShow && !netBlocked && prefs.getBoolean(KEY_NET_DISMISSED, false)) return;
+
+        final boolean needWifiPerm = (p2pBridge != null && !p2pBridge.hasWifiDirectPerm());
+        final String title = netBlocked ? "Allow Network Access" : "Allow Multiplayer Access";
+        final String msg = netBlocked
+            ? "Android is currently blocking socket/network access for APEX PASS (often caused by OS data/Wi-Fi restriction or upgrading over v1.6.0).\n\nTap \"Allow / Settings\" to enable Wi-Fi & Mobile Data in App Info. Android does not allow apps to bypass this directly. If multiplayer stays blocked after enabling, uninstall & reinstall once."
+            : "Allow Nearby Wi-Fi Devices so LAN and Wi-Fi Direct P2P multiplayer can discover and connect to friends without a server.";
+        final String posLabel = netBlocked ? "Allow / Settings" : "Allow";
+
+        netDialogShowing = true;
+        try {
+            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(title)
+                .setMessage(msg)
+                .setCancelable(true)
+                .setPositiveButton(posLabel, (dialog, which) -> {
+                    netDialogShowing = false;
+                    prefs.edit().putBoolean(KEY_NET_DISMISSED, false).apply();
+                    if (netBlocked) {
+                        openedSettingsForNet = true;
+                        try {
+                            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                            i.setData(Uri.fromParts("package", getPackageName(), null));
+                            startActivity(i);
+                        } catch (Throwable t) {
+                            Toast.makeText(ApexActivity.this, "Open Android Settings > Apps > APEX PASS > Data/Network.", Toast.LENGTH_LONG).show();
+                        }
+                    } else if (needWifiPerm) {
+                        String perm = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                            ? Manifest.permission.NEARBY_WIFI_DEVICES
+                            : Manifest.permission.ACCESS_FINE_LOCATION;
+                        requestPermissions(new String[]{perm}, REQ_NET_PERM);
+                    }
+                    applyImmersiveFullscreen();
+                })
+                .setNegativeButton("Not Now", (dialog, which) -> {
+                    netDialogShowing = false;
+                    if (!forceShow) {
+                        prefs.edit().putBoolean(KEY_NET_DISMISSED, true).apply();
+                    }
+                    applyImmersiveFullscreen();
+                })
+                .setOnCancelListener(dialog -> {
+                    netDialogShowing = false;
+                    applyImmersiveFullscreen();
+                })
+                .show();
+        } catch (Throwable t) {
+            netDialogShowing = false;
+            Toast.makeText(this, "Enable network & Nearby Devices in App Info for multiplayer.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    public static void requestNetworkPermFromNative(final boolean netBlocked) {
+        final ApexActivity act = sInstance;
+        if (act == null) return;
+        act.runOnUiThread(() -> {
+            if (netBlocked) {
+                act.showNetworkPermissionDialog(true, true);
+            } else {
+                act.checkNetworkPermissionsAsync(true);
+            }
+        });
     }
 
     public static void openDriverPickerFromNative() {

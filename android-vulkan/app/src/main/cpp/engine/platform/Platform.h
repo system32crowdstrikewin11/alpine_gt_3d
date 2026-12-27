@@ -35,6 +35,7 @@ struct PlatformIO {
     void setVrrTarget(bool enabled, float targetHz) const; // Requests Android VRR / high-refresh display mode
     void setMulticastLock(bool hold) const;
     void startWifiDirect() const;
+    void requestNetworkPermission(bool netBlocked = false) const;
     void copyText(const std::string& text) const;
     std::string readClipboard() const;
     std::string getLocalIpv4() const;

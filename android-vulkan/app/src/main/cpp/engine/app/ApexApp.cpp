@@ -70,7 +70,7 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     syncVrrHint(&vk);
     if (enableAudio) audio_.init();
     updateCamera(1.0f);
-    APEX_LOGI("ApexEngine v1.10.1 initialized (%.0fm track, threads=%u, Vulkan %s [%s], DRV=%s, TEX=%s [%s], QVERT=-%.2fMB, GPU-PART=%d, HW-RT=%d PT=%d CS-RT=%d VXGI=%d, FSR3=%d SGSR2=%d MFG=%d)",
+    APEX_LOGI("ApexEngine v1.10.2 initialized (%.0fm track, threads=%u, Vulkan %s [%s], DRV=%s, TEX=%s [%s], QVERT=-%.2fMB, GPU-PART=%d, HW-RT=%d PT=%d CS-RT=%d VXGI=%d, FSR3=%d SGSR2=%d MFG=%d)",
               track_.totalLen, ThreadPool::global().workerCount(),
               vk.gpuName.c_str(), vk.isMali ? "Mali" : (vk.isAdreno ? "Adreno" : "Other"),
               hudSnap_.activeDriverStatus.c_str(),
@@ -839,19 +839,31 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
         case UIAction::HostLan:
             io_.setMulticastLock(true); multicastHeld_ = true;
             if (net_.startLanHost("APEX PASS ROOM", NetSession::kDefaultGamePort, io_.getLocalIpv4())) showToast("LAN HOSTING (" + std::to_string(net_.localPort()) + ")");
-            else showToast(net_.statusText().empty() ? "LAN HOST FAILED" : (net_.statusText() + (net_.lastSockErrno() == 13 || net_.lastSockErrno() == 1 ? " - ALLOW NET/REINSTALL" : "")), 3.6f);
+            else {
+                bool blocked = (net_.lastSockErrno() == 13 || net_.lastSockErrno() == 1);
+                showToast(net_.statusText().empty() ? "LAN HOST FAILED" : (net_.statusText() + (blocked ? " - ALLOW NET/REINSTALL" : "")), 3.6f);
+                if (blocked) io_.requestNetworkPermission(true);
+            }
             syncNetToHud();
             break;
         case UIAction::ScanLan:
             io_.setMulticastLock(true); multicastHeld_ = true;
             if (net_.startLanScan()) showToast("SCANNING LAN...");
-            else showToast(net_.statusText().empty() ? "LAN SCAN FAILED" : net_.statusText(), 3.2f);
+            else {
+                bool blocked = (net_.lastSockErrno() == 13 || net_.lastSockErrno() == 1);
+                showToast(net_.statusText().empty() ? "LAN SCAN FAILED" : net_.statusText(), 3.2f);
+                if (blocked) io_.requestNetworkPermission(true);
+            }
             syncNetToHud();
             break;
         case UIAction::JoinLanRoom:
             if (param >= 0 && param < (int)net_.discoveredRooms().size()) {
                 if (net_.joinLanRoom(net_.discoveredRooms()[param])) showToast("JOINING LAN ROOM...");
-                else showToast(net_.statusText().empty() ? "LAN JOIN FAILED" : net_.statusText(), 3.2f);
+                else {
+                    bool blocked = (net_.lastSockErrno() == 13 || net_.lastSockErrno() == 1);
+                    showToast(net_.statusText().empty() ? "LAN JOIN FAILED" : net_.statusText(), 3.2f);
+                    if (blocked) io_.requestNetworkPermission(true);
+                }
             }
             syncNetToHud();
             break;
@@ -860,7 +872,9 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
                 io_.copyText(net_.inviteCode());
                 showToast("P2P CODE COPIED: " + net_.inviteCode(), 3.2f);
             } else {
-                showToast(net_.statusText().empty() ? "P2P HOST FAILED" : (net_.statusText() + (net_.lastSockErrno() == 13 || net_.lastSockErrno() == 1 ? " - ALLOW NET/REINSTALL" : "")), 3.8f);
+                bool blocked = (net_.lastSockErrno() == 13 || net_.lastSockErrno() == 1);
+                showToast(net_.statusText().empty() ? "P2P HOST FAILED" : (net_.statusText() + (blocked ? " - ALLOW NET/REINSTALL" : "")), 3.8f);
+                if (blocked) io_.requestNetworkPermission(true);
             }
             syncNetToHud();
             break;
@@ -868,7 +882,11 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
             std::string clip = io_.readClipboard();
             if (clip.empty()) showToast("CLIPBOARD EMPTY - COPY APEX CODE");
             else if (net_.joinP2pCode(clip)) showToast("CONNECTING UDP P2P...");
-            else showToast(net_.statusText().empty() ? "INVALID P2P INVITE CODE" : net_.statusText(), 3.2f);
+            else {
+                bool blocked = (net_.lastSockErrno() == 13 || net_.lastSockErrno() == 1);
+                showToast(net_.statusText().empty() ? "INVALID P2P INVITE CODE" : net_.statusText(), 3.2f);
+                if (blocked) io_.requestNetworkPermission(true);
+            }
             syncNetToHud();
             break;
         }

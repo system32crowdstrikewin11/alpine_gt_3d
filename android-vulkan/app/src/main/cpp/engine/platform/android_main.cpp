@@ -91,6 +91,17 @@ void PlatformIO::startWifiDirect() const {
     env->DeleteLocalRef(cls);
     vm->DetachCurrentThread();
 }
+void PlatformIO::requestNetworkPermission(bool netBlocked) const {
+    if (!gNativeApp || !gNativeApp->activity) return;
+    JavaVM* vm = gNativeApp->activity->vm;
+    JNIEnv* env = nullptr;
+    if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+    jclass cls = env->GetObjectClass(gNativeApp->activity->clazz);
+    jmethodID mid = env->GetStaticMethodID(cls, "requestNetworkPermFromNative", "(Z)V");
+    if (mid) env->CallStaticVoidMethod(cls, mid, netBlocked ? JNI_TRUE : JNI_FALSE);
+    env->DeleteLocalRef(cls);
+    vm->DetachCurrentThread();
+}
 void PlatformIO::copyText(const std::string& text) const {
     if (!gNativeApp || !gNativeApp->activity) return;
     JavaVM* vm = gNativeApp->activity->vm;

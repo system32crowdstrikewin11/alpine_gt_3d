@@ -100,6 +100,9 @@ void PlatformIO::setMulticastLock(bool) const {}
 void PlatformIO::startWifiDirect() const {
     APEX_LOGI("Wi-Fi Direct discovery requested (headless stub).");
 }
+void PlatformIO::requestNetworkPermission(bool netBlocked) const {
+    APEX_LOGI("Network permission prompt requested (netBlocked=%d, headless stub).", netBlocked ? 1 : 0);
+}
 void PlatformIO::copyText(const std::string& text) const {
     APEX_LOGI("Clipboard copy (headless stub): %s", text.c_str());
 }
