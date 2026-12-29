@@ -130,21 +130,22 @@ void stepOnFootPhysics(PlayerState& pl, const CarState& car, const TrackData& tr
     // Smooth 360-degree camera-relative Virtual Joystick OR classic WASD fallback!
     float joyMag = std::hypot(in.joyX, in.joyY);
     float tgtVx = 0.0f, tgtVz = 0.0f;
-    if (joyMag > 0.08f) {
-        float mag = clampf(joyMag, 0.0f, 1.0f);
+    if (joyMag > 0.11f) {
+        // Silky Genshin-style quadratic thumbstick response (precise slow walk -> natural walk -> smooth sprint!)
+        float raw = clampf((joyMag - 0.11f) / 0.89f, 0.0f, 1.0f);
+        float mag = 0.25f * raw + 0.75f * raw * raw;
         float cFwdX = std::sin(in.camYaw), cFwdZ = std::cos(in.camYaw);
-        float cRgtX = -cFwdZ, cRgtZ = cFwdX; // screen right for right-handed lookAt
-        // joyY < 0 is stick pushed UP (forward)
+        float cRgtX = -cFwdZ, cRgtZ = cFwdX;
         float wx = cFwdX * (-in.joyY) + cRgtX * in.joyX;
         float wz = cFwdZ * (-in.joyY) + cRgtZ * in.joyX;
         float wl = std::hypot(wx, wz);
         if (wl > 1e-4f) {
             wx /= wl; wz /= wl;
             float desiredYaw = std::atan2(wx, wz);
-            pl.yaw += wrapAngle(desiredYaw - pl.yaw) * (1.0f - std::exp(-12.0f * dt));
-            pl.sprinting = in.boost || (mag > 0.92f && in.boost);
-            float moveSpd = (pl.sprinting ? 9.8f : 4.8f) * mag;
-            if (pl.inWater) moveSpd *= 0.65f;
+            pl.yaw += wrapAngle(desiredYaw - pl.yaw) * (1.0f - std::exp(-6.8f * dt));
+            pl.sprinting = in.boost && raw > 0.25f;
+            float moveSpd = (pl.sprinting ? 5.6f : 2.35f) * mag;
+            if (pl.inWater) moveSpd *= 0.68f;
             tgtVx = wx * moveSpd;
             tgtVz = wz * moveSpd;
         }

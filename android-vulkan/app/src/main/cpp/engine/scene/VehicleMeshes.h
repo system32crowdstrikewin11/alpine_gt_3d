@@ -27,7 +27,7 @@ struct CarMeshes {
     GpuMesh flameOuter, flameInner, cone;
     GpuMesh smokeQuad, fwdArrow;
     GpuMesh driverBody, driverHelmet, driverVisor, driverLimb;
-    GpuMesh citlaliBody, citlaliHair, citlaliFace;
+    GpuMesh citlaliBody, citlaliHair, citlaliFace, citlaliFur;
     bool hasCitlali = false;
     GpuMesh railDebris;
     std::vector<WheelOffset> wheelOffsets;
@@ -38,7 +38,7 @@ struct CarMeshes {
     void releaseCpuData() {
         body.releaseCpuData(); glass.releaseCpuData(); trim.releaseCpuData(); tfBody.releaseCpuData();
         driverBody.releaseCpuData(); driverHelmet.releaseCpuData(); driverVisor.releaseCpuData(); driverLimb.releaseCpuData();
-        citlaliBody.releaseCpuData(); citlaliHair.releaseCpuData(); citlaliFace.releaseCpuData();
+        citlaliBody.releaseCpuData(); citlaliHair.releaseCpuData(); citlaliFace.releaseCpuData(); citlaliFur.releaseCpuData();
     }
     void destroy(VkContext& vk);
 };

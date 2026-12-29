@@ -298,7 +298,7 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
     plPost2_ = mkPl({dslUbo_, dslPost2_}, 16);
     plPost3_ = mkPl({dslUbo_, dslPost3_}, 16);
     plPost4_ = mkPl({dslUbo_, dslPost4_}, 16);
-    plUI_ = mkPl({dslUbo_, dslPost1_}, 16);
+    plUI_ = mkPl({dslUbo_, dslPost2_}, 16);
     plToon_ = mkPl({dslUbo_, dslToon_}, sizeof(DrawPush));
     plRtComp_ = mkPl({dslUbo_, dslRtComp_}, 0, CS);
     plDenoise_ = mkPl({dslUbo_, dslDenoise_}, 16, CS);
@@ -345,7 +345,7 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
     dsBloomH_ = allocSet(dslPost1_); dsBloomV_ = allocSet(dslPost1_);
     dsBloom2H_ = allocSet(dslPost1_); dsBloom2V_ = allocSet(dslPost1_);
     dsComp_ = allocSet(dslPost4_); dsCompFsr_ = allocSet(dslPost4_); dsCompSgsr_ = allocSet(dslPost4_);
-    dsUI_ = allocSet(dslPost1_);
+    dsUI_ = allocSet(dslPost2_);
     dsBlitFg_[0] = allocSet(dslPost1_); dsBlitFg_[1] = allocSet(dslPost1_);
     for (int k = 0; k < 3; ++k) dsBlitMid_[k] = allocSet(dslPost1_);
     dsRtComp_ = allocSet(dslRtComp_); dsDenoise_ = allocSet(dslDenoise_);
@@ -803,7 +803,7 @@ void ApexRenderer::writeDescriptorSets(VkContext& vk, const TextureSet& tex, con
     upd(dsBlitFg_[0], {{0, fgImg_[0].view, vk.sampLinearClamp, S}});
     upd(dsBlitFg_[1], {{0, fgImg_[1].view, vk.sampLinearClamp, S}});
     for (int k = 0; k < 3; ++k) upd(dsBlitMid_[k], {{0, fgMid_[k].view, vk.sampLinearClamp, S}});
-    upd(dsUI_, {{0, tex.fontAtlas.view, vk.sampLinearClamp, S}});
+    upd(dsUI_, {{0, tex.fontAtlas.view, vk.sampLinearClamp, S}, {1, tex.satMap.view ? tex.satMap.view : tex.fontAtlas.view, vk.sampLinearClamp, S}});
 
     if (computeReady_) {
         // Pure world-space RT Compute Descriptor Set: binding 2 = terrainHeightTex (ZERO screen-space HDR!)
@@ -1166,6 +1166,7 @@ void ApexRenderer::recordDrawDriver(VkCommandBuffer cmd, VkPipelineLayout pl, Vk
             drawToonPart(cm.citlaliBody, 0, false);
             drawToonPart(cm.citlaliHair, 1, false);
             drawToonPart(cm.citlaliFace, 2, false);
+            if (cm.citlaliFur.indexCount > 0) drawToonPart(cm.citlaliFur, 3, false);
             return;
         }
     }

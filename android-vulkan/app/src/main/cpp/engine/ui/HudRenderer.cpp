@@ -47,6 +47,20 @@ void HudRenderer::pushSolidTri(Vec2 a, Vec2 b, Vec2 c, Vec4 col) {
     verts_.push_back({c.x,c.y,0,0, col.x,col.y,col.z,col.w, 3,0,0,0, 0,0,0,0});
 }
 
+void HudRenderer::pushSatMap(float x, float y, float w, float h, float uC, float vC, float headingRad, float zoomSpan, float rad) {
+    float s = scale_;
+    float x0 = x * s, y0 = y * s, x1 = (x + w) * s, y1 = (y + h) * s;
+    Vec4 col{uC, vC, headingRad, zoomSpan};
+    Vec4 prm{4.0f, rad * s, w * s, h * s};
+    Vec4 ext{2.4f * s, 0.85f, 0.0f, 0.0f};
+    uint32_t b = (uint32_t)verts_.size();
+    verts_.push_back({x0, y0, 0, 0, col.x, col.y, col.z, col.w, prm.x, prm.y, prm.z, prm.w, ext.x, ext.y, ext.z, ext.w});
+    verts_.push_back({x1, y0, 1, 0, col.x, col.y, col.z, col.w, prm.x, prm.y, prm.z, prm.w, ext.x, ext.y, ext.z, ext.w});
+    verts_.push_back({x1, y1, 1, 1, col.x, col.y, col.z, col.w, prm.x, prm.y, prm.z, prm.w, ext.x, ext.y, ext.z, ext.w});
+    verts_.push_back({x0, y1, 0, 1, col.x, col.y, col.z, col.w, prm.x, prm.y, prm.z, prm.w, ext.x, ext.y, ext.z, ext.w});
+    indices_.insert(indices_.end(), {b, b + 1, b + 2, b, b + 2, b + 3});
+}
+
 void HudRenderer::pushLine(Vec2 a, Vec2 b, float thick, Vec4 col) {
     float dx = b.x - a.x, dy = b.y - a.y;
     float len = std::hypot(dx, dy);
@@ -426,48 +440,71 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
             pushLine({hx, hy - 8.0f}, {hx, hy + 8.0f}, 2.0f, {1,1,1,0.72f});
         }
 
-        // Bottom-left Minimap (cleanly lifted above large touch controls!)
-        float liftY = hs.touchVisible ? (hs.onFoot ? 148.0f : 98.0f) : 16.0f;
-        float mmSz = 110.0f, mmX = 16.0f, mmY = H - mmSz - liftY - 22.0f;
-        pushRect(mmX, mmY, mmSz, mmSz + 22.0f, glass, 14.0f, 1.1f, 0.24f);
-        float minX=1e9f,maxX=-1e9f,minZ=1e9f,maxZ=-1e9f;
-        for (const auto& sp : track.samples) {
-            minX=std::min(minX,sp.pos.x); maxX=std::max(maxX,sp.pos.x);
-            minZ=std::min(minZ,sp.pos.z); maxZ=std::max(maxZ,sp.pos.z);
-        }
-        float mmSc = (mmSz - 20.0f) / std::max(maxX - minX, maxZ - minZ);
-        auto mMap = [&](float x, float z) -> Vec2 {
-            return {mmX + mmSz*0.5f + (x - (minX+maxX)*0.5f)*mmSc,
-                    mmY + mmSz*0.5f + (z - (minZ+maxZ)*0.5f)*mmSc};
+        // Bottom-left GTA 5 Style Rotating Satellite Radar!
+        float liftY = hs.touchVisible ? (hs.onFoot ? 16.0f : 98.0f) : 16.0f;
+        float mmW = 158.0f, mmH = 104.0f, mmX = 14.0f, mmY = H - mmH - liftY - 26.0f;
+        float rx = hs.radarX, rz = hs.radarZ, rYaw = hs.radarYaw;
+        float uC = (rx + kTerrainSpan * 0.5f) / kTerrainSpan;
+        float vC = (rz + kTerrainSpan * 0.5f) / kTerrainSpan;
+        float zoomSpan = hs.jetActive ? 0.30f : (hs.onFoot ? 0.11f : clampf(0.14f + (car.speedKmh / 320.0f) * 0.10f, 0.14f, 0.24f));
+        pushSatMap(mmX, mmY, mmW, mmH, uC, vC, rYaw, zoomSpan, 9.0f);
+
+        // Transform world (wx, wz) -> heading-up GTA V radar pixel coordinates
+        float aspectR = mmW / mmH;
+        float worldSpan = zoomSpan * kTerrainSpan;
+        float cosY = std::cos(rYaw), sinY = std::sin(rYaw);
+        auto worldToRadar = [&](float wx, float wz, Vec2& out) -> bool {
+            float dx = wx - rx, dz = wz - rz;
+            float fwd = dx * sinY + dz * cosY;
+            float rgt = -dx * cosY + dz * sinY;
+            float nx = (rgt / worldSpan) / aspectR;
+            float ny = -(fwd / worldSpan);
+            if (std::fabs(nx) > 0.46f || std::fabs(ny) > 0.46f) return false;
+            out = {mmX + (0.5f + nx) * mmW, mmY + (0.5f + ny) * mmH};
+            return true;
         };
-        for (int i = 0; i < kTrackN; i += 6) {
-            int j = (i + 6) % kTrackN;
-            Vec4 col = track.samples[i].isAnyBridge ? Vec4{0.22f,0.74f,0.97f,0.92f}
-                     : (track.samples[i].isTunnel ? Vec4{0.96f,0.62f,0.04f,0.92f} : Vec4{1,1,1,0.42f});
-            pushLine(mMap(track.samples[i].pos.x, track.samples[i].pos.z),
-                     mMap(track.samples[j].pos.x, track.samples[j].pos.z), 3.4f, col);
-        }
+
+        // Traffic dots, Multiplayer peers & Parked SU7 Ultra blip (gold!) when on-foot
+        Vec2 bp;
         for (const auto& tc : traffic) {
-            Vec2 tp = mMap(tc.pos.x, tc.pos.z);
-            pushRect(tp.x - 2, tp.y - 2, 4, 4, {0.95f,0.97f,1.0f,0.7f}, 2.0f, 0, 0);
+            if (worldToRadar(tc.pos.x, tc.pos.z, bp))
+                pushRect(bp.x - 2.2f, bp.y - 2.2f, 4.4f, 4.4f, {0.96f, 0.98f, 1.0f, 0.85f}, 2.2f, 0, 0);
         }
         for (const auto& np : hs.netPeers) {
-            Vec2 pp = mMap(np.x, np.z);
-            pushRect(pp.x - 3.5f, pp.y - 3.5f, 7.0f, 7.0f, {0.20f, 0.94f, 1.0f, 1.0f}, 3.5f, 1.0f, 0.95f);
+            if (worldToRadar(np.x, np.z, bp))
+                pushRect(bp.x - 3.5f, bp.y - 3.5f, 7.0f, 7.0f, {0.20f, 0.94f, 1.0f, 1.0f}, 3.5f, 1.0f, 0.95f);
         }
-        Vec2 cp = mMap(car.x, car.z);
-        pushRect(cp.x - 4, cp.y - 4, 8, 8, amber, 4.0f, 1.0f, 0.92f);
-        pushText(mmX, mmY + mmSz + 4.0f, 1.02f, hs.jetActive ? "AIRSPACE" : car.landmark, {0.92f,0.95f,1.0f,0.92f}, true, mmSz);
-        if (hs.jetActive || hs.offRoad || car.inWater || hs.brokenBarriers > 0 || hs.onFoot) {
-            const char* st = hs.jetActive ? (hs.jetMach >= 1.0f ? "SUPERSONIC" : (hs.jetOnGround ? "RUNWAY" : "FLIGHT"))
-                           : (hs.onFoot ? "ON FOOT" : (car.inWater ? "SPLASH" : (hs.offRoad ? "OFF-ROAD" : "FREE ROAM")));
-            pushRect(mmX, mmY - 22.0f, mmSz, 18.0f, {0.06f, 0.14f, 0.18f, 0.82f}, 6.0f, 1.0f, 0.35f);
-            pushText(mmX, mmY - 17.0f, 1.00f, st, hs.jetActive ? Vec4{1.0f,0.68f,0.22f,1.0f} : (hs.onFoot ? Vec4{0.48f,1.0f,0.78f,1.0f} : cyan), true, mmSz);
+        if (hs.onFoot && worldToRadar(car.x, car.z, bp)) {
+            pushRect(bp.x - 4.5f, bp.y - 4.5f, 9.0f, 9.0f, amber, 3.0f, 1.2f, 0.95f);
         }
+        // Rotating North (N) badge riding on radar rim
+        {
+            float nAng = std::atan2(sinY, -cosY);
+            float nx = clampf(std::sin(nAng) * 0.44f, -0.44f, 0.44f);
+            float ny = clampf(-std::cos(nAng) * 0.42f, -0.42f, 0.42f);
+            float bx = mmX + (0.5f + nx) * mmW, by = mmY + (0.5f + ny) * mmH;
+            pushRect(bx - 7.5f, by - 7.5f, 15.0f, 15.0f, {0.06f, 0.08f, 0.12f, 0.92f}, 7.5f, 1.0f, 0.65f);
+            pushText(bx - 7.5f, by - 4.2f, 0.95f, "N", {1.0f, 0.96f, 0.88f, 1.0f}, true, 15.0f);
+        }
+        // Center Player Directional Arrow (pointing UP since radar rotates heading-up!)
+        {
+            float px = mmX + mmW * 0.5f, py = mmY + mmH * 0.5f;
+            pushLine({px, py - 6.5f}, {px - 4.8f, py + 4.8f}, 2.4f, {1, 1, 1, 0.98f});
+            pushLine({px, py - 6.5f}, {px + 4.8f, py + 4.8f}, 2.4f, {1, 1, 1, 0.98f});
+            pushLine({px - 4.2f, py + 4.0f}, {px, py + 1.8f}, 2.2f, amber);
+            pushLine({px + 4.2f, py + 4.0f}, {px, py + 1.8f}, 2.2f, amber);
+        }
+        // GTA V Status Bars (Health green + Stamina/Boost cyan) + Landmark Strip underneath
+        pushRect(mmX, mmY + mmH + 3.0f, mmW * 0.49f, 5.5f, {0.22f, 0.78f, 0.36f, 0.92f}, 2.5f, 0, 0);
+        float secFill = hs.onFoot ? (hs.nosPressed ? 0.65f : 1.0f) : clampf(car.nitro, 0.0f, 1.0f);
+        pushRect(mmX + mmW * 0.51f, mmY + mmH + 3.0f, mmW * 0.49f, 5.5f, {0.08f, 0.14f, 0.20f, 0.72f}, 2.5f, 0, 0);
+        pushRect(mmX + mmW * 0.51f, mmY + mmH + 3.0f, mmW * 0.49f * secFill, 5.5f, cyan, 2.5f, 0, 0);
+        pushRect(mmX, mmY + mmH + 10.5f, mmW, 15.5f, {0.05f, 0.07f, 0.11f, 0.72f}, 4.0f, 0.8f, 0.22f);
+        pushText(mmX, mmY + mmH + 13.5f, 0.94f, hs.jetActive ? "AIRSPACE" : car.landmark, {0.92f, 0.96f, 1.0f, 0.94f}, true, mmW);
 
         // Bottom-right Tachometer + Speedometer + Gear + Nitro bar (OR Fighter Jet Avionics OR ON-FOOT badge!)
         float gW = 190.0f, gH = 140.0f, gX = W - gW - 16.0f, gY = H - gH - liftY;
-        pushRect(gX, gY, gW, gH, glass, 16.0f, 1.1f, 0.25f);
+        if (!hs.onFoot) pushRect(gX, gY, gW, gH, glass, 16.0f, 1.1f, 0.25f);
         if (hs.jetActive) {
             std::snprintf(buf, sizeof(buf), "%d", (int)std::round(hs.jetSpeedKmh));
             pushText(gX, gY + 18.0f, 3.6f, buf, {1,1,1,1}, true, gW);
@@ -516,20 +553,26 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
                 touchHits_.push_back({bx * s, by * s, width * s, bh * s, UIAction::None, code});
             };
             if (hs.onFoot) {
-                // Proper 360-degree Virtual Thumbstick on bottom-left!
-                float jR = 56.0f, jCx = 82.0f, jCy = H - 72.0f;
-                pushRect(jCx - jR, jCy - jR, jR * 2.0f, jR * 2.0f, {0.04f, 0.06f, 0.11f, 0.62f}, jR, 1.8f, 0.45f);
-                pushRect(jCx - 16.0f, jCy - 16.0f, 32.0f, 32.0f, {1.0f, 1.0f, 1.0f, 0.08f}, 16.0f, 0.8f, 0.20f);
-                float kR = 23.0f;
-                float kx = jCx + clampf(hs.joyX, -1.0f, 1.0f) * (jR - kR + 4.0f);
-                float ky = jCy + clampf(hs.joyY, -1.0f, 1.0f) * (jR - kR + 4.0f);
+                // BIGGER, PREMIUM 360-DEGREE VIRTUAL JOYSTICK ON BOTTOM-RIGHT!
+                float jR = 76.0f, jCx = W - 102.0f, jCy = H - 96.0f;
                 bool jAct = std::hypot(hs.joyX, hs.joyY) > 0.06f;
+                pushRect(jCx - jR, jCy - jR, jR * 2.0f, jR * 2.0f, {0.04f, 0.07f, 0.13f, 0.58f}, jR, 2.2f, jAct ? 0.78f : 0.40f);
+                pushRect(jCx - 42.0f, jCy - 42.0f, 84.0f, 84.0f, {1.0f, 1.0f, 1.0f, 0.04f}, 42.0f, 1.0f, 0.16f);
+                // Subtle cardinal guide ticks
+                pushLine({jCx, jCy - jR + 7.0f}, {jCx, jCy - jR + 15.0f}, 1.8f, {1,1,1,0.32f});
+                pushLine({jCx, jCy + jR - 15.0f}, {jCx, jCy + jR - 7.0f}, 1.8f, {1,1,1,0.32f});
+                pushLine({jCx - jR + 7.0f, jCy}, {jCx - jR + 15.0f, jCy}, 1.8f, {1,1,1,0.32f});
+                pushLine({jCx + jR - 15.0f, jCy}, {jCx + jR - 7.0f, jCy}, 1.8f, {1,1,1,0.32f});
+                float kR = 30.0f;
+                float kx = jCx + clampf(hs.joyX, -1.0f, 1.0f) * (jR - kR + 6.0f);
+                float ky = jCy + clampf(hs.joyY, -1.0f, 1.0f) * (jR - kR + 6.0f);
                 pushRect(kx - kR, ky - kR, kR * 2.0f, kR * 2.0f,
-                         jAct ? Vec4{0.96f, 0.62f, 0.04f, 0.90f} : Vec4{0.85f, 0.90f, 0.98f, 0.46f},
-                         kR, 1.6f, jAct ? 0.95f : 0.55f);
+                         jAct ? Vec4{0.96f, 0.62f, 0.04f, 0.92f} : Vec4{0.82f, 0.90f, 1.0f, 0.48f},
+                         kR, 2.0f, jAct ? 0.98f : 0.60f);
                 joyRect_ = {jCx * s, jCy * s, jR * s, true};
-                tcBtn(W - 216.0f, 92.0f, "JMP", hs.brkPressed, 3, {0.14f,0.34f,0.22f,0.74f});
-                tcBtn(W - 114.0f, 98.0f, "RUN", hs.nosPressed, 4, {0.06f,0.26f,0.46f,0.76f});
+                // Left-hand action buttons cleanly beside the GTA V satellite radar!
+                tcBtn(184.0f, 86.0f, "JMP", hs.brkPressed, 3, {0.14f,0.36f,0.24f,0.76f});
+                tcBtn(280.0f, 92.0f, "RUN", hs.nosPressed, 4, {0.08f,0.28f,0.48f,0.78f});
             } else if (hs.jetActive) {
                 tcBtn(16.0f, 92.0f, "<", hs.leftPressed, 1, {0.06f,0.08f,0.13f,0.66f});
                 tcBtn(120.0f, 92.0f, ">", hs.rightPressed, 2, {0.06f,0.08f,0.13f,0.66f});

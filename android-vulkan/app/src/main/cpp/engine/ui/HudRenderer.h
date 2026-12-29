@@ -168,6 +168,7 @@ struct HudSnapshot {
     std::vector<DriverEntryView> installedDrivers;
     bool leftPressed = false, rightPressed = false, brkPressed = false, nosPressed = false, gasPressed = false;
     float joyX = 0.0f, joyY = 0.0f;
+    float radarX = 0.0f, radarZ = 0.0f, radarYaw = 0.0f;
     float sfxVol = 1.0f, bgmVol = 1.0f;
     int trafficLevel = 2; // 0=OFF, 1=LOW(6), 2=MED(12), 3=HIGH(24)
     std::string vkCapsLine = "VULKAN READY";

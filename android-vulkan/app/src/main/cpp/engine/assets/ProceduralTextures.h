@@ -23,6 +23,7 @@ struct TextureSet {
     GpuImage toonFaceDiff, toonFaceSdf, toonMetalMap;
     GpuImage leafCardTex;
     GpuImage skyHdriTex;
+    GpuImage satMap;
 
     void destroy(VkContext& vk);
 };
@@ -31,6 +32,7 @@ struct TrackData;
 struct PlatformIO;
 TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8 = false, const PlatformIO* io = nullptr);
 GpuImage bakeWorldLightmap(VkContext& vk, const TrackData& track, bool prefer8x8 = false);
+GpuImage buildSatelliteMap(VkContext& vk, const TrackData& track);
 void loadToonCharacterTextures(VkContext& vk, const PlatformIO* io, const char* charId, TextureSet& ts);
 
 } // namespace apex

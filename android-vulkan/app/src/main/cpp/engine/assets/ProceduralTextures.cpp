@@ -290,6 +290,7 @@ void TextureSet::destroy(VkContext& vk) {
     vk.destroyImage(toonFaceDiff); vk.destroyImage(toonFaceSdf); vk.destroyImage(toonMetalMap);
     vk.destroyImage(leafCardTex);
     vk.destroyImage(skyHdriTex);
+    vk.destroyImage(satMap);
 }
 
 TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8, const PlatformIO* io) {
@@ -917,6 +918,7 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8, const Platform
     ts.toonMetalMap = loadToon("citlali/metal_map.jpg", true,  true,  200, 205, 220, 255);
     ts.leafCardTex  = loadToon("leaf_card.png",         false, true,   90, 145,  60, 255);
     ts.skyHdriTex   = loadToon("sky_hdri.jpg",          true,  true,  135, 178, 232, 255);
+    { uint8_t sfb[4]={32,46,38,255}; ts.satMap = vk.uploadTextureRGBA8(sfb,1,1,false,false); }
     APEX_LOGI("Textures ready: %d real asset maps loaded (compressed via %s)", realMapsLoaded, vk.texFormatLabel());
     return ts;
 }
@@ -1038,6 +1040,70 @@ GpuImage bakeWorldLightmap(VkContext& vk, const TrackData& track, bool prefer8x8
 
     // Keep mipmapped ASTC/BC1/ETC2 compression consistent with world textures!
     return vk.uploadTextureAutoCompressed(px.data(), LM, LM, false, false, true, prefer8x8 ? 8 : 6);
+}
+
+GpuImage buildSatelliteMap(VkContext& vk, const TrackData& track) {
+    const uint32_t S = 512;
+    std::vector<uint8_t> px((size_t)S * S * 4, 255);
+    ThreadPool::global().parallelFor(S, 32, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y) {
+            float wz = ((float)y / (float)(S - 1) - 0.5f) * kTerrainSpan;
+            for (uint32_t x = 0; x < S; ++x) {
+                float wx = ((float)x / (float)(S - 1) - 0.5f) * kTerrainSpan;
+                TrackQuery q = track.queryNearest(wx, wz);
+                float h = track.getTerrainHeight(wx, wz, &q);
+                float hx = track.getTerrainHeight(wx + 6.0f, wz);
+                float hz = track.getTerrainHeight(wx, wz + 6.0f);
+                Vec3 n = Vec3{h - hx, 6.0f, h - hz}.normalized();
+                float shade = clampf(n.x * -0.45f + n.y * 0.72f + n.z * -0.45f, 0.32f, 1.25f);
+                float slope = 1.0f - n.y;
+
+                // Satellite natural alpine palette (deep emerald valleys, grey granite cliffs, snowy peaks)
+                Vec3 col{0.18f, 0.30f, 0.16f};
+                if (h < kLakeY + 0.15f) {
+                    float depth = clampf((kLakeY - h) / 14.0f, 0.0f, 1.0f);
+                    col = Vec3::lerp({0.14f, 0.44f, 0.56f}, {0.06f, 0.18f, 0.34f}, depth);
+                    shade = 1.0f;
+                } else {
+                    float rockM = clampf((slope - 0.16f) * 3.4f, 0.0f, 1.0f);
+                    col = Vec3::lerp(col, {0.36f, 0.35f, 0.33f}, rockM);
+                    float snowM = clampf((h - 118.0f) / 60.0f, 0.0f, 1.0f) * clampf((n.y - 0.55f) * 3.0f, 0.0f, 1.0f);
+                    col = Vec3::lerp(col, {0.86f, 0.90f, 0.96f}, snowM);
+                    // Shore sand rim around lake/river
+                    if (h < kLakeY + 2.4f) col = Vec3::lerp({0.46f, 0.43f, 0.34f}, col, clampf((h - kLakeY) / 2.4f, 0.0f, 1.0f));
+                }
+
+                // Apex City rooftops & Airport apron footprint
+                if (q.sample.isCity && q.dist > kRoadHalfW + 3.0f && q.dist < 56.0f) {
+                    int gx = (int)std::floor(wx / 18.0f), gz = (int)std::floor(wz / 18.0f);
+                    bool bldg = (((gx * 73856093) ^ (gz * 19349663)) & 3) != 0;
+                    col = bldg ? Vec3{0.44f, 0.48f, 0.54f} : Vec3{0.26f, 0.28f, 0.32f};
+                } else if (q.sample.isAirport && q.dist < 48.0f) {
+                    col = Vec3{0.34f, 0.36f, 0.40f};
+                }
+
+                // Crisp GTA V highway road ribbon + centerline!
+                if (q.dist < kRoadHalfW + 2.5f) {
+                    if (q.sample.isJungle) {
+                        col = Vec3{0.42f, 0.31f, 0.20f};
+                    } else if (q.sample.isAnyBridge) {
+                        col = Vec3{0.46f, 0.54f, 0.62f};
+                    } else {
+                        col = Vec3{0.19f, 0.20f, 0.23f};
+                    }
+                    if (q.dist < 1.8f && !q.sample.isJungle) col = Vec3{0.88f, 0.70f, 0.22f};
+                    shade = 1.0f;
+                }
+
+                size_t idx = (y * S + x) * 4;
+                px[idx + 0] = (uint8_t)std::clamp((int)std::lround(col.x * shade * 255.0f), 0, 255);
+                px[idx + 1] = (uint8_t)std::clamp((int)std::lround(col.y * shade * 255.0f), 0, 255);
+                px[idx + 2] = (uint8_t)std::clamp((int)std::lround(col.z * shade * 255.0f), 0, 255);
+                px[idx + 3] = 255;
+            }
+        }
+    });
+    return vk.uploadTextureRGBA8(px.data(), S, S, false, true);
 }
 
 } // namespace apex

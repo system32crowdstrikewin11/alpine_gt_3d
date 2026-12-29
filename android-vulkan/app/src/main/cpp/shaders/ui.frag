@@ -1,6 +1,7 @@
 #version 450
 
 layout(set = 1, binding = 0) uniform sampler2D uFontTex;
+layout(set = 1, binding = 1) uniform sampler2D uSatMap;
 
 layout(location = 0) in vec2 vUv;
 layout(location = 1) in vec4 vColor;
@@ -23,6 +24,33 @@ void main() {
     }
     if (mode == 3) {
         fragColor = vColor;
+        return;
+    }
+    if (mode == 4) {
+        // GTA 5 Style Rotating Heading-Up Satellite Radar!
+        vec2 halfSz = vParams.zw * 0.5;
+        vec2 p = (vUv - 0.5) * vParams.zw;
+        float d = sdRoundBox(p, halfSz - 1.0, min(vParams.y, min(halfSz.x, halfSz.y) - 1.0));
+        float fill = smoothstep(0.8, -0.8, d);
+        if (fill < 0.01) discard;
+        float bW = vExtra.x;
+        float border = smoothstep(0.8, -0.5, d) * smoothstep(-bW - 0.8, -bW + 0.5, d);
+
+        float aspect = vParams.z / max(vParams.w, 1.0);
+        vec2 loc = (vUv - 0.5) * vec2(aspect, 1.0);
+        // Rotate radar map so player's current forward/camera heading always points UP!
+        float hd = vColor.z;
+        float c = cos(hd), s = sin(hd);
+        vec2 rot = vec2(loc.x * (-c) - loc.y * s, loc.x * s - loc.y * c);
+        vec2 mapUv = vColor.xy + rot * vColor.w;
+        vec3 sat = (mapUv.x >= 0.0 && mapUv.x <= 1.0 && mapUv.y >= 0.0 && mapUv.y <= 1.0)
+                   ? texture(uSatMap, mapUv).rgb : vec3(0.06, 0.14, 0.24);
+        // Subtle GTA V radar contrast + edge vignette + clean dark bezel
+        sat = pow(max(sat, vec3(0.001)), vec3(0.92)) * vec3(0.92, 0.98, 1.04);
+        float vig = 1.0 - smoothstep(0.32, 0.68, length(vUv - 0.5)) * 0.28;
+        sat *= vig;
+        vec3 col = mix(sat, vec3(0.08, 0.11, 0.16), border * 0.92);
+        fragColor = vec4(col, max(fill * 0.94, border * vExtra.y));
         return;
     }
     if (mode == 1) {

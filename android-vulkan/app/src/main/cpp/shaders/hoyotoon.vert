@@ -100,6 +100,7 @@ vec3 applySkinnedAnim(vec3 p, vec3 colWeights, float phase, float amp, float t) 
 
 void main() {
     vec3 animPos = applySkinnedAnim(aPos, aCol, pc.uFlakeRough.w, pc.uEmissiveCC.w, g.uCamPosTime.w);
+    if (pc.uFlags.x == 3) animPos += aNorm * 0.0055;
     vec4 wp = pc.uModel * vec4(animPos, 1.0);
     vWPos = wp.xyz;
     vWNorm = normalize(mat3(pc.uModel) * aNorm);

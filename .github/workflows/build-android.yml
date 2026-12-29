@@ -77,7 +77,7 @@ jobs:
           rm -f /tmp/libapexpass.so /tmp/dynsyms.txt
 
       - name: Upload APK artifact only (no source zip bloat)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: apex-pass-vulkan-v1.10.3
           path: |

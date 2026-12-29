@@ -83,8 +83,28 @@ void main() {
         float sdf = texture(uToonTex[7], sdfUv).r;
         float thresh = 1.0 - clamp(fDot * 0.5 + 0.5, 0.0, 1.0);
         float faceLit = smoothstep(thresh - 0.045, thresh + 0.045, sdf);
-        vec3 warmSkinShade = mix(vec3(0.84, 0.68, 0.72), vec3(0.62, 0.64, 0.82), nightT);
-        outCol = alb * mix(warmSkinShade, vec3(1.06, 1.03, 1.00), faceLit) * sunCol * envLum;
+        // Sora Drift warm subsurface skin blood-scatter across the face shadow edge!
+        vec3 warmSkinShade = mix(vec3(0.86, 0.69, 0.73), vec3(0.62, 0.64, 0.82), nightT);
+        float sssEdge = smoothstep(0.0, 0.45, faceLit) * smoothstep(1.0, 0.45, faceLit);
+        vec3 sssGlow = alb * vec3(0.36, 0.10, 0.08) * sssEdge * (1.0 - nightT * 0.6);
+        outCol = (alb * mix(warmSkinShade, vec3(1.06, 1.03, 1.00), faceLit) + sssGlow) * sunCol * envLum;
+    } else if (partId == 3) {
+        // Genshin Cutscene Realistic Fluffy Coat Fur (Anastasya shell fur: fine strand cutout + velvet rim!)
+        vec2 fp = vUv * 240.0;
+        vec2 fi = floor(fp), ff = fract(fp);
+        float h1 = fract(sin(dot(fi, vec2(127.1, 311.7))) * 43758.5453);
+        float h2 = fract(sin(dot(floor(vUv * 520.0), vec2(269.5, 183.3))) * 43758.5453);
+        float strand = h1 * 0.62 + h2 * 0.38;
+        float rimView = 1.0 - NdotV;
+        // Feathered silhouette fur tips (inspired by Sora Drift FUR strand cards!)
+        if (strand < mix(0.18, 0.56, smoothstep(0.35, 0.92, rimView))) discard;
+        vec3 alb = pow(max(texture(uToonTex[0], vUv).rgb, vec3(1e-6)), vec3(2.2));
+        float wrapL = clamp(dot(N, L) * 0.55 + 0.55, 0.18, 1.0);
+        float sh = sampleSoftShadow(vWPos, N);
+        float furRootAO = mix(0.74, 1.12, strand);
+        float sheen = pow(rimView, 2.2) * (0.45 + 0.55 * wrapL);
+        vec3 fuzzTint = mix(alb * vec3(1.08, 1.06, 1.12), vec3(1.0), 0.35);
+        outCol = (alb * furRootAO * mix(0.62, 1.08, wrapL * sh) + fuzzTint * sheen * 0.62) * sunCol * envLum;
     } else {
         // Genshin Body (0) & Hair (1) Ramp LUT + Metal MatCap + Hair Angel-Ring
         vec4 diffS = (partId == 0) ? texture(uToonTex[0], vUv) : texture(uToonTex[3], vUv);

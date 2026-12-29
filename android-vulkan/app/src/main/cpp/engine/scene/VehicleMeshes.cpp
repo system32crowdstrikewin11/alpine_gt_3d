@@ -89,14 +89,14 @@ bool loadToonCharacterMesh(VkContext& vk, const PlatformIO* io, const char* char
     if (cb.size() < 16 || std::memcmp(cb.data(), "APXH", 4) != 0) return false;
     uint32_t ver = 0, numP = 0;
     std::memcpy(&ver, cb.data() + 4, 4); std::memcpy(&numP, cb.data() + 8, 4);
-    if ((ver != 1 && ver != 2) || numP != 3) return false;
+    if ((ver != 1 && ver != 2) || (numP != 3 && numP != 4)) return false;
 
-    vk.destroyMesh(cm.citlaliBody); vk.destroyMesh(cm.citlaliHair); vk.destroyMesh(cm.citlaliFace);
+    vk.destroyMesh(cm.citlaliBody); vk.destroyMesh(cm.citlaliHair); vk.destroyMesh(cm.citlaliFace); vk.destroyMesh(cm.citlaliFur);
     cm.hasCitlali = false;
-    GpuMesh* dst[3] = {&cm.citlaliBody, &cm.citlaliHair, &cm.citlaliFace};
+    GpuMesh* dst[4] = {&cm.citlaliBody, &cm.citlaliHair, &cm.citlaliFace, &cm.citlaliFur};
     const size_t stride = (ver == 2) ? 40 : 36;
     size_t off = 16; uint32_t tot = 0;
-    for (int pi = 0; pi < 3; ++pi) {
+    for (uint32_t pi = 0; pi < numP; ++pi) {
         if (off + 8 > cb.size()) return false;
         uint32_t vc = 0, ic = 0;
         std::memcpy(&vc, cb.data() + off, 4); std::memcpy(&ic, cb.data() + off + 4, 4);
@@ -161,7 +161,7 @@ void CarMeshes::destroy(VkContext& vk) {
     vk.destroyMesh(flameOuter); vk.destroyMesh(flameInner); vk.destroyMesh(cone);
     vk.destroyMesh(smokeQuad); vk.destroyMesh(fwdArrow);
     vk.destroyMesh(driverBody); vk.destroyMesh(driverHelmet); vk.destroyMesh(driverVisor); vk.destroyMesh(driverLimb);
-    vk.destroyMesh(citlaliBody); vk.destroyMesh(citlaliHair); vk.destroyMesh(citlaliFace);
+    vk.destroyMesh(citlaliBody); vk.destroyMesh(citlaliHair); vk.destroyMesh(citlaliFace); vk.destroyMesh(citlaliFur);
     vk.destroyMesh(railDebris);
 }
 
