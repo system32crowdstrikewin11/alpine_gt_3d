@@ -477,7 +477,37 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track, const Pl
     buildChunks(broads, 4.2f, 9.6f, fm.broadChunks);
     buildChunks(palms, 5.2f, 12.8f, fm.palmChunks);
     buildChunks(shrubs, 2.0f, 1.8f, fm.shrubChunks);
-    buildChunks(boulders, 2.1f, 2.0f, fm.boulderChunks);
+    // Instanced photogrammetry cliff/rock outcrops tucked into steep highway embankments & cut hillsides!
+    for (int i = 0; i < kTrackN; i += 3) {
+        const auto& sp = track.samples[i];
+        if (sp.isAnyBridge || sp.isCity || sp.isAirport) continue;
+        for (float side : {-1.0f, 1.0f}) {
+            float d = kRoadHalfW + 3.0f + seededRand(rng) * 7.5f;
+            float wx = sp.pos.x + sp.right.x * side * d;
+            float wz = sp.pos.z + sp.right.z * side * d;
+            float h = track.getTerrainHeight(wx, wz);
+            if (h < kLakeY + 0.6f) continue;
+            float hx = track.getTerrainHeight(wx + 2.4f, wz);
+            float hz = track.getTerrainHeight(wx, wz + 2.4f);
+            float slope = std::hypot(hx - h, hz - h) / 2.4f;
+            // Cluster large dramatic cliff faces on steep road cuts & hillsides!
+            if (slope > 0.34f || sp.isTunnel || (h > sp.pos.y + 1.8f && seededRand(rng) < 0.55f)) {
+                float sc = (slope > 0.55f ? 1.55f : 1.05f) + seededRand(rng) * 1.45f;
+                boulders.push_back({wx, h - 0.55f * sc, wz, sc, seededRand(rng) * kTwoPi, seededRand(rng), 0, 0});
+                if (slope > 0.52f && seededRand(rng) < 0.65f) {
+                    float d2 = d + 3.5f + seededRand(rng) * 5.5f;
+                    float wx2 = sp.pos.x + sp.right.x * side * d2;
+                    float wz2 = sp.pos.z + sp.right.z * side * d2;
+                    float h2 = track.getTerrainHeight(wx2, wz2);
+                    if (h2 > kLakeY + 1.5f) {
+                        float sc2 = 1.8f + seededRand(rng) * 1.8f;
+                        boulders.push_back({wx2, h2 - 0.65f * sc2, wz2, sc2, seededRand(rng) * kTwoPi, seededRand(rng), 0, 0});
+                    }
+                }
+            }
+        }
+    }
+    buildChunks(boulders, 2.6f, 2.8f, fm.boulderChunks);
 
     if (io) {
         std::vector<uint8_t> tb;
@@ -531,6 +561,30 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track, const Pl
     fm.palmTrunk = vk.createInstancedMesh(palmTG.data, palms, 0, false);
     fm.palmCrown = vk.createInstancedMesh(palmCG.data, palms, 0, kc);
     fm.shrub = vk.createInstancedMesh(shG.data, shrubs, 0, false);
+    if (io) {
+        auto loadApxMesh = [&](const char* rel, MeshData& dst) -> bool {
+            std::vector<uint8_t> mb;
+            if (!io->readBinaryAsset(rel, mb) && !io->readBinaryAsset(std::string("src/main/assets/") + rel, mb)) return false;
+            if (mb.size() < 16 || std::memcmp(mb.data(), "APXM", 4) != 0) return false;
+            uint32_t vc = 0, ic = 0;
+            std::memcpy(&vc, mb.data() + 8, 4); std::memcpy(&ic, mb.data() + 12, 4);
+            size_t vb = (size_t)vc * 36, ib = (size_t)ic * 4;
+            if (vc == 0 || ic < 3 || 16 + vb + ib > mb.size()) return false;
+            dst.verts.resize(vc);
+            for (uint32_t i = 0; i < vc; ++i) {
+                const uint8_t* p = mb.data() + 16 + (size_t)i * 36;
+                float f[8]; std::memcpy(f, p, 32);
+                dst.verts[i] = {f[0],f[1],f[2],f[3],f[4],f[5],f[6],f[7], p[32]/255.0f,p[33]/255.0f,p[34]/255.0f};
+            }
+            dst.indices.resize(ic);
+            std::memcpy(dst.indices.data(), mb.data() + 16 + vb, ib);
+            return true;
+        };
+        if (loadApxMesh("models/cliff_rock.apxmesh", bdG.data)) {
+            APEX_LOGI("Loaded real photogrammetry cliff/rock mesh (%zu tris, %zu instances)", bdG.data.indices.size()/3, boulders.size());
+        }
+        loadApxMesh("models/cliff_lod1.apxmesh", boulderLod1G.data);
+    }
     fm.boulder = vk.createInstancedMesh(bdG.data, boulders, 0, kc);
     fm.pineTrunkLod1 = vk.uploadMesh(ptLod1.data, false);
     fm.pineCrownLod1 = vk.uploadMesh(pcLod1.data, false);

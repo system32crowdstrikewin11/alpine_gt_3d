@@ -453,79 +453,96 @@ void main() {
         }
         clearcoat = 0.0;
     } else if (matMode == 1) {
-        // Exact Web PBR_FS alpine terrain splatting!
-        float slope = clamp(N.y, 0.0, 1.0);
+        // Height-Blended Slope + World-Space Triplanar Cliff Mapping (with dynamic branch skip on flat grass!)
+        vec3 geoN = N;
+        float slope = clamp(geoN.y, 0.0, 1.0);
         float h = vWPos.y;
-        // Anti-tiled rotated multi-scale sampling + true sRGB->linear decode for real terrain photos!
-        vec2 uvG1 = vWPos.xz * 0.052;
-        vec2 uvG2 = (mat2(0.80, -0.60, 0.60, 0.80) * vWPos.xz) * 0.019 + vec2(3.1, 7.4);
         vec4 nMacro = texture(uNoiseTex, vWPos.xz * 0.0018);
         float macro = nMacro.r;
+        float meadowVar = texture(uNoiseTex, vWPos.xz * 0.0085).g;
+        float detailN = texture(uNoiseTex, vWPos.xz * 0.028).b;
+
+        // Anti-tiled rotated dual-scale meadow grass
+        vec2 uvG1 = vWPos.xz * 0.056;
+        vec2 uvG2 = (mat2(0.80, -0.60, 0.60, 0.80) * vWPos.xz) * 0.020 + vec2(3.1, 7.4);
         vec3 gTex1 = pow(max(texture(uTerrainTex, uvG1).rgb, vec3(1e-6)), vec3(2.2));
         vec3 gTex2 = pow(max(texture(uTerrainTex, uvG2).rgb, vec3(1e-6)), vec3(2.2));
-        vec3 grassCol = mix(gTex1, gTex2, 0.48) * mix(vec3(0.82, 0.90, 0.76), vec3(1.04, 0.96, 0.78), macro);
-
-        float meadowVar = texture(uNoiseTex, vWPos.xz * 0.0085).g;
+        vec3 grassCol = mix(gTex1, gTex2, 0.48) * mix(vec3(0.76, 0.88, 0.68), vec3(1.02, 0.94, 0.72), macro);
         grassCol *= mix(0.76, 1.16, meadowVar);
 
-        vec3 blend = pow(abs(N), vec3(4.0));
-        blend /= max(blend.x + blend.y + blend.z, 1e-4);
-        vec3 rx = pow(max(texture(uRockTex, vWPos.zy * 0.038).rgb, vec3(1e-6)), vec3(2.2));
-        vec3 ry = pow(max(texture(uRockTex, vWPos.xz * 0.038).rgb, vec3(1e-6)), vec3(2.2));
-        vec3 rz = pow(max(texture(uRockTex, vWPos.xy * 0.038).rgb, vec3(1e-6)), vec3(2.2));
-        vec3 rockCol = (rx * blend.x + ry * blend.y + rz * blend.z) * vec3(0.46, 0.45, 0.42);
-        rockCol *= (0.93 + 0.07 * sin(vWPos.y * 0.22 + nMacro.a * 2.4));
+        float jungleMask = smoothstep(210.0, 320.0, vWPos.x) * smoothstep(320.0, 180.0, vWPos.z) * smoothstep(-320.0, -140.0, vWPos.z);
+        if (jungleMask > 0.01) {
+            vec3 jFloor = mix(gTex1, vec3(0.08, 0.20, 0.06), 0.52) * mix(vec3(0.72, 0.88, 0.58), vec3(0.45, 0.36, 0.24), smoothstep(0.55, 0.82, meadowVar));
+            grassCol = mix(grassCol, jFloor, jungleMask * 0.72);
+        }
 
-        float rockMask = smoothstep(0.82, 0.54, slope);
-        float talusMask = smoothstep(0.88, 0.72, slope) * smoothstep(26.0, 62.0, h) * (1.0 - rockMask);
-        float shoreMask = smoothstep(5.5, 0.5, h);
+        // Slope-based cliff threshold + high-altitude granite + snow mask
+        float baseRockSlope = smoothstep(0.84, 0.52, slope);
+        float snowElev = smoothstep(126.0, 195.0, h + (macro - 0.5) * 52.0 + (detailN - 0.5) * 24.0);
+        float shoreMask = smoothstep(5.2, 0.5, h);
         float wetMask = smoothstep(2.1, 0.1, h);
-        vec3 gravel = vec3(0.46, 0.43, 0.37) * (0.75 + 0.4 * gTex1.r) * mix(1.0, 0.58, wetMask);
-        // Geological horizontal strata bands & crevice darkening on alpine cliff faces
-        float strata = 0.84 + 0.16 * sin(h * 0.28 + nMacro.a * 4.2 + sin(vWPos.x * 0.015) * 2.1);
-        float strataTint = 0.5 + 0.5 * sin(h * 0.11 + nMacro.b * 3.0);
-        rockCol *= strata * mix(vec3(0.88, 0.84, 0.78), vec3(0.76, 0.79, 0.84), strataTint);
-        vec3 screeCol = vec3(0.44, 0.42, 0.39) * (0.70 + 0.50 * texture(uRockTex, vWPos.xz * 0.11).r);
+        float detFade = mix(1.0, 0.30, smoothstep(55.0, 380.0, distCam));
 
-        // Regional Jungle floor shift (rich emerald/mossy tropical soil around east jungle basin!)
-        float jungleMask = smoothstep(210.0, 320.0, vWPos.x) * smoothstep(320.0, 180.0, vWPos.z) * smoothstep(-320.0, -140.0, vWPos.z) * (1.0 - rockMask);
-        vec3 jungleFloor = mix(gTex1, vec3(0.10, 0.22, 0.07), 0.55) * mix(vec3(0.72, 0.88, 0.58), vec3(0.45, 0.36, 0.24), smoothstep(0.55, 0.82, meadowVar));
-        grassCol = mix(grassCol, jungleFloor, jungleMask * 0.72);
+        vec3 rockCol = vec3(0.24, 0.23, 0.22);
+        vec3 triNormal = geoN;
+        float rockMask = baseRockSlope;
+        float strata = 1.0;
 
-        // Realistic rugged alpine snowline: dark granite ridges poke sharply through patchy ridge/gully snow!
-        float snowNoise = texture(uNoiseTex, vWPos.xz * 0.011).g * 0.65 + texture(uNoiseTex, vWPos.xz * 0.036).b * 0.35;
-        float snowElev = smoothstep(126.0, 195.0, h + (macro - 0.5) * 52.0 + (snowNoise - 0.5) * 28.0);
-        float snowSlope = smoothstep(0.60, 0.86, slope + (snowNoise - 0.5) * 0.16);
+        // ZERO-QUALITY-LOSS OPT: Skip all 6 triplanar cliff texture fetches on flat green meadows!
+        if (baseRockSlope > 0.01 || snowElev > 0.01 || shoreMask > 0.15) {
+            vec3 blend = pow(max(abs(geoN) - 0.18, vec3(1e-4)), vec3(4.5));
+            blend /= max(blend.x + blend.y + blend.z, 1e-4);
+            vec2 uvX = vWPos.zy * 0.048;
+            vec2 uvY = vWPos.xz * 0.048;
+            vec2 uvZ = vWPos.xy * 0.048;
+            vec3 rx = pow(max(texture(uRockTex, uvX).rgb, vec3(1e-6)), vec3(2.2));
+            vec3 ry = pow(max(texture(uRockTex, uvY).rgb, vec3(1e-6)), vec3(2.2));
+            vec3 rz = pow(max(texture(uRockTex, uvZ).rgb, vec3(1e-6)), vec3(2.2));
+            vec3 triRock = rx * blend.x + ry * blend.y + rz * blend.z;
+
+            // Height-modulated sharp rock-through-grass blending (crevices & rock ribs poke through!)
+            float rockHeight = dot(triRock, vec3(0.333));
+            float grassHeight = dot(gTex1, vec3(0.333)) * 0.65 + 0.18;
+            float slopeBias = clamp((0.86 - slope) * 3.1, 0.0, 1.0);
+            rockMask = smoothstep(0.36, 0.60, slopeBias + (rockHeight - grassHeight) * 0.42);
+
+            strata = 0.80 + 0.20 * sin(h * 0.30 + nMacro.a * 4.5 + sin(vWPos.x * 0.016) * 2.2);
+            rockCol = triRock * strata * mix(vec3(0.62, 0.60, 0.57), vec3(0.50, 0.52, 0.56), nMacro.b);
+
+            // World-space UDN/Whiteout triplanar normal perturbation (crisp cliffs from every angle!)
+            vec3 tX = texture(uRockNrmTex, uvX).xyz * 2.0 - 1.0;
+            vec3 tY = texture(uRockNrmTex, uvY).xyz * 2.0 - 1.0;
+            vec3 tZ = texture(uRockNrmTex, uvZ).xyz * 2.0 - 1.0;
+            vec3 nX = vec3(geoN.x, tX.y + geoN.y, tX.x * sign(geoN.x) + geoN.z);
+            vec3 nY = vec3(tY.x + geoN.x, geoN.y, tY.y * sign(geoN.y) + geoN.z);
+            vec3 nZ = vec3(tZ.x * sign(geoN.z) + geoN.x, tZ.y + geoN.y, geoN.z);
+            triNormal = normalize(nX * blend.x + nY * blend.y + nZ * blend.z);
+        }
+
+        float snowSlope = smoothstep(0.62, 0.86, slope + (detailN - 0.5) * 0.18);
         float snowMask = clamp(snowElev * snowSlope, 0.0, 0.88);
         snowMask = max(snowMask, g.uWeatherParams.y * smoothstep(0.46, 0.76, slope));
         snowMaskOut = snowMask;
 
-        float detFade = mix(1.0, 0.34, smoothstep(60.0, 420.0, distCam));
-        vec3 nrx = texture(uRockNrmTex, vWPos.zy * 0.045).xyz * 2.0 - 1.0;
-        vec3 nry = texture(uRockNrmTex, vWPos.xz * 0.045).xyz * 2.0 - 1.0;
-        vec3 nrz = texture(uRockNrmTex, vWPos.xy * 0.045).xyz * 2.0 - 1.0;
-        vec3 rockBump = vec3(0.0, nrx.y, nrx.x) * blend.x
-                      + vec3(nry.x, 0.0, nry.y) * blend.y
-                      + vec3(nrz.x, nrz.y, 0.0) * blend.z;
-        vec3 meadowBump = vec3((gTex1.g - 0.5) * 0.38, 0.0, (gTex2.g - 0.5) * 0.38);
-        float bumpStr = mix(0.36, 1.05, max(rockMask, snowElev * 0.7)) * (1.0 - snowMask * 0.22) * detFade;
-        N = normalize(N + mix(meadowBump, rockBump, max(rockMask, max(shoreMask * 0.6, max(talusMask * 0.5, snowElev * 0.65)))) * bumpStr);
+        // Apply blended triplanar cliff normal vs subtle meadow micro-normal
+        vec3 meadowN = normalize(geoN + vec3((gTex1.g - 0.5) * 0.32, 0.0, (gTex2.g - 0.5) * 0.32) * detFade);
+        float rockNWeight = clamp(max(rockMask, max(shoreMask * 0.55, snowElev * 0.65)) * (1.0 - snowMask * 0.28) * detFade, 0.0, 1.0);
+        N = normalize(mix(meadowN, triNormal, rockNWeight));
 
-        // High-altitude rocky scree + exposed dark slate granite ridges + textured alpine snow
-        vec3 highGranite = rockCol * mix(0.58, 0.88, snowNoise);
-        vec3 alpineSnow = vec3(0.84, 0.88, 0.94) * (0.86 + 0.18 * snowNoise);
-        albedo = mix(grassCol, screeCol, talusMask * 0.74);
-        albedo = mix(albedo, gravel, shoreMask * 0.85);
-        albedo = mix(albedo, highGranite, max(rockMask, snowElev * 0.75 * (1.0 - snowMask)));
+        vec3 gravel = vec3(0.38, 0.36, 0.31) * (0.72 + 0.42 * gTex1.r) * mix(1.0, 0.55, wetMask);
+        vec3 alpineSnow = vec3(0.84, 0.88, 0.94) * (0.86 + 0.18 * detailN);
+
+        albedo = mix(grassCol, gravel, shoreMask * 0.82);
+        albedo = mix(albedo, rockCol, max(rockMask, snowElev * 0.78 * (1.0 - snowMask)));
         albedo = mix(albedo, alpineSnow, snowMask);
         albedo *= vCol;
-        float dryMeadowRough = mix(0.94, 0.80, meadowVar);
-        rough = mix(dryMeadowRough, 0.78, max(rockMask, talusMask * 0.5));
+
+        rough = mix(mix(0.94, 0.80, meadowVar), 0.74, rockMask);
         rough = mix(rough, 0.24, wetMask * (1.0 - rockMask * 0.35));
         rough = mix(rough, 0.52, snowMask);
         metal = 0.0;
         clearcoat = 0.0;
-        vAo = mix(0.60, 1.0, smoothstep(-2.0, 14.0, h + slope * 12.0)) * mix(1.0, 0.86, rockMask * (1.0 - strata));
+        vAo = mix(0.60, 1.0, smoothstep(-2.0, 14.0, h + slope * 12.0)) * mix(1.0, 0.82, rockMask * (1.0 - strata));
     } else if (matMode == 6) {
         // City Glass-Curtain Skyscraper Facade — 3D Interior Room Parallax + Alive Animated Office Lights!
         vec3 dPdx = dFdx(vWPos), dPdy = dFdy(vWPos);

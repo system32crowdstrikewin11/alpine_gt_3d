@@ -511,7 +511,7 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     float fScale = clampf(resScale, 0.50f, 1.00f);
     if (upMode == 0 && resScale >= 0.999f) {
         // Smart mobile cap: keeps native 2712x1220 screens at crisp 540p/720p/900p internal 3D while UI stays native!
-        float maxH = (quality == 0) ? 540.0f : (quality == 1 ? 720.0f : 900.0f);
+        float maxH = (quality == 0) ? 680.0f : (quality == 1 ? 860.0f : 1080.0f);
         fScale = clampf(std::min(1.0f, maxH / std::max((float)outH_, 1.0f)), 0.50f, 1.00f);
     }
     W_ = std::max((uint32_t)std::round(outW_ * fScale), 64u);
@@ -1081,7 +1081,7 @@ void ApexRenderer::recordDrawForestCulled(VkCommandBuffer cmd, const ForestMeshe
             if (skipWhenLod2Only && useLod2) continue; // Trunks folded into cross-card impostor!
             const GpuMesh* useM = useLod2
                 ? lod2
-                : ((lod1 && lod1->vertexCount > 0 && (d > lod1Dist || isCube || isRefl)) ? lod1 : &lod0.base);
+                : ((lod1 && lod1->vertexCount > 0 && (d > lod1Dist || isCube || isRefl || isShadow)) ? lod1 : &lod0.base);
 
             if (trackStats) { drawnChunks_++; forestChunksVisible_++; }
             if (pendingMesh == useM && (pendingFirst + pendingCount) == ch.first) {
@@ -1096,7 +1096,7 @@ void ApexRenderer::recordDrawForestCulled(VkCommandBuffer cmd, const ForestMeshe
         flush();
     };
 
-    float maxTreeD = (isShadow ? 140.0f : (isCube ? 320.0f : 680.0f)) * dMul;
+    float maxTreeD = (isShadow ? 56.0f : (isCube ? 280.0f : 680.0f)) * dMul;
     // Skip pine/broad trunk draws beyond LOD2 threshold because cross-card impostors carry full silhouette!
     drawChunkList(forest.pineChunks, forest.pineTrunk, &forest.pineTrunkLod1, &forest.pineLod2, 1, maxTreeD, kLod1Dist, kLod2Dist, true);
     if (pipeGrass && !isShadow && !isCube && !isRefl) {
@@ -1370,23 +1370,6 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 2, 1, &rtDs, 0, nullptr);
     }
 
-    // 4x4 Frustum + Occlusion culled Terrain chunks (with generous guard band!)
-    pushPbr(id, 1, 0.0f, 0.92f);
-    for (int c = 0; c < 16; ++c) {
-        const auto& tc = world.terrainChunks[c];
-        if (!isCube && !frustum.intersectsAABB(tc.aabbMin, tc.aabbMax, 28.0f)) {
-            if (!isRefl) culledChunks_++;
-            continue;
-        }
-        if (!isCube && !isRefl && !occ_.isAABBVisible(tc.aabbMin, tc.aabbMax, rs.camPos, 28.0f)) {
-            occludedChunks_++;
-            culledChunks_++;
-            continue;
-        }
-        if (!isRefl && !isCube) drawnChunks_++;
-        bindAndDrawMesh(cmd, tc.mesh);
-    }
-
     pushPbr(id, 0, 0.02f, 0.92f); bindAndDrawMesh(cmd, world.roadMesh);
 
     if (!isCube && !isRefl) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, &dsPbrJungle_, 0, nullptr);
@@ -1434,6 +1417,23 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
 
     float lp = 0.65f + std::max(kTodPresets[rs.todIdx].lampPower, kWeatherPresets[rs.weatherIdx].rainMode > 0 ? 1.15f : 0.0f) * 2.2f;
     pushPbr(id, 5, 0.0f, 0.1f, {1.0f*lp, 0.82f*lp, 0.48f*lp}); bindAndDrawMesh(cmd, world.lampBulbMesh);
+
+    // 4x4 Frustum + Occlusion culled Terrain chunks (with generous guard band!)
+    pushPbr(id, 1, 0.0f, 0.92f);
+    for (int c = 0; c < 16; ++c) {
+        const auto& tc = world.terrainChunks[c];
+        if (!isCube && !frustum.intersectsAABB(tc.aabbMin, tc.aabbMax, 28.0f)) {
+            if (!isRefl) culledChunks_++;
+            continue;
+        }
+        if (!isCube && !isRefl && !occ_.isAABBVisible(tc.aabbMin, tc.aabbMax, rs.camPos, 28.0f)) {
+            occludedChunks_++;
+            culledChunks_++;
+            continue;
+        }
+        if (!isRefl && !isCube) drawnChunks_++;
+        bindAndDrawMesh(cmd, tc.mesh);
+    }
 
     // Instanced Forest, Palms, Boulders, Shrubs & Grass (Spatial Frustum Culling + LOD0/LOD1 + Potato/Custom Dist & Density!)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeInst);
@@ -1919,7 +1919,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     vkCmdEndRenderPass(cmd);
 
     // ---- PASS 2b: 3D VOXEL RADIANCE CLIPMAP (VXGI 32x16x32 Inject + 3D Diffusion!) ----
-    if (rs.vxgiOn && vxgiReady_ && !rs.potatoMode) {
+    if (rs.vxgiOn && vxgiReady_ && !rs.potatoMode && ((frameCount_ & 3u) == 1u || cubeDirty_)) {
         vk.transitionImage(cmd, voxelA_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeVxInject_);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plVxInject_, 0, 1, &dsUboMain_[vk.frameIdx], 0, nullptr);
