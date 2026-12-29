@@ -356,6 +356,8 @@ JetMeshes buildJetMeshes(VkContext& vk, const PlatformIO* io) {
         if ((io->readBinaryAsset("models/f15_eagle.apxjet", jb) || io->readBinaryAsset("src/main/assets/models/f15_eagle.apxjet", jb))
             && jb.size() >= 16 && std::memcmp(jb.data(), "APXJ", 4) == 0) {
             size_t off = 16; MeshData* dsts[4] = {&bodyG.data, &trimG.data, &canopyG.data, &gearG.data}; bool ok = true;
+            for (int pi = 0; pi < 4; ++pi) { dsts[pi]->verts.clear(); dsts[pi]->indices.clear(); }
+            cockpitG.data.verts.clear(); cockpitG.data.indices.clear();
             for (int pi = 0; pi < 4; ++pi) {
                 if (off + 8 > jb.size()) { ok = false; break; }
                 uint32_t vc = 0, ic = 0;

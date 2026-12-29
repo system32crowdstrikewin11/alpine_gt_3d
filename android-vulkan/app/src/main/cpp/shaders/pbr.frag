@@ -473,7 +473,7 @@ void main() {
         vec3 rx = pow(max(texture(uRockTex, vWPos.zy * 0.038).rgb, vec3(1e-6)), vec3(2.2));
         vec3 ry = pow(max(texture(uRockTex, vWPos.xz * 0.038).rgb, vec3(1e-6)), vec3(2.2));
         vec3 rz = pow(max(texture(uRockTex, vWPos.xy * 0.038).rgb, vec3(1e-6)), vec3(2.2));
-        vec3 rockCol = (rx * blend.x + ry * blend.y + rz * blend.z) * vec3(0.92, 0.90, 0.86);
+        vec3 rockCol = (rx * blend.x + ry * blend.y + rz * blend.z) * vec3(0.46, 0.45, 0.42);
         rockCol *= (0.93 + 0.07 * sin(vWPos.y * 0.22 + nMacro.a * 2.4));
 
         float rockMask = smoothstep(0.82, 0.54, slope);

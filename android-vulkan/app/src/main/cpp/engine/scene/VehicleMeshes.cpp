@@ -89,29 +89,49 @@ bool loadToonCharacterMesh(VkContext& vk, const PlatformIO* io, const char* char
     if (cb.size() < 16 || std::memcmp(cb.data(), "APXH", 4) != 0) return false;
     uint32_t ver = 0, numP = 0;
     std::memcpy(&ver, cb.data() + 4, 4); std::memcpy(&numP, cb.data() + 8, 4);
-    if (ver != 1 || numP != 3) return false;
+    if ((ver != 1 && ver != 2) || numP != 3) return false;
 
     vk.destroyMesh(cm.citlaliBody); vk.destroyMesh(cm.citlaliHair); vk.destroyMesh(cm.citlaliFace);
     cm.hasCitlali = false;
     GpuMesh* dst[3] = {&cm.citlaliBody, &cm.citlaliHair, &cm.citlaliFace};
+    const size_t stride = (ver == 2) ? 40 : 36;
     size_t off = 16; uint32_t tot = 0;
     for (int pi = 0; pi < 3; ++pi) {
         if (off + 8 > cb.size()) return false;
         uint32_t vc = 0, ic = 0;
         std::memcpy(&vc, cb.data() + off, 4); std::memcpy(&ic, cb.data() + off + 4, 4);
         off += 8;
-        size_t vb = (size_t)vc * 36, ib = (size_t)ic * 4;
+        size_t vb = (size_t)vc * stride, ib = (size_t)ic * 4;
         if (off + vb + ib > cb.size()) return false;
         if (vc > 0 && ic >= 3) {
             MeshData md; md.verts.resize(vc);
+            std::vector<Vec3> rtCols;
+            if (ver == 2 && keepCpuForRt) rtCols.resize(vc);
             for (uint32_t i = 0; i < vc; ++i) {
-                const uint8_t* p = cb.data() + off + (size_t)i * 36;
+                const uint8_t* p = cb.data() + off + (size_t)i * stride;
                 float f[8]; std::memcpy(f, p, 32);
-                md.verts[i] = {f[0],f[1],f[2],f[3],f[4],f[5],f[6],f[7], p[32]/255.0f,p[33]/255.0f,p[34]/255.0f};
+                if (ver == 2) {
+                    // GPU vertex color carries exact FBX Bip001 bone IDs & weight (hoyotoon.vert LBS)
+                    float rB = std::min((float)p[36] * 16.0f / 255.0f, 1.0f);
+                    float gB = std::min((float)p[37] * 16.0f / 255.0f, 1.0f);
+                    float bW = (float)p[38] / 255.0f;
+                    md.verts[i] = {f[0],f[1],f[2],f[3],f[4],f[5],f[6],f[7], rB, gB, bW};
+                    if (keepCpuForRt) rtCols[i] = {p[32]/255.0f, p[33]/255.0f, p[34]/255.0f};
+                } else {
+                    md.verts[i] = {f[0],f[1],f[2],f[3],f[4],f[5],f[6],f[7], p[32]/255.0f,p[33]/255.0f,p[34]/255.0f};
+                }
             }
             md.indices.resize(ic);
             std::memcpy(md.indices.data(), cb.data() + off + vb, ib);
             *dst[pi] = vk.uploadMesh(md, keepCpuForRt);
+            if (ver == 2 && keepCpuForRt && dst[pi]->cpuData.verts.size() == vc) {
+                // Restore real diffuse RGB on cpuData for accurate HW-RT / Path Tracing reflections!
+                for (uint32_t i = 0; i < vc; ++i) {
+                    dst[pi]->cpuData.verts[i].r = rtCols[i].x;
+                    dst[pi]->cpuData.verts[i].g = rtCols[i].y;
+                    dst[pi]->cpuData.verts[i].b = rtCols[i].z;
+                }
+            }
             tot += ic / 3;
         }
         off += vb + ib;

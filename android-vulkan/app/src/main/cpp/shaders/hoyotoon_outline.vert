@@ -26,17 +26,95 @@ layout(push_constant) uniform DrawPush {
 layout(location = 0) out vec2 vUv;
 layout(location = 1) flat out int vPartId;
 
-const float kKayThigh[16] = float[16](0.6500, 0.6500, 0.6500, 0.6500, -0.6500, -0.6500, -0.6500, -0.6500, -0.6500, 0.6500, 0.6500, 0.6500, 0.6500, 0.6500, 0.6500, 0.6500);
-const float kKayKnee[16]  = float[16](-0.5519, -0.1439, 0.0532, -0.2932, -0.7577, -0.8500, -0.8500, -0.8500, 0.2220, 0.7919, 0.8500, 0.8500, 0.8500, 0.6425, 0.6757, 0.2464);
-const float kKayArm[16]   = float[16](0.0000, 0.0000, 0.0000, -0.0000, 0.0000, 0.0000, -0.0000, -0.0000, -0.0000, -0.0000, -0.0000, -0.0000, 0.0000, -0.0000, 0.0000, 0.0000);
-const float kKayElbow[16] = float[16](0.1400, 0.1400, 0.1400, 0.1400, 0.1400, 0.1400, 0.1400, 0.1400, 0.1400, 0.3007, 0.4370, 0.5280, 0.5600, 0.5280, 0.4370, 0.3007);
-const float kKayHipY[16]  = float[16](0.0004, -0.0170, -0.0344, -0.0072, 0.0201, 0.0198, 0.0176, 0.0118, 0.0004, -0.0207, -0.0344, -0.0072, 0.0201, 0.0170, 0.0103, 0.0035);
+const float kAnimThigh[16] = float[16](-0.1507, -0.1939, -0.1058, 0.0367, 0.1590, 0.1816, 0.2030, 0.2786, 0.4547, 0.4969, 0.3882, 0.0806, -0.2897, -0.5500, -0.5500, -0.4006);
+const float kAnimKnee[16]  = float[16](-0.5441, -0.2709, -0.2423, -0.3191, -0.3666, -0.2354, -0.1051, -0.0768, -0.2389, -0.2736, 0.0426, 0.5230, 0.7200, 0.7200, 0.4945, -0.0142);
+const float kAnimArm[16]   = float[16](-0.0000, -0.1607, -0.2970, -0.3880, -0.4200, -0.3880, -0.2970, -0.1607, -0.0000, 0.1607, 0.2970, 0.3880, 0.4200, 0.3880, 0.2970, 0.1607);
+const float kAnimElbow[16] = float[16](0.0000, 0.1339, 0.2475, 0.3234, 0.3500, 0.3234, 0.2475, 0.1339, 0.0000, -0.1339, -0.2475, -0.3234, -0.3500, -0.3234, -0.2475, -0.1339);
+const float kAnimHipY[16]  = float[16](-0.0002, -0.0001, 0.0000, 0.0001, 0.0001, 0.0001, 0.0000, -0.0001, -0.0002, -0.0001, 0.0000, 0.0001, 0.0001, 0.0001, 0.0000, -0.0001);
 
-float sampleKay(const float arr[16], float u) {
+float sampleC(const float arr[16], float u) {
     float f = fract(u) * 16.0;
     int i0 = int(floor(f)) & 15;
     int i1 = (i0 + 1) & 15;
     return mix(arr[i0], arr[i1], fract(f));
+}
+
+vec3 rotXAround(vec3 p, vec3 piv, float ang) {
+    float ca = cos(ang), sa = sin(ang);
+    vec3 d = p - piv;
+    return piv + vec3(d.x, d.y * ca - d.z * sa, d.y * sa + d.z * ca);
+}
+
+// Apply hierarchical FK transform for canonical Bip001 bone (0..11)
+vec3 evalBonePos(int b, vec3 p, float phase, float amp, float t) {
+    if (amp < 0.01) {
+        // Subtle idle breathing on spine/head/arms (rest pose already has arms naturally down!)
+        if (b == 1 || b == 2 || b == 7 || b == 8 || b == 9 || b == 10 || b == 11) {
+            p.y += sin(t * 2.2) * 0.0045;
+        }
+        return p;
+    }
+    float uL = phase / 6.2831853;
+    float uR = uL + 0.5;
+    float hipBob = sampleC(kAnimHipY, uL) * amp;
+
+    // Legs: Thigh -> Calf hierarchical FK
+    if (b == 3 || b == 4) {
+        float th = sampleC(kAnimThigh, uL) * amp;
+        vec3 hipP = vec3(-0.085, 0.86, 0.0);
+        if (b == 4) {
+            float kn = -max(0.0, sampleC(kAnimKnee, uL)) * amp;
+            p = rotXAround(p, vec3(-0.085, 0.44, 0.0), kn);
+        }
+        p = rotXAround(p, hipP, th);
+        p.y += hipBob;
+    } else if (b == 5 || b == 6) {
+        float th = sampleC(kAnimThigh, uR) * amp;
+        vec3 hipP = vec3(0.085, 0.86, 0.0);
+        if (b == 6) {
+            float kn = -max(0.0, sampleC(kAnimKnee, uR)) * amp;
+            p = rotXAround(p, vec3(0.085, 0.44, 0.0), kn);
+        }
+        p = rotXAround(p, hipP, th);
+        p.y += hipBob;
+    } else if (b == 7 || b == 8) {
+        // Left Arm: Shoulder -> Forearm hierarchical FK
+        float aa = sampleC(kAnimArm, uL) * amp;
+        if (b == 8) {
+            float el = max(0.0, sampleC(kAnimElbow, uL)) * amp;
+            p = rotXAround(p, vec3(-0.145, 1.07, 0.0), el);
+        }
+        p = rotXAround(p, vec3(-0.145, 1.32, 0.0), aa);
+        p.y += hipBob;
+    } else if (b == 9 || b == 10) {
+        // Right Arm: Shoulder -> Forearm hierarchical FK
+        float aa = sampleC(kAnimArm, uR) * amp;
+        if (b == 10) {
+            float el = max(0.0, sampleC(kAnimElbow, uR)) * amp;
+            p = rotXAround(p, vec3(0.145, 1.07, 0.0), el);
+        }
+        p = rotXAround(p, vec3(0.145, 1.32, 0.0), aa);
+        p.y += hipBob;
+    } else if (b == 11) {
+        // Back hair / cape gentle sway
+        p.y += hipBob;
+        p.x += sin(phase) * 0.022 * amp * smoothstep(1.35, 0.45, p.y);
+        p.z -= abs(sin(phase)) * 0.028 * amp * smoothstep(1.35, 0.45, p.y);
+    } else {
+        // Pelvis / Skirt (0), Spine (1), Head (2) -> clean vertical bob, ZERO leg kicking!
+        p.y += hipBob;
+    }
+    return p;
+}
+
+vec3 applySkinnedAnim(vec3 p, vec3 colWeights, float phase, float amp, float t) {
+    int b0 = clamp(int(floor(colWeights.r * 255.0 / 16.0 + 0.5)), 0, 11);
+    int b1 = clamp(int(floor(colWeights.g * 255.0 / 16.0 + 0.5)), 0, 11);
+    float w0 = clamp(colWeights.b, 0.0, 1.0);
+    vec3 p0 = evalBonePos(b0, p, phase, amp, t);
+    if (w0 >= 0.98 || b0 == b1) return p0;
+    vec3 p1 = evalBonePos(b1, p, phase, amp, t);
+    return mix(p1, p0, w0);
 }
 
 vec3 applyWalkAnim(vec3 p, float phase, float amp, float t) {
@@ -91,7 +169,7 @@ vec3 applyWalkAnim(vec3 p, float phase, float amp, float t) {
     return p;
 }
 void main() {
-    vec3 animPos = applyWalkAnim(aPos, pc.uFlakeRough.w, pc.uEmissiveCC.w, g.uCamPosTime.w);
+    vec3 animPos = applySkinnedAnim(aPos, aCol, pc.uFlakeRough.w, pc.uEmissiveCC.w, g.uCamPosTime.w);
     vec4 wp = pc.uModel * vec4(animPos, 1.0);
     vec3 wn = normalize(mat3(pc.uModel) * aNorm);
     float dist = length(g.uCamPosTime.xyz - wp.xyz);
