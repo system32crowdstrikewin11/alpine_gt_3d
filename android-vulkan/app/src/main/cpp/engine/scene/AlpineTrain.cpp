@@ -19,11 +19,11 @@ static void pushBox(MeshData& md, Vec3 c, Vec3 hx, Vec3 hy, Vec3 hz, Vec3 col) {
     };
     Vec3 nx = hx.normalized(), ny = hy.normalized(), nz = hz.normalized();
     addFace( nz, c - hx - hy + hz, c + hx - hy + hz, c + hx + hy + hz, c - hx + hy + hz);
-    addFace(-nz, c + hx - hy - hz, c - hx - hy - hz, c - hx + hy - hz, c + hx + hy - hz);
+    addFace(nz * -1.0f, c + hx - hy - hz, c - hx - hy - hz, c - hx + hy - hz, c + hx + hy - hz);
     addFace( nx, c + hx - hy + hz, c + hx - hy - hz, c + hx + hy - hz, c + hx + hy + hz);
-    addFace(-nx, c - hx - hy - hz, c - hx - hy + hz, c - hx + hy + hz, c - hx + hy - hz);
+    addFace(nx * -1.0f, c - hx - hy - hz, c - hx - hy + hz, c - hx + hy + hz, c - hx + hy - hz);
     addFace( ny, c - hx + hy + hz, c + hx + hy + hz, c + hx + hy - hz, c - hx + hy - hz);
-    addFace(-ny, c - hx - hy - hz, c + hx - hy - hz, c + hx - hy + hz, c - hx - hy + hz);
+    addFace(ny * -1.0f, c - hx - hy - hz, c + hx - hy - hz, c + hx - hy + hz, c - hx - hy + hz);
 }
 
 static void pushAxisBox(MeshData& md, float cx, float cy, float cz, float wx, float wy, float wz, Vec3 col) {
