@@ -71,30 +71,25 @@ void main() {
 
     vec3 outCol = vec3(1.0);
 
-    // UNIVERSAL_ANIME_EYE: Shade bone-12 pupils cleanly regardless of whether iris lives in Body, Hair or Face texture!
+    // UNIVERSAL_ANIME_EYE: True-color anime irises (uses painted catchlights — ZERO flat-plane white glare!)
     if (vCol.r > 0.72 && partId != 3) {
         vec3 eyeAlb;
         if (partId == 2)      eyeAlb = pow(max(texture(uToonTex[6], vUv).rgb, vec3(1e-6)), vec3(2.2));
         else if (partId == 1) eyeAlb = pow(max(texture(uToonTex[3], vUv).rgb, vec3(1e-6)), vec3(2.2));
         else                  eyeAlb = pow(max(texture(uToonTex[0], vUv).rgb, vec3(1e-6)), vec3(2.2));
 
-        // Soft anime upper-eyelid shadow gradient + luminous Sora-Drift dual eye catchlights!
-        float upperLid = smoothstep(-0.08, 0.52, vWNorm.y);
-        eyeAlb *= mix(vec3(1.06), vec3(0.56, 0.54, 0.68), upperLid * 0.68);
-        vec3 viewR = normalize(cross(vec3(0.0, 1.0, 0.0), V));
-        vec3 hDir1 = normalize(V + vec3(0.0, 0.24, 0.0) + viewR * 0.22);
-        vec3 hDir2 = normalize(V - vec3(0.0, 0.20, 0.0) - viewR * 0.18);
-        float glint1 = smoothstep(0.968, 0.986, dot(N, hDir1));
-        float glint2 = smoothstep(0.984, 0.994, dot(N, hDir2)) * 0.65;
-        vec3 eyeOut = eyeAlb * sunCol * envLum * 1.12 + vec3(1.0, 1.02, 1.08) * (glint1 + glint2) * 0.95;
+        // Gentle upper-eyelid shadow gradient only (keeps vibrant iris colors at every camera angle)
+        float upperLid = smoothstep(-0.05, 0.55, vWNorm.y);
+        eyeAlb *= mix(vec3(1.0), vec3(0.68, 0.66, 0.78), upperLid * 0.55);
+        vec3 eyeOut = eyeAlb * sunCol * envLum * 0.94;
 
-        // Smooth top-to-bottom natural anime eyelid blink wipe!
+        // Smooth periodic blink eyelid sweep
         float blink = clamp(pc.uBaseMetal.y, 0.0, 1.0);
         if (blink > 0.02) {
-            float lidDrop = smoothstep(1.0 - blink * 1.25, 0.85 - blink * 1.25, vWNorm.y * 0.5 + 0.5);
-            vec3 skinLid = vec3(0.84, 0.68, 0.62) * sunCol * envLum;
-            float lashEdge = smoothstep(0.0, 0.18, lidDrop) * smoothstep(0.45, 0.18, lidDrop);
-            eyeOut = mix(eyeOut, mix(skinLid, vec3(0.04, 0.03, 0.06), lashEdge * 0.85), clamp(lidDrop * blink * 1.4, 0.0, 1.0));
+            float lidDrop = smoothstep(1.0 - blink * 1.25, 0.82 - blink * 1.25, vWNorm.y * 0.5 + 0.5);
+            vec3 skinLid = vec3(0.76, 0.58, 0.52) * sunCol * envLum;
+            float lashEdge = smoothstep(0.0, 0.16, lidDrop) * smoothstep(0.38, 0.16, lidDrop);
+            eyeOut = mix(eyeOut, mix(skinLid, vec3(0.03, 0.02, 0.05), lashEdge * 0.85), clamp(lidDrop * blink * 1.35, 0.0, 1.0));
         }
         fragColor = vec4(eyeOut, 1.0);
         return;
