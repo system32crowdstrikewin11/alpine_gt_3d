@@ -1,6 +1,6 @@
 #version 450
-precision highp float;
-precision highp int;
+precision mediump float;
+precision mediump int;
 
 layout(push_constant) uniform BlurPush {
     vec4 dirAndPad; // xy = texel direction
@@ -10,7 +10,7 @@ layout(set = 1, binding = 0) uniform sampler2D uTex;
 layout(set = 1, binding = 1) uniform sampler2D uDepth;
 layout(set = 1, binding = 2) uniform sampler2D uNormal;
 
-layout(location = 0) in vec2 vUv;
+layout(location = 0) in highp vec2 vUv;
 layout(location = 0) out vec4 fragColor;
 
 void main() {

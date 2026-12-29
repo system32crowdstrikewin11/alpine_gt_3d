@@ -1,4 +1,5 @@
 #include "Track.h"
+#include "AlpineTrain.h"
 #include "../platform/Platform.h"
 #include <cstring>
 #include "GeomBuilder.h"
@@ -310,6 +311,7 @@ void WorldMeshes::destroy(VkContext& vk) {
     vk.destroyMesh(lakeMesh);
     vk.destroyMesh(riverMesh);
     vk.destroyMesh(gateMesh); vk.destroyMesh(propsMesh);
+    vk.destroyMesh(trainTrackMesh); vk.destroyMesh(trainLocoMesh); vk.destroyMesh(trainCoachMesh); vk.destroyMesh(trainGlowMesh);
 }
 
 WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track, const PlatformIO* io) {
@@ -1000,6 +1002,7 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track, const Platfo
     wm.lakeMesh = vk.uploadMesh(lakeG.data, false);
     wm.riverMesh = vk.uploadMesh(rivG.data, false);
     wm.gateMesh = vk.uploadMesh(gateG.data, false);
+    buildAlpineTrainMeshes(vk, track, wm);
     return wm;
 }
 

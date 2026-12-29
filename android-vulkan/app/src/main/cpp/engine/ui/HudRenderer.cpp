@@ -48,17 +48,17 @@ void HudRenderer::pushSolidTri(Vec2 a, Vec2 b, Vec2 c, Vec4 col) {
 }
 
 void HudRenderer::pushSatMap(float x, float y, float w, float h, float uC, float vC, float headingRad, float zoomSpan, float rad) {
-    float s = scale_;
+    float s = uiScale_;
     float x0 = x * s, y0 = y * s, x1 = (x + w) * s, y1 = (y + h) * s;
     Vec4 col{uC, vC, headingRad, zoomSpan};
     Vec4 prm{4.0f, rad * s, w * s, h * s};
     Vec4 ext{2.4f * s, 0.85f, 0.0f, 0.0f};
-    uint32_t b = (uint32_t)verts_.size();
-    verts_.push_back({x0, y0, 0, 0, col.x, col.y, col.z, col.w, prm.x, prm.y, prm.z, prm.w, ext.x, ext.y, ext.z, ext.w});
-    verts_.push_back({x1, y0, 1, 0, col.x, col.y, col.z, col.w, prm.x, prm.y, prm.z, prm.w, ext.x, ext.y, ext.z, ext.w});
-    verts_.push_back({x1, y1, 1, 1, col.x, col.y, col.z, col.w, prm.x, prm.y, prm.z, prm.w, ext.x, ext.y, ext.z, ext.w});
-    verts_.push_back({x0, y1, 0, 1, col.x, col.y, col.z, col.w, prm.x, prm.y, prm.z, prm.w, ext.x, ext.y, ext.z, ext.w});
-    indices_.insert(indices_.end(), {b, b + 1, b + 2, b, b + 2, b + 3});
+    UIVertex v0{x0, y0, 0, 0, col.x, col.y, col.z, col.w, prm.x, prm.y, prm.z, prm.w, ext.x, ext.y, ext.z, ext.w};
+    UIVertex v1{x1, y0, 1, 0, col.x, col.y, col.z, col.w, prm.x, prm.y, prm.z, prm.w, ext.x, ext.y, ext.z, ext.w};
+    UIVertex v2{x1, y1, 1, 1, col.x, col.y, col.z, col.w, prm.x, prm.y, prm.z, prm.w, ext.x, ext.y, ext.z, ext.w};
+    UIVertex v3{x0, y1, 0, 1, col.x, col.y, col.z, col.w, prm.x, prm.y, prm.z, prm.w, ext.x, ext.y, ext.z, ext.w};
+    verts_.push_back(v0); verts_.push_back(v1); verts_.push_back(v2);
+    verts_.push_back(v0); verts_.push_back(v2); verts_.push_back(v3);
 }
 
 void HudRenderer::pushLine(Vec2 a, Vec2 b, float thick, Vec4 col) {
@@ -446,7 +446,7 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         float rx = hs.radarX, rz = hs.radarZ, rYaw = hs.radarYaw;
         float uC = (rx + kTerrainSpan * 0.5f) / kTerrainSpan;
         float vC = (rz + kTerrainSpan * 0.5f) / kTerrainSpan;
-        float zoomSpan = hs.jetActive ? 0.30f : (hs.onFoot ? 0.11f : clampf(0.14f + (car.speedKmh / 320.0f) * 0.10f, 0.14f, 0.24f));
+        float zoomSpan = hs.jetActive ? 0.30f : (hs.onFoot ? 0.11f : clampf(0.14f + ((std::fabs(car.speed) * 3.6f) / 320.0f) * 0.10f, 0.14f, 0.24f));
         pushSatMap(mmX, mmY, mmW, mmH, uC, vC, rYaw, zoomSpan, 9.0f);
 
         // Transform world (wx, wz) -> heading-up GTA V radar pixel coordinates
@@ -473,6 +473,9 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         for (const auto& np : hs.netPeers) {
             if (worldToRadar(np.x, np.z, bp))
                 pushRect(bp.x - 3.5f, bp.y - 3.5f, 7.0f, 7.0f, {0.20f, 0.94f, 1.0f, 1.0f}, 3.5f, 1.0f, 0.95f);
+        }
+        if (worldToRadar(hs.trainX, hs.trainZ, bp)) {
+            pushRect(bp.x - 4.0f, bp.y - 4.0f, 8.0f, 8.0f, {0.95f, 0.22f, 0.26f, 0.96f}, 2.0f, 1.0f, 0.95f);
         }
         if (hs.onFoot && worldToRadar(car.x, car.z, bp)) {
             pushRect(bp.x - 4.5f, bp.y - 4.5f, 9.0f, 9.0f, amber, 3.0f, 1.2f, 0.95f);

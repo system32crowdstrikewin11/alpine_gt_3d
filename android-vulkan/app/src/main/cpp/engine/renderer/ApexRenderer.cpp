@@ -1401,6 +1401,22 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
     if (!isCube && !isRefl) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, &dsPbrWhite_, 0, nullptr);
     pushPbr(id, 0, 0.74f, 0.32f); bindAndDrawMesh(cmd, world.lampPostMesh);
     if (world.propsMesh.indexCount > 0) { pushPbr(id, 0, 0.08f, 0.80f); bindAndDrawMesh(cmd, world.propsMesh); }
+    if (world.trainTrackMesh.indexCount > 0) {
+        pushPbr(id, 0, 0.24f, 0.72f);
+        bindAndDrawMesh(cmd, world.trainTrackMesh);
+        AlpineTrainState tr = evaluateAlpineTrain(track, rs.timeSec);
+        pushPbr(tr.cars[0].model, 0, 0.42f, 0.28f);
+        bindAndDrawMesh(cmd, world.trainLocoMesh);
+        for (int ti = 1; ti < AlpineTrainState::kCarCount; ++ti) {
+            pushPbr(tr.cars[ti].model, 0, 0.34f, 0.32f);
+            bindAndDrawMesh(cmd, world.trainCoachMesh);
+        }
+        if (world.trainGlowMesh.indexCount > 0) {
+            DrawPush gpc{tr.cars[0].model, {1.0f, 0.94f, 0.76f, 0.0f}, {0,0,0,0.2f}, {2.8f, 2.4f, 1.6f, 0.0f}, {0, 0, 0, 0}};
+            vkCmdPushConstants(cmd, plPbr, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &gpc);
+            bindAndDrawMesh(cmd, world.trainGlowMesh);
+        }
+    }
 
     // Spinning shattered barrier debris chunks
     if (!car.debris.empty() && !isCube) {
@@ -1895,6 +1911,20 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         drawActiveRail(cmd, world);
         bindAndDrawMesh(cmd, world.lampPostMesh);
         if (world.propsMesh.indexCount > 0) bindAndDrawMesh(cmd, world.propsMesh);
+        if (world.trainTrackMesh.indexCount > 0) {
+            bindAndDrawMesh(cmd, world.trainTrackMesh);
+            AlpineTrainState tr = evaluateAlpineTrain(track, rs.timeSec);
+            DrawPush tpc = shPc;
+            tpc.uModel = tr.cars[0].model;
+            vkCmdPushConstants(cmd, plShadow_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &tpc);
+            bindAndDrawMesh(cmd, world.trainLocoMesh);
+            for (int ti = 1; ti < AlpineTrainState::kCarCount; ++ti) {
+                tpc.uModel = tr.cars[ti].model;
+                vkCmdPushConstants(cmd, plShadow_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &tpc);
+                bindAndDrawMesh(cmd, world.trainCoachMesh);
+            }
+            vkCmdPushConstants(cmd, plShadow_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
+        }
         bindAndDrawMesh(cmd, world.showcaseChromeMesh);
         bindAndDrawMesh(cmd, world.showcaseGlassMesh);
         recordDrawCar(cmd, plShadow_, cm, customCar, fit, car, rs, rs.paintIdx, matCar, true);

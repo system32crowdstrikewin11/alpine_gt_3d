@@ -117,6 +117,7 @@ struct WorldMeshes {
     GpuMesh riverMesh;
     GpuMesh gateMesh;
     GpuMesh propsMesh; // Real 3D buildings (house_1, stone_atelier, russian_apt)
+    GpuMesh trainTrackMesh, trainLocoMesh, trainCoachMesh, trainGlowMesh;
     std::vector<WorldBoxProxy> extraProxies; // City towers, Airport terminal/hangar/airliners for CS-RT!
     std::vector<Checkpoint> checkpoints;
 

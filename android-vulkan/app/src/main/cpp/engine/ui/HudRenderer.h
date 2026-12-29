@@ -169,6 +169,7 @@ struct HudSnapshot {
     bool leftPressed = false, rightPressed = false, brkPressed = false, nosPressed = false, gasPressed = false;
     float joyX = 0.0f, joyY = 0.0f;
     float radarX = 0.0f, radarZ = 0.0f, radarYaw = 0.0f;
+    float trainX = 0.0f, trainZ = 0.0f;
     float sfxVol = 1.0f, bgmVol = 1.0f;
     int trafficLevel = 2; // 0=OFF, 1=LOW(6), 2=MED(12), 3=HIGH(24)
     std::string vkCapsLine = "VULKAN READY";
@@ -209,6 +210,7 @@ private:
     UIJoyRect joyRect_{};
 
     void pushRect(float x, float y, float w, float h, Vec4 col, float rad = 10.0f, float border = 1.0f, float bAlpha = 0.22f);
+    void pushSatMap(float x, float y, float w, float h, float uC, float vC, float headingRad, float zoomSpan, float rad = 10.0f);
     void pushButton(float x, float y, float w, float h, const char* label, bool active, UIAction act, int param = 0, Vec4 activeTint = {0.96f,0.62f,0.04f,0.88f});
     void pushSolidTri(Vec2 a, Vec2 b, Vec2 c, Vec4 col);
     void pushLine(Vec2 a, Vec2 b, float thick, Vec4 col);

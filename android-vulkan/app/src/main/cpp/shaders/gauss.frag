@@ -1,11 +1,11 @@
 #version 450
-precision highp float;
-precision highp int;
+precision mediump float;
+precision mediump int;
 layout(push_constant) uniform BlurPush {
     vec4 dirAndPad;
 } pc;
 layout(set = 1, binding = 0) uniform sampler2D uTex;
-layout(location = 0) in vec2 vUv;
+layout(location = 0) in highp vec2 vUv;
 layout(location = 0) out vec4 fragColor;
 void main() {
     const mediump float w[5] = float[](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
