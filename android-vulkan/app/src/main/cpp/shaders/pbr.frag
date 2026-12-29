@@ -368,18 +368,24 @@ void main() {
         ssao = texture(uSSAOMap, suv).r;
     }
 
-    // Analytic soft contact shadow under player car on road/ground
+    // Deep grounded underbody contact shadow + sun-projected car footprint shadow
     float contactAO = 1.0;
     if (matMode == 0 || matMode == 1) {
         vec3 rel = vWPos - g.uCarPosWaterY.xyz;
         if (abs(rel.y) < 1.8) {
             float lx = dot(rel, g.uCarRightHalfW.xyz);
             float lz = dot(rel, g.uCarFwdClipY.xyz);
-            float bx = max(abs(lx) - g.uCarRightHalfW.w, 0.0);
-            float bz = max(abs(lz) - g.uHlPos0HalfL.w, 0.0);
-            float bd = length(vec2(bx * 1.1, bz * 0.9));
-            float hfade = smoothstep(1.3, 0.05, abs(rel.y));
-            contactAO *= mix(1.0, 0.14, exp(-bd * bd * 2.1) * hfade);
+            float bx = max(abs(lx) - g.uCarRightHalfW.w * 0.95, 0.0);
+            float bz = max(abs(lz) - g.uHlPos0HalfL.w * 0.96, 0.0);
+            float bd = length(vec2(bx * 1.32, bz * 1.06));
+            float hfade = smoothstep(1.25, 0.04, abs(rel.y));
+            float coreDark = exp(-bd * bd * 3.8);
+            vec2 sunXZ = normalize(sunDir.xz + vec2(1e-4));
+            vec3 sRel = rel + vec3(sunXZ.x * 0.44, 0.0, sunXZ.y * 0.44);
+            float slx = max(abs(dot(sRel, g.uCarRightHalfW.xyz)) - g.uCarRightHalfW.w * 1.04, 0.0);
+            float slz = max(abs(dot(sRel, g.uCarFwdClipY.xyz))   - g.uHlPos0HalfL.w * 1.04, 0.0);
+            float castSoft = exp(-(slx * slx * 2.1 + slz * slz * 1.7)) * 0.64 * smoothstep(0.05, 0.25, sunDir.y);
+            contactAO *= mix(1.0, 0.04, clamp(max(coreDark, castSoft), 0.0, 1.0) * hfade);
         }
     }
 
@@ -387,7 +393,7 @@ void main() {
         vec4 tCol = texture(uAlbedoTex, vUv);
         albedo = tCol.rgb * vCol;
         float rm = texture(uRoughTex, vUv).r;
-        rough = clamp(rm * pc.uFlakeRough.w, 0.36, 0.98);
+        rough = clamp(rm * pc.uFlakeRough.w * 0.90, 0.22, 0.96);
         vec3 nSample = texture(uNormalTex, vUv).xyz * 2.0 - 1.0;
         vec3 dPdx = dFdx(vWPos), dPdy = dFdy(vWPos);
         vec2 dUdx = dFdx(vUv), dUdy = dFdy(vUv);
@@ -397,8 +403,8 @@ void main() {
             vec3 T = tRaw * inversesqrt(tLen2);
             vec3 B = normalize(cross(N, T) + vec3(0.0, 1e-6, 0.0));
             T = normalize(cross(B, N) + vec3(1e-6, 0.0, 0.0));
-            float nStr = mix(0.75, 0.16, smoothstep(25.0, 140.0, distCam));
-            N = normalize(N + (T * nSample.x + B * nSample.y) * nStr * 0.62);
+            float nStr = mix(0.95, 0.22, smoothstep(22.0, 150.0, distCam));
+            N = normalize(N + (T * nSample.x + B * nSample.y) * nStr * 0.72);
         }
         // Dynamic Weather: Wet highway puddles + raindrop ripples (RAIN/STORM) OR shoulder snow slush (SNOW)!
         float wWet = g.uWeatherParams.x;
@@ -792,6 +798,20 @@ void main() {
 #else
             shadow = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, shadowTexel);
 #endif
+        }
+        // Dappled overhanging forest canopy sunlight/shadow gobo across mountain roads & car clearcoat!
+        if (isCubePass < 0.5 && (matMode == 0 || matMode == 1 || matMode == 2) && vWPos.y > waterY + 3.0) {
+            bool inCityZone = (vWPos.x < -270.0 && vWPos.x > -530.0 && vWPos.z > -430.0 && vWPos.z < 40.0);
+            if (!inCityZone) {
+                float sunVisC = smoothstep(0.06, 0.20, sunDir.y);
+                vec2 canP = vWPos.xz - sunDir.xz * (9.5 / max(sunDir.y, 0.24));
+                float groveMask = smoothstep(0.36, 0.62, texture(uNoiseTex, canP * 0.0026).r);
+                float leafA = texture(uNoiseTex, canP * 0.032 + vec2(time * 0.0025, 0.0)).g;
+                float leafB = texture(uNoiseTex, canP * 0.088 - vec2(0.0, time * 0.0035)).b;
+                float dappled = smoothstep(0.36, 0.66, leafA * 0.62 + leafB * 0.38);
+                float canopyOcc = groveMask * dappled * sunVisC * (1.0 - smoothstep(150.0, 320.0, distCam));
+                shadow *= mix(1.0, 0.32, canopyOcc);
+            }
         }
     }
 

@@ -3,6 +3,7 @@
 layout(location = 0) in vec2 vUv;
 layout(location = 1) in vec4 vColor;
 layout(location = 2) flat in float vKind;
+layout(location = 3) flat in float vSeed;
 
 layout(location = 0) out vec4 fragColor;
 
@@ -35,8 +36,20 @@ void main() {
         float a = clamp(exp(-r2 * 4.0) * vColor.a * 1.15, 0.0, 0.82);
         fragColor = vec4(vColor.rgb * a, a);
     } else {
-        // Billowy tire smoke / brake lockup / off-road dust plume (premultiplied alpha)
-        float a = clamp(soft * vColor.a * 1.25, 0.0, 0.86);
-        fragColor = vec4(vColor.rgb * a, a);
+        // Thick turbulent volumetric-style tire smoke (dark shadowed core + bright sunlit crest!)
+        float ph = vSeed * 29.7;
+        float w1 = sin(p.x * 3.8 + p.y * 2.9 + ph) * cos(p.y * 3.4 - p.x * 2.4 - ph * 0.7);
+        float w2 = sin(p.x * 7.6 - p.y * 6.2 + ph * 1.9) * 0.5 + 0.5;
+        float billow = clamp(0.55 + w1 * 0.34 + (w2 - 0.5) * 0.28, 0.0, 1.0);
+        float r = sqrt(r2);
+        float puff = smoothstep(1.0, 0.14, r + (0.50 - billow) * 0.44);
+        float a = clamp(puff * vColor.a * 1.32, 0.0, 0.90);
+        if (a < 0.005) discard;
+        // Volumetric top-lit / bottom-shadowed smoke gradient
+        float lit = clamp((0.5 - p.y * 0.48) * 0.65 + billow * 0.45, 0.0, 1.0);
+        vec3 darkBelly = vColor.rgb * vec3(0.24, 0.26, 0.30);
+        vec3 litTop    = vColor.rgb * vec3(1.04, 1.03, 1.00);
+        vec3 smokeCol  = mix(darkBelly, litTop, lit);
+        fragColor = vec4(smokeCol * a, a);
     }
 }

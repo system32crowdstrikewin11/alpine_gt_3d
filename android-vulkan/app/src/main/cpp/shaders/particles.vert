@@ -24,6 +24,7 @@ layout(set = 1, binding = 1, std430) readonly buffer AliveIdxBuf { uint idx[]; }
 layout(location = 0) out vec2 vUv;
 layout(location = 1) out vec4 vColor;
 layout(location = 2) flat out float vKind;
+layout(location = 3) flat out float vSeed;
 
 const vec2 kQuad[6] = vec2[6](
     vec2(-1.0, -1.0), vec2( 1.0, -1.0), vec2( 1.0,  1.0),
@@ -64,5 +65,6 @@ void main() {
     vUv = corner * 0.5 + 0.5;
     vColor = vec4(pt.colKind.rgb, clamp(pt.szAlpha.z * fade, 0.0, 1.0));
     vKind = kind;
+    vSeed = pt.szAlpha.w;
     gl_Position = g.uViewProj * vec4(worldPos, 1.0);
 }

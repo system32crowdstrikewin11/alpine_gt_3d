@@ -341,6 +341,15 @@ private:
     uint32_t partRng_ = 1337u;
     std::vector<GpuParticle> spawnScratch_;
 
+    // Persistent Rubber Tire Skid Mark Ring Buffer (700 quads = single draw call!)
+    static constexpr uint32_t kMaxSkidQuads = 700;
+    GpuBuffer skidVb_, skidIb_;
+    uint32_t skidHead_ = 0, skidCount_ = 0;
+    bool hasLastSkid_ = false;
+    Vec3 lastSkidL_{0,0,0}, lastSkidR_{0,0,0};
+    float lastSkidAlpha_ = 0.0f;
+    void emitSkidQuad(const Vec3& p0, const Vec3& p1, float rx, float rz, float a0, float a1);
+
     // Dynamic Breakable Guardrail Index Buffer (zero static rail piercing car hood!)
     GpuBuffer railDynIb_;
     uint32_t railDynIdxCount_ = 0;

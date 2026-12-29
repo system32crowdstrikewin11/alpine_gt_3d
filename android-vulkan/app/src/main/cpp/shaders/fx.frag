@@ -99,6 +99,14 @@ void main() {
         vec3 sc = mix(vec3(1.0, 0.42, 0.08), vec3(1.0, 0.96, 0.78), clamp(core, 0.0, 1.0)) * col.rgb;
         fragColor = vec4(sc * intensity, clamp(intensity, 0.0, 1.0));
         return;
+    } else if (fxMode == 9) {
+        // Persistent dark-rubber tire skid mark ribbon (vUv.x across tire width, vUv.y = opacity)
+        float edge = smoothstep(0.0, 0.22, vUv.x) * smoothstep(1.0, 0.78, vUv.x);
+        float tread = 0.84 + 0.16 * cos(vUv.x * 25.1327);
+        float alpha = clamp(col.a * edge * clamp(vUv.y, 0.0, 1.0) * tread, 0.0, 0.92);
+        if (alpha < 0.005) discard;
+        fragColor = vec4(col.rgb, alpha);
+        return;
     }
     fragColor = vec4(col.rgb * a, a);
 }

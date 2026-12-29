@@ -77,6 +77,7 @@ void resetCarToStart(CarState& car, const TrackData& track) {
     car.rpm = 900.0f; car.gear = 1; car.nitro = 1.0f; car.impactCd = 0;
     car.s = 12.0f; car.lap = 1; car.nextCp = 1; car.raceTime = 0; car.lapStart = 0;
     car.nearMisses = 0; car.combo = 0; car.comboTimer = 0; car.physAccum = 0;
+    car.driftAngle = 0.0f; car.driftScore = 0.0f; car.driftHold = 0.0f; car.driftMult = 1;
     car.offRoad = false; car.lockedBrakes = false;
     car.inWater = false; car.waterDepth = 0.0f; car.wetness = 0.0f; car.hydroplane = 0.0f;
     car.entrySplash = 0.0f; car.wakeStrength = 0.0f; car.wakeEmitTimer = 0.0f; car.wakeCursor = 0;
@@ -312,8 +313,18 @@ static TrackSample substep(CarState& car, std::vector<SmokePuff>& smoke,
     car.x += car.vx * dt;
     car.z += car.vz * dt;
     car.slip = clampf(std::fabs(vR) / 9.5f, 0.0f, 1.0f);
-    car.drifting = car.slip > 0.30f && speedAbs > 10.0f;
+    car.drifting = car.slip > 0.26f && speedAbs > 8.0f;
     car.lockedBrakes = (in.brk > 0.60f && vF > 6.5f) || (in.handbrake && speedAbs > 8.5f);
+    float slipDeg = (speedAbs > 5.0f) ? (std::atan2(vR, std::max(std::fabs(vF), 2.2f)) * (180.0f / kPi)) : 0.0f;
+    car.driftAngle = expLerp(car.driftAngle, slipDeg, 12.0f, dt);
+    if (std::fabs(car.driftAngle) > 10.0f && speedAbs > 7.5f && !car.inWater) {
+        car.driftHold = 1.85f;
+        car.driftScore += std::fabs(car.driftAngle) * speedAbs * 0.45f * dt;
+        car.driftMult = std::min(5, 1 + (int)(car.driftScore / 6500.0f));
+    } else if (car.driftHold > 0.0f) {
+        car.driftHold = std::max(0.0f, car.driftHold - dt);
+        if (car.driftHold <= 0.0f) { car.driftScore = 0.0f; car.driftMult = 1; }
+    }
 
     // Soft world heightfield containment so car never drives off the edge
     if (std::fabs(car.x) > 980.0f) { car.x = clampf(car.x, -980.0f, 980.0f); car.vx *= -0.3f; }

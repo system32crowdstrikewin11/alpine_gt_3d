@@ -368,6 +368,48 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         topBtn(grdShort[std::clamp(hs.gradeMode, 0, 3)], 52, hs.gradeMode != 3, UIAction::CycleGrade, amber, 47.0f);
         topBtn(mpS, 46, hs.netMode != 0, UIAction::OpenMulti, magenta, 47.0f);
 
+        // Top-Center Drift Score & Curved Angle Arc HUD (fades in automatically while drifting!)
+        if (!hs.jetActive && !hs.onFoot && !hs.garageOpen && car.driftHold > 0.0f && car.driftScore > 25.0f) {
+            float fade = clampf(car.driftHold * 1.4f, 0.0f, 1.0f);
+            float cx = W * 0.5f, cy = 84.0f;
+            Vec4 orange{1.0f, 0.44f, 0.14f, fade};
+            Vec4 white{0.97f, 0.98f, 1.0f, fade};
+
+            // Live drift score readout with dark drop-shadow
+            std::snprintf(buf, sizeof(buf), "%d", (int)std::round(car.driftScore));
+            pushText(cx - 110.0f + 1.5f, cy - 32.0f + 1.5f, 3.0f, buf, {0,0,0,0.72f * fade}, true, 220.0f);
+            pushText(cx - 110.0f, cy - 32.0f, 3.0f, buf, orange, true, 220.0f);
+
+            // Curved downward-smiling tick-mark angle arc (-55 deg .. +55 deg)
+            const int kSegs = 20;
+            const float halfSpan = 96.0f, sag = 15.0f;
+            auto arcPt = [&](float t) -> Vec2 {
+                return {cx + t * halfSpan, cy + sag * (1.0f - t * t)};
+            };
+            float normAng = clampf(car.driftAngle / 55.0f, -1.0f, 1.0f);
+            for (int i = 0; i < kSegs; ++i) {
+                float t0 = -1.0f + 2.0f * (float)i / kSegs;
+                float t1 = -1.0f + 2.0f * (float)(i + 1) / kSegs;
+                float tm = 0.5f * (t0 + t1);
+                bool activeSeg = (normAng >= 0.0f) ? (tm >= 0.0f && tm <= normAng) : (tm <= 0.0f && tm >= normAng);
+                Vec4 segCol = activeSeg ? orange : Vec4{1,1,1,0.34f * fade};
+                pushLine(arcPt(t0), arcPt(t1), activeSeg ? 3.2f : 2.0f, segCol);
+                if (i % 2 == 0) {
+                    Vec2 pt = arcPt(t0);
+                    float tickH = (i % 4 == 0) ? 7.5f : 4.2f;
+                    pushLine({pt.x, pt.y - tickH}, {pt.x, pt.y}, 1.6f, (std::fabs(t0) > 0.78f) ? orange : Vec4{1,1,1,0.68f * fade});
+                }
+            }
+            // Live angle needle + degree readout + x1..x5 multiplier badge
+            Vec2 np = arcPt(normAng);
+            pushLine({np.x, np.y - 11.0f}, {np.x, np.y + 4.0f}, 3.2f, white);
+            std::snprintf(buf, sizeof(buf), "%d DEG", (int)std::round(std::fabs(car.driftAngle)));
+            pushText(cx - 56.0f, cy + sag + 5.0f, 1.12f, buf, white);
+            pushRect(cx + 12.0f, cy + sag + 2.0f, 44.0f, 17.0f, {0.06f, 0.08f, 0.13f, 0.76f * fade}, 5.0f, 1.0f, 0.35f * fade);
+            std::snprintf(buf, sizeof(buf), "X%d", car.driftMult);
+            pushText(cx + 12.0f, cy + sag + 5.0f, 1.22f, buf, orange, true, 44.0f);
+        }
+
         // Artificial pitch/roll horizon reticle when flying Fighter Jet!
         if (hs.jetActive && !hs.garageOpen) {
             float hx = W * 0.5f, hy = H * 0.46f;

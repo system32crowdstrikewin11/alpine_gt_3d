@@ -89,7 +89,7 @@ struct HudSnapshot {
     int barrierMode = 0; // 0=BREAK, 1=SOLID, 2=OFF
     int brokenBarriers = 0;
     bool offRoad = false;
-    float motionBlur = 0.45f;
+    float motionBlur = 0.62f;
     float clearcoatBoost = 1.0f;
     float waterDetail = 1.0f;
     float drawDistScale = 1.0f;

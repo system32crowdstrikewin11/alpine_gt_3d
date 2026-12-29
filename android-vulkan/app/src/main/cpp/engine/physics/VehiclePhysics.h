@@ -89,6 +89,8 @@ struct CarState {
     float raceTime = 0, lapStart = 0, bestLap = 0, peakSpeed = 0;
     int nearMisses = 0, combo = 0;
     float comboTimer = 0;
+    float driftAngle = 0.0f, driftScore = 0.0f, driftHold = 0.0f;
+    int driftMult = 1;
     float physAccum = 0;
     bool hitWallThisStep = false;
     int brokenBarrierCount = 0;

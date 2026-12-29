@@ -151,10 +151,10 @@ void main() {
             }
             if (dz > 0.9997) vel *= 0.28;
         }
-        // Subtle radial speed/boost tunnel streak concentrated at edges
-        vel += cen * (radStr * 0.019 + bo * 0.010) * mbStr * smoothstep(0.10, 0.65, d);
+        // Drift & speed radial edge streak (keeps center car sharp, streaks asphalt & trees!)
+        vel += cen * (radStr * 0.025 + bo * 0.012) * mbStr * smoothstep(0.16, 0.70, d);
         float vLen = length(vel);
-        if (vLen > 0.036) vel *= (0.036 / vLen);
+        if (vLen > 0.044) vel *= (0.044 / vLen);
         if (vLen > 0.00045) {
             float jit = ignHash(gl_FragCoord.xy) - 0.5;
             vec3 acc = scene;

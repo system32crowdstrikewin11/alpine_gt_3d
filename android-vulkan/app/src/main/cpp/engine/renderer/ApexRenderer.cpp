@@ -79,6 +79,23 @@ bool ApexRenderer::init(VkContext& vk, const PlatformIO& io, const TrackData& tr
     carMeshes.releaseCpuData();
     jetMeshes.releaseCpuData();
 
+    // Persistent Rubber Tire Skid Mark Ring Buffer (host-coherent QuantVertex + uint32 indices)
+    {
+        skidVb_ = vk.createBuffer(sizeof(QuantVertex) * kMaxSkidQuads * 4u, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+        skidIb_ = vk.createBuffer(sizeof(uint32_t) * kMaxSkidQuads * 6u, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+        if (skidVb_.mapped && skidIb_.mapped) {
+            std::memset(skidVb_.mapped, 0, sizeof(QuantVertex) * kMaxSkidQuads * 4u);
+            auto* idxPtr = static_cast<uint32_t*>(skidIb_.mapped);
+            for (uint32_t i = 0; i < kMaxSkidQuads; ++i) {
+                uint32_t v = i * 4u, k = i * 6u;
+                idxPtr[k+0] = v+0; idxPtr[k+1] = v+1; idxPtr[k+2] = v+2;
+                idxPtr[k+3] = v+0; idxPtr[k+4] = v+2; idxPtr[k+5] = v+3;
+            }
+        }
+    }
+
     // Dynamic breakable guardrail index buffer (only rewritten when brokenBarrierCount changes!)
     if (!world.railAllIndices.empty()) {
         VkDeviceSize rSz = world.railAllIndices.size() * sizeof(uint32_t);
@@ -930,7 +947,7 @@ void ApexRenderer::fillGlobalUBO(GlobalUBO& u, const RenderState& rs, const Mat4
     u.uVoxelOriginSz = {vxOx, vxOy, vxOz, kVxCell};
     float bloomBoost = ((rs.todIdx == 3 || rs.todIdx == 2) ? 0.96f : (wth.rainMode > 0 ? 0.88f : 0.72f)) * clampf(rs.bloomStrength, 0.0f, 1.8f);
     u.uGradeVxParams = {(float)std::clamp(rs.gradeMode, 0, 3), (float)rs.todIdx, (rs.vxgiOn && vxgiReady_ && !rs.potatoMode) ? 1.0f : 0.0f, bloomBoost};
-    float speedBlur = clampf((car.speed - 95.0f) / 185.0f, 0.0f, 1.0f);
+    float speedBlur = clampf((car.speed - 38.0f) / 165.0f + car.slip * 0.55f, 0.0f, 1.0f);
     bool onFootNow = (rs.player && rs.player->active);
     u.uMblurParams = {rs.potatoMode ? 0.0f : clampf(rs.motionBlur, 0.0f, 1.0f),
                       onFootNow ? 0.0f : speedBlur,
@@ -1119,6 +1136,18 @@ void ApexRenderer::syncRailIndexBuffer(const WorldMeshes& world, const CarState&
         std::memcpy(railDynIb_.mapped, railIdxScratch_.data(), railIdxScratch_.size() * sizeof(uint32_t));
     }
     railDynIdxCount_ = (uint32_t)railIdxScratch_.size();
+}
+
+void ApexRenderer::emitSkidQuad(const Vec3& p0, const Vec3& p1, float rx, float rz, float a0, float a1) {
+    if (!skidVb_.mapped) return;
+    const float hw = 0.19f;
+    auto* dst = static_cast<QuantVertex*>(skidVb_.mapped) + (skidHead_ * 4u);
+    dst[0] = quantizeVertex({p0.x - rx * hw, p0.y, p0.z - rz * hw, 0, 1, 0, 0.0f, a0, 1, 1, 1});
+    dst[1] = quantizeVertex({p0.x + rx * hw, p0.y, p0.z + rz * hw, 0, 1, 0, 1.0f, a0, 1, 1, 1});
+    dst[2] = quantizeVertex({p1.x + rx * hw, p1.y, p1.z + rz * hw, 0, 1, 0, 1.0f, a1, 1, 1, 1});
+    dst[3] = quantizeVertex({p1.x - rx * hw, p1.y, p1.z - rz * hw, 0, 1, 0, 0.0f, a1, 1, 1, 1});
+    skidHead_ = (skidHead_ + 1u) % kMaxSkidQuads;
+    if (skidCount_ < kMaxSkidQuads) skidCount_++;
 }
 
 void ApexRenderer::drawActiveRail(VkCommandBuffer cmd, const WorldMeshes& world) {
@@ -1578,6 +1607,37 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     // Sync dynamic breakable guardrail index buffer (zero overhead unless a rail breaks!)
     syncRailIndexBuffer(world, car);
 
+    // Lay persistent rubber tire skid marks behind both rear tires during drifts, lockup brakes & wheelspin
+    if (rs.racing && !car.inWater && !(rs.jet && rs.jet->active) && !(rs.player && rs.player->active)) {
+        bool layingSkid = (car.slip > 0.20f && car.speed > 20.0f) || car.lockedBrakes || (car.boosting && car.speed < 55.0f);
+        if (layingSkid) {
+            float hw = customCar ? customCar->halfW * 0.82f : 0.88f;
+            float rZ = customCar ? -customCar->halfL * 0.60f : -1.34f;
+            float bx = car.x + cy * offX + sy * offZ;
+            float bz = car.z - sy * offX + cy * offZ;
+            Vec3 curL{bx + sy * rZ - cy * hw, car.y + 0.06f, bz + cy * rZ + sy * hw};
+            Vec3 curR{bx + sy * rZ + cy * hw, car.y + 0.06f, bz + cy * rZ - sy * hw};
+            float skA = clampf(std::max(car.slip * 1.45f, car.lockedBrakes ? 0.68f : 0.45f), 0.30f, 0.94f);
+            if (hasLastSkid_) {
+                float dL = std::hypot(curL.x - lastSkidL_.x, curL.z - lastSkidL_.z);
+                if (dL > 0.36f && dL < 4.5f) {
+                    emitSkidQuad(lastSkidL_, curL, cy, -sy, lastSkidAlpha_, skA);
+                    emitSkidQuad(lastSkidR_, curR, cy, -sy, lastSkidAlpha_, skA);
+                    lastSkidL_ = curL; lastSkidR_ = curR; lastSkidAlpha_ = skA;
+                } else if (dL >= 4.5f) {
+                    lastSkidL_ = curL; lastSkidR_ = curR; lastSkidAlpha_ = 0.0f;
+                }
+            } else {
+                lastSkidL_ = curL; lastSkidR_ = curR; lastSkidAlpha_ = 0.0f;
+                hasLastSkid_ = true;
+            }
+        } else {
+            hasLastSkid_ = false;
+        }
+    } else {
+        hasLastSkid_ = false;
+    }
+
     // ---- PASS 0: BATCHED COMPUTE (TLAS + CS Proxy + GPU Indirect Particle Simulation!) ----
     if (rtHwActive) {
         rt_.updateTLAS(cmd, vk, vk.frameIdx, car, matCar, rs.paintIdx, traffic, forest, rs.quality, rs.player, rs.jet);
@@ -1593,15 +1653,42 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
             for (const auto& sp : smoke) {
                 if (sp.age > ageGate || spawnScratch_.size() >= kMaxGpuSpawns) continue;
                 float gKind = (sp.kind == 1) ? 1.0f : ((sp.kind == 5) ? 2.0f : 0.0f);
-                float baseA = (sp.kind == 1) ? 0.48f : ((sp.kind == 2) ? 0.24f : ((sp.kind == 3) ? 0.60f : ((sp.kind == 5) ? 1.0f : 0.46f)));
-                float s0 = (sp.kind == 5) ? (sp.size * 1.1f) : (sp.size * 0.72f);
-                float s1 = (sp.kind == 5) ? (sp.size * 0.35f) : (sp.size * 1.85f);
+                float baseA = (sp.kind == 1) ? 0.52f : ((sp.kind == 2) ? 0.26f : ((sp.kind == 3) ? 0.76f : ((sp.kind == 5) ? 1.0f : 0.70f)));
+                float s0 = (sp.kind == 5) ? (sp.size * 1.1f) : (sp.size * 0.95f);
+                float s1 = (sp.kind == 5) ? (sp.size * 0.35f) : (sp.size * 2.85f);
                 spawnScratch_.push_back({
                     {sp.x, sp.y, sp.z, 0.0f},
                     {sp.vx, sp.vy, sp.vz, std::max(sp.life, 0.20f)},
                     {sp.r, sp.g, sp.b, gKind},
                     {s0, s1, baseA, rndP()}
                 });
+            }
+        }
+        // Extra dense GPU drift tire smoke plumes directly from rear tires (zero CPU particle cost!)
+        if (rs.racing && !car.inWater && rs.smokeDensity > 0.05f &&
+            (car.drifting || car.slip > 0.22f || car.lockedBrakes) &&
+            !(rs.jet && rs.jet->active) && !(rs.player && rs.player->active)) {
+            float hw = customCar ? customCar->halfW * 0.84f : 0.89f;
+            float rZ = customCar ? -customCar->halfL * 0.62f : -1.36f;
+            float bx = car.x + cy * offX + sy * offZ;
+            float bz = car.z - sy * offX + cy * offZ;
+            int puffsPerWheel = (car.slip > 0.42f || car.lockedBrakes) ? 3 : 2;
+            float dScale = clampf(rs.smokeDensity, 0.4f, 1.8f);
+            for (float s : {-hw, hw}) {
+                for (int k = 0; k < puffsPerWheel && spawnScratch_.size() < kMaxGpuSpawns; ++k) {
+                    float jx = (rndP() - 0.5f) * 0.52f;
+                    float jz = (rndP() - 0.5f) * 0.52f;
+                    float px = bx + sy * rZ + cy * s + jx;
+                    float pz = bz + cy * rZ - sy * s + jz;
+                    float py = car.y + 0.24f + rndP() * 0.22f;
+                    Vec3 vel{-sy * (1.2f + rndP() * 1.8f) + (rndP() - 0.5f) * 1.8f,
+                             0.75f + rndP() * 0.95f,
+                             -cy * (1.2f + rndP() * 1.8f) + (rndP() - 0.5f) * 1.8f};
+                    float s0 = (0.78f + rndP() * 0.45f) * dScale;
+                    float s1 = (2.65f + rndP() * 1.35f) * dScale;
+                    float a  = clampf((0.46f + car.slip * 0.36f) * dScale, 0.35f, 0.84f);
+                    spawnScratch_.push_back({{px, py, pz, 0.0f}, {vel.x, vel.y, vel.z, 1.35f + rndP() * 0.85f}, {0.93f, 0.94f, 0.96f, 0.0f}, {s0, s1, a, rndP()}});
+                }
             }
         }
         // Fighter Jet GPU afterburner plasma trails & wingtip condensation contrails!
@@ -1984,6 +2071,16 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     }
 
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plFx_, 0, 1, &dsUboMain_, 0, nullptr);
+    // Persistent rubber drift skid marks on road surface (single draw call)
+    if (skidCount_ > 0 && skidVb_.buffer && skidIb_.buffer) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFxAlpha_);
+        DrawPush skPc{Mat4::identity(), {0.035f, 0.035f, 0.042f, 0.82f}, {0,0,0,0}, {0,0,0,0}, {0,0,9,0}};
+        vkCmdPushConstants(cmd, plFx_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &skPc);
+        VkDeviceSize off0 = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &skidVb_.buffer, &off0);
+        vkCmdBindIndexBuffer(cmd, skidIb_.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, skidCount_ * 6u, 1, 0, 0, 0);
+    }
     float firePow = std::max(car.boosting ? 1.0f : 0.0f, car.backfire);
     if (firePow > 0.02f) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFxAdd_);
@@ -2310,6 +2407,8 @@ void ApexRenderer::destroy(VkContext& vk) {
     vk.destroyBuffer(uboMainBuf_); vk.destroyBuffer(uboReflBuf_);
     vk.destroyBuffer(partBuf_); vk.destroyBuffer(aliveIdxBuf_); vk.destroyBuffer(indirectCmdBuf_); vk.destroyBuffer(spawnBuf_);
     vk.destroyBuffer(railDynIb_);
+    vk.destroyBuffer(skidVb_);
+    vk.destroyBuffer(skidIb_);
 
     auto dp = [&](VkPipeline& p) { if (p) { vkDestroyPipeline(vk.device, p, nullptr); p = VK_NULL_HANDLE; } };
     dp(pipeShadow_); dp(pipeShadowInst_); dp(pipeGbuf_); dp(pipeGbufInst_);

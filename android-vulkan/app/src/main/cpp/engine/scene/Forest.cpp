@@ -152,8 +152,8 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
         const auto& sp = track.samples[i];
         if (sp.isAnyBridge || sp.isTunnel || sp.isRiverFord || sp.isAirport || sp.isCity || sp.isJungle) continue;
         for (float side : {-1.0f, 1.0f}) {
-            if (seededRand(rng) > 0.68f) continue;
-            float distOut = kRoadHalfW + 7.5f + seededRand(rng) * 16.0f;
+            if (seededRand(rng) > 0.82f) continue;
+            float distOut = kRoadHalfW + 4.4f + seededRand(rng) * 13.5f;
             float wx = sp.pos.x + sp.right.x * side * distOut;
             float wz = sp.pos.z + sp.right.z * side * distOut;
             float h = track.getTerrainHeight(wx, wz);
