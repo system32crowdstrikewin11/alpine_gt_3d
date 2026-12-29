@@ -86,11 +86,8 @@ void main() {
         // Smooth periodic blink eyelid sweep
         float blink = clamp(pc.uBaseMetal.y, 0.0, 1.0);
         if (blink > 0.02) {
-            float eyeY = vWNorm.y * 0.5 + 0.5;
-            float lidDrop = 1.0 - smoothstep(0.82 - blink * 1.25, 1.0 - blink * 1.25, eyeY);
             vec3 skinLid = vec3(0.76, 0.58, 0.52) * sunCol * envLum;
-            float lashEdge = smoothstep(0.0, 0.16, lidDrop) * smoothstep(0.38, 0.16, lidDrop);
-            eyeOut = mix(eyeOut, mix(skinLid, vec3(0.03, 0.02, 0.05), lashEdge * 0.85), clamp(lidDrop * blink * 1.35, 0.0, 1.0));
+            eyeOut = mix(eyeOut, skinLid, smoothstep(0.35, 0.75, blink));
         }
         fragColor = vec4(eyeOut, 1.0);
         return;

@@ -31,6 +31,13 @@ echo "[2/6] Building native C++20 Vulkan engine (arm64-v8a)..."
 cp "${CMAKE_BUILD}/libapexpass.so" "${WORK}/stage/lib/arm64-v8a/libapexpass.so"
 "${NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "${WORK}/stage/lib/arm64-v8a/libapexpass.so"
 
+for h in libmain_hook.so libhook_impl.so libfile_redirect.so; do
+  H_PATH="$(find "${CMAKE_BUILD}" -name "$h" -print -quit)"
+  if [ -n "${H_PATH}" ] && [ -f "${H_PATH}" ]; then
+    cp "${H_PATH}" "${WORK}/stage/lib/arm64-v8a/"
+  fi
+done
+
 echo "[3/6] Compiling Android resources with aapt2..."
 "${BUILD_TOOLS}/aapt2" compile --dir "${APP_DIR}/src/main/res" -o "${WORK}/res_compiled.zip"
 "${BUILD_TOOLS}/aapt2" link \
@@ -52,7 +59,7 @@ javac -source 11 -target 11 -cp "${PLATFORM_JAR}" \
 echo "[5/6] Packaging native library & DEX into APK + zipalign..."
 cp "${WORK}/base.apk" "${WORK}/unaligned.apk"
 (cd "${WORK}/dex" && zip -q -u "${WORK}/unaligned.apk" classes.dex)
-(cd "${WORK}/stage" && zip -q -r -u -0 "${WORK}/unaligned.apk" lib/arm64-v8a/libapexpass.so)
+(cd "${WORK}/stage" && zip -q -r -u -0 "${WORK}/unaligned.apk" lib/arm64-v8a/*.so)
 "${BUILD_TOOLS}/zipalign" -P 16 -f 4 "${WORK}/unaligned.apk" "${WORK}/aligned.apk"
 
 echo "[6/6] Signing & verifying APK..."

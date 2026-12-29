@@ -48,7 +48,7 @@ struct SubRouteNetwork {
                 const auto& p1 = r.pts[(i + 1) % n];
                 uint32_t sid = (uint32_t)segs.size();
                 segs.push_back({p0.pos.x, p0.pos.z, p0.pos.y, p1.pos.x, p1.pos.z, p1.pos.y, r.halfW, r.isDirt});
-                float pad = r.halfW + 18.0f;
+                float pad = r.halfW + 30.0f;
                 int x0 = clampCell(std::min(p0.pos.x, p1.pos.x) - pad);
                 int x1 = clampCell(std::max(p0.pos.x, p1.pos.x) + pad);
                 int z0 = clampCell(std::min(p0.pos.z, p1.pos.z) - pad);
@@ -241,8 +241,7 @@ void buildSubRouteMeshes(VkContext& vk, const TrackData& track, WorldMeshes& wm)
             Vec3 rawL = p - rgt * r.halfW;
             Vec3 rawR = p + rgt * r.halfW;
             float yC = insideMain ? mq.sample.pos.y : track.getTerrainHeight(p.x, p.z, &mq);
-            float yL = insideMain ? mq.sample.pos.y : std::max(yC, track.getTerrainHeight(rawL.x, rawL.z));
-            float yR = insideMain ? mq.sample.pos.y : std::max(yC, track.getTerrainHeight(rawR.x, rawR.z));
+            float yL = yC, yR = yC; // flat across the width
             float yLift = insideMain ? -0.04f : (mq.dist < kRoadHalfW + 5.5f ? 0.04f : 0.12f);
 
             Vec3 pL{rawL.x, yL + yLift, rawL.z};

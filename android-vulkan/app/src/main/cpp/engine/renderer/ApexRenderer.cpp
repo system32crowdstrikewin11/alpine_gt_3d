@@ -1771,7 +1771,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     if (rtHwActive) {
         rt_.updateTLAS(cmd, vk, vk.frameIdx, car, matCar, rs.paintIdx, traffic, forest, rs.quality, rs.player, rs.jet);
     }
-    if (activeRtMode == 2 || (rs.vxgiOn && vxgiReady_ && !rs.potatoMode)) {
+    if (activeRtMode == 2 || (rs.vxgiOn && vxgiReady_ && !rs.potatoMode && ((frameCount_ & 3u) == 1u || cubeDirty_))) {
         rt_.updateProxyScene(car, rs.paintIdx, traffic, forest, rs.player, rs.jet);
     }
     if (gpuPartsReady_) {
@@ -1894,8 +1894,8 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     };
     if (tsQueryPool_) {
         if (tsHasData_[vk.frameIdx]) {
-            uint64_t qRes[14]{};
-            if (vkGetQueryPoolResults(vk.device, tsQueryPool_, tsBase, 14, sizeof(qRes), qRes, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            uint64_t qRes[9]{};
+            if (vkGetQueryPoolResults(vk.device, tsQueryPool_, tsBase, 9, sizeof(qRes), qRes, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
                 auto ms = [&](int a, int b) -> float {
                     return (qRes[b] >= qRes[a]) ? (float)((double)(qRes[b] - qRes[a]) * (double)tsPeriodNs_ * 1e-6) : 0.0f;
                 };

@@ -11,9 +11,8 @@
 #if defined(__ANDROID__)
 #include <android/dlext.h>
 #include <android/api-level.h>
-#if defined(APEX_HAS_LINKERNSBYPASS)
-#include <android_linker_ns.h>
-#endif
+#include <adrenotools/driver.h>
+#include <cstdlib>
 #endif
 
 namespace apex {
@@ -196,124 +195,41 @@ bool CustomDriverLoader::tryOpenActive(const std::string& filesDir) {
     }
 
 #if defined(__ANDROID__)
-#if defined(APEX_HAS_LINKERNSBYPASS)
-    // Primary path: liblinkernsbypass creates a SHARED namespace parented to sphal (resolves /vendor/lib64/libhardware.so on Android 10-16!)
-    if (linkernsbypass_load_status()) {
-        android_namespace_t* sphalNs = android_get_exported_namespace("sphal");
-        if (sphalNs) {
-            android_namespace_t* ns = android_create_namespace(
-                "apex_panvk", info.dirPath.c_str(), nullptr,
-                ANDROID_NAMESPACE_TYPE_SHARED, nullptr, sphalNs);
-            if (ns) {
-                android_link_namespaces(ns, nullptr,
-                    "libandroid.so:libnativewindow.so:liblog.so:libdl.so:libc.so:libm.so:libz.so:libsync.so:libvulkan.so");
-                handle_ = linkernsbypass_namespace_dlopen(info.libName.c_str(), RTLD_NOW | RTLD_LOCAL, ns);
-                if (!handle_) {
-                    handle_ = linkernsbypass_namespace_dlopen(info.libPath.c_str(), RTLD_NOW | RTLD_LOCAL, ns);
-                }
-                if (!handle_) {
-                    APEX_LOGW("linkernsbypass sphal dlopen failed: %s", dlerror());
-                } else {
-                    APEX_LOGI("Loaded '%s' via liblinkernsbypass sphal namespace!", info.libName.c_str());
-                }
-            }
-        } else {
-            APEX_LOGW("liblinkernsbypass: sphal namespace unavailable");
-        }
-    } else {
-        APEX_LOGW("liblinkernsbypass init failed");
-    }
-#endif
-    if (!handle_) {
-    // 1) AdrenoTools / AOSP GraphicsEnv namespace loader: link sphal/vendor/vndk so PanVK finds libhardware.so, libsync.so, libdrm.so!
-    void* dlAndroid = dlopen("libdl_android.so", RTLD_NOW | RTLD_LOCAL);
-    auto findLinkerSym = [&](const char* sym) -> void* {
-        void* p = dlsym(RTLD_DEFAULT, sym);
-        if (!p && dlAndroid) p = dlsym(dlAndroid, sym);
-        return p;
-    };
-    auto fnCreateNs = reinterpret_cast<CreateNsFn>(findLinkerSym("android_create_namespace"));
-    auto fnGetNs    = reinterpret_cast<GetExportedNsFn>(findLinkerSym("android_get_exported_namespace"));
-    auto fnLinkNs   = reinterpret_cast<LinkNsFn>(findLinkerSym("android_link_namespaces"));
-
-    struct android_namespace_t* vendorNs = nullptr;
-    struct android_namespace_t* sphalNs  = nullptr;
-    struct android_namespace_t* defNs    = nullptr;
-    if (fnGetNs) {
-        sphalNs = fnGetNs("sphal");
-        defNs   = fnGetNs("default");
-        for (const char* nm : {"sphal", "vendor", "vndk", "default"}) {
-            if (auto* cand = fnGetNs(nm)) { vendorNs = cand; break; }
-        }
-    }
-    const char* kSharedLibs =
-        "libhardware.so:libsync.so:libnativewindow.so:liblog.so:libdl.so:libc.so:libm.so:"
-        "libz.so:libdrm.so:libion.so:libdmabufheap.so:libutils.so:libcutils.so:libbase.so:"
-        "libvulkan.so:libandroid.so:libEGL.so:libGLESv2.so:libstdc++.so:libc++.so:libvndksupport.so";
-    std::string search = info.dirPath + ":/vendor/lib64:/vendor/lib64/hw:/odm/lib64:/system/lib64";
-    std::string lastNsErr;
-
-    if (fnCreateNs) {
-        for (uint64_t nsType : {0x3ULL /* SHARED|ISOLATED */, 0x2ULL /* SHARED */, 0x1ULL /* ISOLATED */}) {
-            auto* ns = fnCreateNs("apex_custom_vk", search.c_str(), search.c_str(),
-                                  nsType, "/:/system/:/vendor/:/odm/:/product/:/data/", vendorNs);
-            if (!ns) continue;
-            if (fnLinkNs) {
-                if (sphalNs) fnLinkNs(ns, sphalNs, kSharedLibs);
-                if (defNs)   fnLinkNs(ns, defNs,   kSharedLibs);
-            }
-            android_dlextinfo ext{};
-            ext.flags = ANDROID_DLEXT_USE_NAMESPACE;
-            ext.library_namespace = ns;
-            handle_ = android_dlopen_ext(info.libPath.c_str(), RTLD_NOW | RTLD_LOCAL, &ext);
-            if (handle_) break;
-            const char* e = dlerror();
-            if (e) lastNsErr = e;
-            APEX_LOGW("android_dlopen_ext ns(type=%llu) failed: %s", (unsigned long long)nsType, e ? e : "?");
-        }
-    }
-    if (!handle_ && vendorNs) {
-        android_dlextinfo ext{};
-        ext.flags = ANDROID_DLEXT_USE_NAMESPACE;
-        ext.library_namespace = vendorNs;
-        handle_ = android_dlopen_ext(info.libPath.c_str(), RTLD_NOW | RTLD_LOCAL, &ext);
-        if (!handle_) { const char* e = dlerror(); if (e) lastNsErr = e; }
-    }
-    if (dlAndroid) dlclose(dlAndroid);
-    }
-#endif
-    if (!handle_) {
-        handle_ = dlopen(info.libPath.c_str(), RTLD_NOW | RTLD_LOCAL);
-    }
-    if (!handle_) {
+    // Private copy of the system libvulkan.so with its HAL load redirected to our driver,
+    // so VK_KHR_surface / VK_KHR_android_surface / swapchain keep working.
+    setenv("PANVK_DEBUG", "startup", 1);
+    Dl_info self{};
+    if (!dladdr(reinterpret_cast<void*>(&CustomDriverLoader::driversRootDir), &self) || !self.dli_fname) {
         clearBootSentinel(filesDir);
-        const char* err = dlerror();
-        status_ = std::string("DLOPEN ERR: ") + (err ? err : "unknown");
-        APEX_LOGE("Failed to load custom Vulkan driver '%s': %s", info.name.c_str(), err ? err : "unknown");
+        status_ = "NO NATIVE LIB DIR";
         return false;
     }
-
-    // Standard Vulkan ICD entrypoints (Turnip, PanVK, RADV, PowerVR) or standard loader shim
-    auto fnIcdGipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(handle_, "vk_icdGetInstanceProcAddr"));
-    auto fnGipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(handle_, "vkGetInstanceProcAddr"));
-    customGipa_ = fnIcdGipa ? fnIcdGipa : fnGipa;
+    const std::string hookDir = fs::path(self.dli_fname).parent_path().string() + "/";
+    const std::string drvDir = info.dirPath + "/";
+    handle_ = adrenotools_open_libvulkan(RTLD_NOW | RTLD_LOCAL, ADRENOTOOLS_DRIVER_CUSTOM, nullptr,
+                                         hookDir.c_str(), drvDir.c_str(), info.libName.c_str(),
+                                         nullptr, nullptr);
+    customGipa_ = handle_ ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(handle_, "vkGetInstanceProcAddr")) : nullptr;
+    if (!customGipa_) {
+        const char* e = dlerror();
+        APEX_LOGE("adrenotools_open_libvulkan failed (hooks=%s driver=%s%s): %s",
+                  hookDir.c_str(), drvDir.c_str(), info.libName.c_str(), e ? e : "?");
+        close();
+        clearBootSentinel(filesDir);
+        status_ = "ADRENOTOOLS OPEN FAILED";
+        return false;
+    }
+#else
+    // Desktop test path: the driver library is used directly.
+    handle_ = dlopen(info.libPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (handle_) customGipa_ = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(handle_, "vk_icdGetInstanceProcAddr"));
     if (!customGipa_) {
         close();
         clearBootSentinel(filesDir);
-        status_ = dlsym(handle_, "HMI") ? "HAL-ONLY (HMI) — NEEDS LIBADRENOTOOLS" : "MISSING vkGetInstanceProcAddr";
-        APEX_LOGE("Custom driver '%s' exports neither vk_icdGetInstanceProcAddr nor vkGetInstanceProcAddr.", info.name.c_str());
+        status_ = "DLOPEN ERR";
         return false;
     }
-
-    // Optional ICD interface negotiation (Khronos ICD loader v1–v7)
-    using NegFn = VkResult (*)(uint32_t*);
-    auto fnNeg = reinterpret_cast<NegFn>(dlsym(handle_, "vk_icdNegotiateLoaderICDInterfaceVersion"));
-    if (fnNeg) {
-        uint32_t ver = 5;
-        fnNeg(&ver);
-        APEX_LOGI("Custom driver '%s' negotiated ICD interface v%u", info.name.c_str(), ver);
-    }
-
+#endif
     active_ = true;
     activeInfo_ = info;
     status_ = "CUSTOM: " + info.name;

@@ -32,6 +32,13 @@ bool VkContext::createInstanceCommon(const std::vector<const char*>& baseExts, b
     std::vector<const char*> exts = baseExts;
     std::vector<const char*> layers;
 
+    if (customGipa) {
+        volkInitializeCustom(customGipa);
+    } else if (volkInitialize() != VK_SUCCESS) {
+        APEX_LOGE("No system Vulkan loader");
+        return false;
+    }
+
     if (enableValidation) {
         uint32_t lc = 0;
         vkEnumerateInstanceLayerProperties(&lc, nullptr);
@@ -49,10 +56,9 @@ bool VkContext::createInstanceCommon(const std::vector<const char*>& baseExts, b
         }
     }
 
-    auto rootGipa = customGipa ? customGipa : vkGetInstanceProcAddr;
     uint32_t instVer = VK_API_VERSION_1_1;
     auto fnEnumVer = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
-        rootGipa(nullptr, "vkEnumerateInstanceVersion"));
+        vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
     if (fnEnumVer) fnEnumVer(&instVer);
     apiVersionUsed = (instVer >= VK_API_VERSION_1_2) ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1;
 
@@ -72,24 +78,21 @@ bool VkContext::createInstanceCommon(const std::vector<const char*>& baseExts, b
     ci.enabledLayerCount = static_cast<uint32_t>(layers.size());
     ci.ppEnabledLayerNames = layers.data();
 
-    VkResult r = VK_ERROR_INITIALIZATION_FAILED;
-    if (customGipa) {
-        auto fnCreate = reinterpret_cast<PFN_vkCreateInstance>(customGipa(nullptr, "vkCreateInstance"));
-        if (fnCreate) r = fnCreate(&ci, nullptr, &instance);
-        if (r != VK_SUCCESS) {
-            APEX_LOGW("Custom Vulkan driver vkCreateInstance failed (%d); falling back to SYSTEM VULKAN.", (int)r);
-            customGipa = nullptr;
-            customDriverActive = false;
-            customDriverStatus = "FALLBACK TO SYSTEM (INIT ERR)";
-        }
-    }
-    if (r != VK_SUCCESS) {
+    VkResult r = vkCreateInstance(&ci, nullptr, &instance);
+    if (r != VK_SUCCESS && customGipa) {
+        APEX_LOGW("Custom driver vkCreateInstance failed (%d); using SYSTEM VULKAN.", (int)r);
+        customGipa = nullptr;
+        customDriverActive = false;
+        customDriverStatus = "FALLBACK (INSTANCE ERR " + std::to_string((int)r) + ")";
+        if (volkInitialize() != VK_SUCCESS) return false;
         r = vkCreateInstance(&ci, nullptr, &instance);
     }
     if (r != VK_SUCCESS) {
         APEX_LOGE("vkCreateInstance failed: %d", (int)r);
         return false;
     }
+
+    volkLoadInstance(instance);
 
     if (hasValidation) {
         auto fn = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
@@ -323,6 +326,18 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
         fnGetProps2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
             vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2KHR"));
     }
+    if (fnGetProps2) {
+        VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &drv;
+        fnGetProps2(physicalDevice, &p2);
+        APEX_LOGI("Vulkan driver: %s | %s (id %d)", drv.driverName, drv.driverInfo, (int)drv.driverID);
+        // adrenotools silently loads the stock driver if the custom .so fails to load
+        if (customDriverActive && drv.driverID == VK_DRIVER_ID_ARM_PROPRIETARY) {
+            customDriverActive = false;
+            customDriverStatus = "FALLBACK (STOCK MALI LOADED, SEE logcat hook_impl)";
+        }
+    }
     if (apiVersionUsed >= VK_API_VERSION_1_1 && fnGetProps2) {
         VkPhysicalDeviceSubgroupProperties sgProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
         VkPhysicalDeviceProperties2 qSg{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
@@ -514,6 +529,7 @@ bool VkContext::pickDeviceAndCreate(bool needSurface) {
             displayTimingSupported = false;
         }
     }
+    volkLoadDevice(device);
     vkGetDeviceQueue(device, queueFamily, 0, &graphicsQueue);
     return true;
 }

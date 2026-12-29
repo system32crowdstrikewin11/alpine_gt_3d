@@ -508,24 +508,19 @@ static TrackSample substep(CarState& car, std::vector<SmokePuff>& smoke,
     float targetPitch = std::asin(clampf((sp.tan.x * nfX + sp.tan.z * nfZ) * sp.tan.y, -0.35f, 0.35f));
     float targetRoll = 0.0f;
     if (awayFromMain) {
-        float hC = track.getTerrainHeight(car.x, car.z, &q);
-        float hPx = track.getTerrainHeight(car.x + 1.8f, car.z);
-        float hNx = track.getTerrainHeight(car.x - 1.8f, car.z);
-        float hPz = track.getTerrainHeight(car.x, car.z + 1.8f);
-        float hNz = track.getTerrainHeight(car.x, car.z - 1.8f);
-        float hFL = track.getTerrainHeight(car.x - nrX * halfW * 0.8f + nfX * halfL * 0.65f, car.z - nrZ * halfW * 0.8f + nfZ * halfL * 0.65f);
-        float hFR = track.getTerrainHeight(car.x + nrX * halfW * 0.8f + nfX * halfL * 0.65f, car.z + nrZ * halfW * 0.8f + nfZ * halfL * 0.65f);
-        float hRL = track.getTerrainHeight(car.x - nrX * halfW * 0.8f - nfX * halfL * 0.65f, car.z - nrZ * halfW * 0.8f - nfZ * halfL * 0.65f);
-        float hRR = track.getTerrainHeight(car.x + nrX * halfW * 0.8f - nfX * halfL * 0.65f, car.z + nrZ * halfW * 0.8f - nfZ * halfL * 0.65f);
-        float hDiag = std::max(0.5f * (hFL + hRR), 0.5f * (hFR + hRL));
-        float hSupport = std::max(hC, hDiag) + 0.08f;
-        Vec3 tn = Vec3{hNx - hPx, 3.6f, hNz - hPz}.normalized();
-        // Allow shallow splash wading down to -0.58m below lake water level!
-        targetY = std::max(hSupport, kLakeY - 0.58f);
-        float slopeFwd = (tn.x * nfX + tn.z * nfZ);
-        float slopeRgt = (tn.x * nrX + tn.z * nrZ);
-        targetPitch = clampf(std::asin(clampf(-slopeFwd, -0.45f, 0.45f)), -0.35f, 0.35f);
-        targetRoll = clampf(std::asin(clampf(slopeRgt, -0.40f, 0.40f)), -0.28f, 0.28f);
+        const float ax = halfW * 0.87f, az = halfL * 0.62f; // wheel positions
+        auto wheelH = [&](float ox, float oz) {
+            return track.getTerrainHeight(car.x + nrX * ox + nfX * oz, car.z + nrZ * ox + nfZ * oz);
+        };
+        const float hFL = wheelH(-ax, az), hFR = wheelH(ax, az);
+        const float hRL = wheelH(-ax, -az), hRR = wheelH(ax, -az);
+        const float hC = track.getTerrainHeight(car.x, car.z, &q);
+        const float lift = onSubRoadNow ? 0.12f : 0.08f; // matches the sub-route mesh lift
+        // Shallow splash wading down to -0.58m below lake water level
+        targetY = std::max(std::max(hC, 0.25f * (hFL + hFR + hRL + hRR)) + lift, kLakeY - 0.58f);
+        targetPitch = clampf(std::atan(0.5f * ((hFL + hFR) - (hRL + hRR)) / (2.0f * az)), -0.35f, 0.35f);
+        // +roll raises the car's local +X (the nr side)
+        targetRoll = clampf(std::atan(0.5f * ((hFR + hRR) - (hFL + hRL)) / (2.0f * ax)), -0.28f, 0.28f);
     }
     car.y = expLerp(car.y, targetY, 20.0f, dt);
     car.waterSimTime += dt;

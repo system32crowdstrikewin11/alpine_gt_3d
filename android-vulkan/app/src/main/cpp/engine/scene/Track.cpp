@@ -255,14 +255,14 @@ float TrackData::getTerrainHeight(float x, float z, const TrackQuery* nearestPre
     float h = getTerrainHeightBase(x, z, nearestPre);
     if (!subRoutes) return h;
     SubRouteHit sr = querySubRoute(x, z);
-    if (!sr.valid || sr.dist > sr.halfW + 15.0f) return h;
+    if (!sr.valid || sr.dist > sr.halfW + 27.0f) return h;
     // Seamlessly blend sub-route roadbed right up to the main highway edge (zero step drop!)
     TrackQuery q = nearestPre ? *nearestPre : queryNearest(x, z);
     if (q.dist < kRoadHalfW + 0.4f) return h;
     float mainFade = clampf((q.dist - (kRoadHalfW + 0.4f)) / 6.0f, 0.0f, 1.0f);
-    float roadW = (sr.dist <= sr.halfW + 1.4f)
+    float roadW = (sr.dist <= sr.halfW + 13.0f)
         ? 1.0f
-        : (1.0f - clampf((sr.dist - (sr.halfW + 1.4f)) / 13.6f, 0.0f, 1.0f));
+        : (1.0f - clampf((sr.dist - (sr.halfW + 13.0f)) / 14.0f, 0.0f, 1.0f));
     roadW = roadW * roadW * (3.0f - 2.0f * roadW) * mainFade;
     return h + (sr.y - h) * roadW;
 }
