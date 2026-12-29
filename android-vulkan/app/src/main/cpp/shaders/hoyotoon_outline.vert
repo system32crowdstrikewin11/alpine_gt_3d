@@ -120,6 +120,8 @@ vec3 applySkinnedAnim(vec3 p, vec3 colWeights, float phase, float amp, float t) 
 }
 
 void main() {
+    // Never draw inverted-hull black outlines around eye/pupil meshes (bone 12)!
+    if (aCol.r > 0.72) { vUv = aUv; vPartId = pc.uFlags.x; gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
     vec3 animPos = applySkinnedAnim(aPos, aCol, pc.uFlakeRough.w, pc.uEmissiveCC.w, g.uCamPosTime.w);
     vec4 wp = pc.uModel * vec4(animPos, 1.0);
     vec3 wn = normalize(mat3(pc.uModel) * aNorm);

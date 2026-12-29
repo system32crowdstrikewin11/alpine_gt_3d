@@ -747,7 +747,18 @@ bool VkContext::createSwapchainObjects(uint32_t w, uint32_t h) {
     sci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
         ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
     sci.compositeAlpha = compAlpha;
-    sci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    // Prefer MAILBOX_KHR (triple-buffered non-blocking VSync) so 35-58 FPS NEVER snaps down to 30/20 FPS!
+    VkPresentModeKHR chosenPresent = VK_PRESENT_MODE_FIFO_KHR;
+    uint32_t pmCnt = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &pmCnt, nullptr);
+    if (pmCnt > 0) {
+        std::vector<VkPresentModeKHR> pms(pmCnt);
+        vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &pmCnt, pms.data());
+        for (auto pm : pms) {
+            if (pm == VK_PRESENT_MODE_MAILBOX_KHR) { chosenPresent = pm; break; }
+        }
+    }
+    sci.presentMode = chosenPresent;
     sci.clipped = VK_TRUE;
 
     VkResult r = vkCreateSwapchainKHR(device, &sci, nullptr, &swapchain);

@@ -1875,7 +1875,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     Mat4 cProj = Mat4::perspectiveVK(kPi * 0.5f, 1.0f, 0.4f, 1500.0f);
     Vec3 cEye = (rs.jet && rs.jet->active) ? Vec3{rs.jet->x, rs.jet->y + 2.2f, rs.jet->z} : Vec3{car.x, car.y + 1.15f, car.z};
     int cubeStride = (rs.potatoMode || rtHwActive) ? 16 : (rs.quality == 2 ? 5 : (rs.quality == 1 ? 8 : 10));
-    int startF = cubeDirty_ ? 0 : (frameCount_ % cubeStride == 0 ? cubeCursor_ : -1);
+    int startF = cubeDirty_ ? 0 : ((!rs.potatoMode && frameCount_ % cubeStride == 0) ? cubeCursor_ : -1);
     int endF = cubeDirty_ ? 6 : (startF >= 0 ? startF + 1 : -1);
     if (startF >= 0) {
         for (int f = startF; f < endF; ++f) {
