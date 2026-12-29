@@ -1904,10 +1904,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeShadow_);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plShadow_, 0, 1, &dsUboMain_[vk.frameIdx], 0, nullptr);
         vkCmdPushConstants(cmd, plShadow_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
-        bindAndDrawMesh(cmd, world.roadMesh);
-        bindAndDrawMesh(cmd, world.jungleRoadMesh);
-        bindAndDrawMesh(cmd, world.airportRunwayMesh);
-        bindAndDrawMesh(cmd, world.airportApronMesh);
+        // Flat roads/runways never cast shadows (saves huge Mali vertex/tiler cost!)
         bindAndDrawMesh(cmd, world.concMesh);
         bindAndDrawMesh(cmd, world.cityPlazaMesh);
         bindAndDrawMesh(cmd, world.cityFacadeMesh);
@@ -1934,7 +1931,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         if (rs.player && rs.player->active && !rs.player->firstPerson) {
             recordDrawDriver(cmd, plShadow_, dsUboMain_[vk.frameIdx], cm, *rs.player, rs, true, false);
         }
-        if (rs.jet && rs.jet->spawned) {
+        if (rs.jet && rs.jet->spawned && std::hypot(rs.jet->x - car.x, rs.jet->z - car.z) < 95.0f) {
             recordDrawJet(cmd, plShadow_, jm, *rs.jet, true);
         }
         if (remotePeers) {
@@ -1970,6 +1967,8 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
 
     // ---- PASS 3: G-BUFFER (full reflectivity masks + depth for SSAO, RT, Motion Blur, VolFog!) ----
     beginRp(rpGbuf_, fbGbuf_, W_, H_, {0.5f,0.5f,1.0f,0.0f}, true, true);
+    const bool needGbuf = !rs.potatoMode && (rs.aoOn || activeRtMode > 0 || rs.ssrOn || rs.volFogOn || (useUp || useFg) || (rs.motionBlur > 0.02f));
+    if (needGbuf) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeGbuf_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plGbuf_, 0, 1, &dsUboMain_[vk.frameIdx], 0, nullptr);
     shPc.uEmissiveCC.w = 0.0f;
@@ -2012,7 +2011,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     if (rs.player && rs.player->active && !rs.player->firstPerson) {
         recordDrawDriver(cmd, plGbuf_, dsUboMain_[vk.frameIdx], cm, *rs.player, rs, true, false);
     }
-    if (rs.jet && rs.jet->spawned) {
+    if (rs.jet && rs.jet->spawned && std::hypot(rs.jet->x - rs.camPos.x, rs.jet->z - rs.camPos.z) < 360.0f) {
         recordDrawJet(cmd, plGbuf_, jm, *rs.jet, true);
     }
     for (const auto& tc : traffic) {
@@ -2028,7 +2027,8 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeGbufInst_);
     shPc.uEmissiveCC.w = 0.0f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
-    recordDrawForestCulled(cmd, forest, cullFrustum, rs.camPos, false, false, false, pipeGbufInst_, VK_NULL_HANDLE, plGbuf_, false, rs.drawDistScale, 0.0f);
+    // Skip high-count forest trees in G-Buffer (huge Mali tiler win!)
+    }
     vkCmdEndRenderPass(cmd);
     gbufDepth_.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
@@ -2059,8 +2059,8 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdEndRenderPass(cmd);
     }
 
-    // ---- PASS 3b: HALF-RES PLANAR WATER REFLECTION ----
-    if (needPlanar) {
+    // ---- PASS 3b: HALF-RES PLANAR WATER REFLECTION (2-frame amortized for 2x water FPS!) ----
+    if (needPlanar && ((frameCount_ & 1u) == 0u || frameCount_ < 3u || cubeDirty_)) {
         beginRp(rpRefl_, fbRefl_, reflW_, reflH_, {tod.fogColor, 1.0f}, true, true);
         recordDrawWorld(cmd, dsUboRefl_[vk.frameIdx], vk.frameIdx, world, forest, cm, jm, customCar, fit, car, rs, traffic, matCar, reflFrustum, false, true, false, remotePeers);
         vkCmdEndRenderPass(cmd);

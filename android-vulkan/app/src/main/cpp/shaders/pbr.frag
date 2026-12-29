@@ -529,7 +529,41 @@ void main() {
         float rockNWeight = clamp(max(rockMask, max(shoreMask * 0.55, snowElev * 0.65)) * (1.0 - snowMask * 0.28) * detFade, 0.0, 1.0);
         N = normalize(mix(meadowN, triNormal, rockNWeight));
 
-        vec3 gravel = vec3(0.38, 0.36, 0.31) * (0.72 + 0.42 * gTex1.r) * mix(1.0, 0.55, wetMask);
+        // ---- PHASE B BIOMES: Blooming Golden Mustard Fields, Terraced Paddy Fields & Sandy Beach ----
+        float flatGround = smoothstep(0.82, 0.94, slope) * smoothstep(2.8, 7.5, h) * smoothstep(56.0, 32.0, h);
+        // 1) Blooming Golden Mustard Flower Fields (sunlit eastern & northern valley meadows!)
+        float mustardZone = smoothstep(10.0, 55.0, vWPos.x) * smoothstep(280.0, 220.0, vWPos.x)
+                          * smoothstep(-210.0, -160.0, vWPos.z) * smoothstep(130.0, 80.0, vWPos.z);
+        float mustardPatch = smoothstep(0.32, 0.62, macro * 0.65 + meadowVar * 0.35);
+        float mustardMask = flatGround * mustardZone * mustardPatch * (1.0 - rockMask);
+        if (mustardMask > 0.01) {
+            float sway = sin(vWPos.x * 0.28 + vWPos.z * 0.19 + g.uCamPosTime.w * 2.4) * 0.5 + 0.5;
+            float petalSparkle = smoothstep(0.30, 0.72, detailN * 0.65 + meadowVar * 0.35);
+            vec3 mustardStem = vec3(0.14, 0.26, 0.05);
+            vec3 mustardGold = mix(vec3(0.82, 0.60, 0.02), vec3(1.02, 0.82, 0.06), sway * 0.55 + petalSparkle * 0.45);
+            grassCol = mix(grassCol, mix(mustardStem, mustardGold, 0.42 + 0.56 * petalSparkle), mustardMask * 0.92);
+        }
+
+        // 2) Water-Logged Green Terraced Paddy Fields (western valley & river flats!)
+        float paddyZone = smoothstep(-245.0, -195.0, vWPos.x) * smoothstep(35.0, -15.0, vWPos.x)
+                        * smoothstep(-150.0, -95.0, vWPos.z) * smoothstep(195.0, 145.0, vWPos.z);
+        float paddyMask = flatGround * paddyZone * (1.0 - rockMask) * (1.0 - mustardMask);
+        float paddyWet = 0.0;
+        if (paddyMask > 0.01) {
+            float stepPhase = fract(h * 0.42 + (macro - 0.5) * 0.35);
+            float bund = smoothstep(0.86, 0.94, stepPhase) + smoothstep(0.10, 0.02, stepPhase);
+            float rows = 0.5 + 0.5 * sin(vWPos.x * 2.6 + vWPos.z * 0.9);
+            vec3 riceShoot = mix(vec3(0.09, 0.34, 0.06), vec3(0.24, 0.56, 0.10), rows * 0.65 + meadowVar * 0.35);
+            vec3 mudBund   = vec3(0.20, 0.16, 0.11);
+            grassCol = mix(grassCol, mix(riceShoot, mudBund, clamp(bund, 0.0, 0.85)), paddyMask * 0.92);
+            paddyWet = paddyMask * (1.0 - clamp(bund, 0.0, 1.0)) * 0.78;
+        }
+
+        // 3) Golden Sandy Beach along the Alpine Lake bay shoreline!
+        float lakeD = length((vWPos.xz - vec2(-135.0, 365.0)) / vec2(275.0, 220.0));
+        float beachZone = smoothstep(1.32, 0.96, lakeD);
+        vec3 beachSand = vec3(0.68, 0.58, 0.39) * (0.84 + 0.28 * gTex1.r) * mix(1.0, 0.52, wetMask);
+        vec3 gravel = mix(vec3(0.38, 0.36, 0.31) * (0.72 + 0.42 * gTex1.r) * mix(1.0, 0.55, wetMask), beachSand, beachZone);
         vec3 alpineSnow = vec3(0.84, 0.88, 0.94) * (0.86 + 0.18 * detailN);
 
         albedo = mix(grassCol, gravel, shoreMask * 0.82);
@@ -538,7 +572,7 @@ void main() {
         albedo *= vCol;
 
         rough = mix(mix(0.94, 0.80, meadowVar), 0.74, rockMask);
-        rough = mix(rough, 0.24, wetMask * (1.0 - rockMask * 0.35));
+        rough = mix(rough, 0.16, max(wetMask * (1.0 - rockMask * 0.35), paddyWet));
         rough = mix(rough, 0.52, snowMask);
         metal = 0.0;
         clearcoat = 0.0;

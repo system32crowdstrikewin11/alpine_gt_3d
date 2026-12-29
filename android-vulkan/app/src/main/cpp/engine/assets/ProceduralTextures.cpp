@@ -1071,7 +1071,16 @@ GpuImage buildSatelliteMap(VkContext& vk, const TrackData& track) {
                     float snowM = clampf((h - 118.0f) / 60.0f, 0.0f, 1.0f) * clampf((n.y - 0.55f) * 3.0f, 0.0f, 1.0f);
                     col = Vec3::lerp(col, {0.86f, 0.90f, 0.96f}, snowM);
                     // Shore sand rim around lake/river
-                    if (h < kLakeY + 2.4f) col = Vec3::lerp({0.46f, 0.43f, 0.34f}, col, clampf((h - kLakeY) / 2.4f, 0.0f, 1.0f));
+                    // Blooming Mustard Fields (gold), Terraced Paddy Fields (vibrant emerald) & Sandy Beach on Satellite Map!
+                    if (slope < 0.16f && h > 3.0f && h < 52.0f) {
+                        if (wx > 20.0f && wx < 260.0f && wz > -195.0f && wz < 115.0f) {
+                            col = Vec3::lerp(col, {0.82f, 0.68f, 0.12f}, 0.78f); // mustardSat
+                        } else if (wx > -230.0f && wx < 20.0f && wz > -135.0f && wz < 180.0f) {
+                            float stepShade = 0.85f + 0.15f * std::sin(h * 2.4f);
+                            col = Vec3::lerp(col, {0.16f * stepShade, 0.48f * stepShade, 0.14f * stepShade}, 0.82f);
+                        }
+                    }
+                    if (h < kLakeY + 3.2f) col = Vec3::lerp({0.74f, 0.66f, 0.46f}, col, clampf((h - kLakeY) / 3.2f, 0.0f, 1.0f));
                 }
 
                 // Apex City rooftops & Airport apron footprint

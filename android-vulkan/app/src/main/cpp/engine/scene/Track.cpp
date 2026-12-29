@@ -977,6 +977,44 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track, const Platfo
                 placeAlong(mApt, f + 0.018f, 1.0f, 36.0f, -kPi * 0.5f, 1.08f);
             }
         }
+        // ---- ALPINE_WATERFALL_AND_RAMPS: 6 Stunt Jump Ramps + Cascading Cliff Waterfall ----
+        // 1) 6 Approachable Stunt Jump Ramps placed cleanly on wide scenic road shoulders!
+        for (float rf : {0.075f, 0.195f, 0.365f, 0.515f, 0.775f, 0.885f}) {
+            TrackSample sp = track.sampleAtS(rf * track.totalLen);
+            if (sp.isAnyBridge || sp.isTunnel) continue;
+            Vec3 baseP = sp.pos + sp.right * (kRoadHalfW + 2.8f);
+            float gy = track.getTerrainHeight(baseP.x, baseP.z);
+            if (gy < kLakeY + 0.6f) continue;
+            baseP.y = std::max(gy, sp.pos.y) + 0.05f;
+            Vec3 rFwd = sp.tan;
+            Vec3 rUp  = Vec3{0.0f, 1.0f, 0.0f};
+            // Sloped 18-degree launch deck + steel support truss + glowing amber edge strips!
+            Vec3 tiltFwd = (rFwd * 0.951f + rUp * 0.309f).normalized();
+            Vec3 tiltUp  = Vec3::cross(sp.right, tiltFwd).normalized();
+            if (tiltUp.y < 0.0f) tiltUp = tiltUp * -1.0f;
+            Vec3 deckC = baseP + rFwd * 5.0f + Vec3{0.0f, 1.45f, 0.0f};
+            addOBB(propsG, deckC, sp.right, tiltUp, tiltFwd, 2.5f, 0.18f, 5.2f, {0.26f, 0.28f, 0.32f});
+            addOBB(propsG, baseP + rFwd * 9.2f + Vec3{0.0f, 1.45f, 0.0f}, sp.right, rUp, rFwd, 2.4f, 1.45f, 0.45f, {0.42f, 0.36f, 0.28f});
+            addOBB(glowG,  deckC + sp.right * 2.45f + tiltUp * 0.20f, sp.right, tiltUp, tiltFwd, 0.12f, 0.08f, 5.1f, {1.1f, 0.72f, 0.12f});
+            addOBB(glowG,  deckC - sp.right * 2.45f + tiltUp * 0.20f, sp.right, tiltUp, tiltFwd, 0.12f, 0.08f, 5.1f, {1.1f, 0.72f, 0.12f});
+        }
+        // 2) Dramatic Cascading Alpine Waterfall pouring down cliff face into River headwaters!
+        {
+            float wfX = 565.0f;
+            float wfZ = riverCenterZ(wfX) - 22.0f;
+            float wfBaseY = kLakeY + 0.2f;
+            float wfH = 34.0f;
+            Vec3 wRight{1,0,0}, wUp{0,1,0}, wFwd{0,0,1};
+            // Dark wet granite cliff backing behind waterfall
+            addOBB(propsG, {wfX, wfBaseY + wfH * 0.5f, wfZ - 3.6f}, wRight, wUp, wFwd, 12.0f, wfH * 0.55f, 4.5f, {0.22f, 0.24f, 0.26f});
+            addOBB(propsG, {wfX - 11.5f, wfBaseY + wfH * 0.42f, wfZ - 1.2f}, wRight, wUp, wFwd, 4.8f, wfH * 0.45f, 3.8f, {0.26f, 0.27f, 0.28f});
+            addOBB(propsG, {wfX + 11.5f, wfBaseY + wfH * 0.42f, wfZ - 1.2f}, wRight, wUp, wFwd, 4.8f, wfH * 0.45f, 3.8f, {0.26f, 0.27f, 0.28f});
+            // Multi-ribbon luminous cascading white-cyan water falls + foamy plunge pool mist!
+            addOBB(glowG,  {wfX, wfBaseY + wfH * 0.5f, wfZ + 0.6f}, wRight, wUp, wFwd, 6.2f, wfH * 0.50f, 0.55f, {0.82f, 0.96f, 1.05f});
+            addOBB(glowG,  {wfX - 3.2f, wfBaseY + wfH * 0.48f, wfZ + 1.15f}, wRight, wUp, wFwd, 1.8f, wfH * 0.48f, 0.35f, {0.98f, 1.02f, 1.12f});
+            addOBB(glowG,  {wfX + 3.4f, wfBaseY + wfH * 0.46f, wfZ + 1.15f}, wRight, wUp, wFwd, 1.6f, wfH * 0.46f, 0.35f, {0.95f, 1.02f, 1.10f});
+            addOBB(glowG,  {wfX, wfBaseY + 1.2f, wfZ + 3.2f}, wRight, wUp, wFwd, 9.5f, 1.2f, 4.2f, {0.88f, 0.96f, 1.04f});
+        }
         if (!propsG.data.indices.empty()) {
             APEX_LOGI("Placed real 3D buildings (%zu tris combined)", propsG.data.indices.size()/3);
         }
