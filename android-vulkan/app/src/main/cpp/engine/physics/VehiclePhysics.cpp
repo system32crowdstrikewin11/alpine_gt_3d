@@ -6,6 +6,26 @@
 
 namespace apex {
 
+
+static std::string computeOpenWorldLandmark(const TrackData& track, float x, float y, float z) {
+    TrackQuery lq = track.queryNearest(x, z);
+    if (lq.dist > kRoadHalfW + 24.0f) {
+        SubRouteHit lsr = track.querySubRoute(x, z);
+        bool onSub = lsr.valid && (lsr.dist <= lsr.halfW + 1.2f);
+        float radDist = std::hypot(x, z);
+        float ox = x + std::sin(z * 0.015f) * 48.0f;
+        float oz = z + std::cos(x * 0.015f) * 48.0f;
+        if (radDist > 760.0f) return (y > 75.0f) ? "SNOW MOUNTAIN RING" : "OUTER ALPINE RING";
+        if (ox > 20.0f && ox < 270.0f && oz > -195.0f && oz < 120.0f) return "MUSTARD FIELDS";
+        if (ox > -235.0f && ox < 20.0f && oz > -140.0f && oz < 180.0f) return "PADDY TERRACES";
+        if (std::hypot(x + 135.0f, z - 365.0f) < 260.0f) return "ALPINE LAKE BEACH";
+        if (x > 420.0f && z > 220.0f) return "WATERFALL VALLEY";
+        if (onSub) return lsr.isDirt ? "VALLEY DIRT TRAIL" : "VALLEY CROSSROAD";
+        return (y > 68.0f) ? "HIGH ALPINE PEAKS" : "ALPINE BACKCOUNTRY";
+    }
+    return track.getLandmarkName(lq.sample.frac);
+}
+
 const TuningParams kPresetStock   = {295, 32, 1.65f, 1.0f, 38, 2.05f,  8.4f, 1.0f, 0.032f, 1.0f, 1.0f};
 const TuningParams kPresetDrift   = {275, 36, 1.55f, 1.4f, 34, 2.60f,  5.2f, 2.6f, 0.034f, 1.25f, 1.12f};
 const TuningParams kPresetHyper   = {450, 54, 2.15f, 1.5f, 52, 2.25f, 10.6f, 0.9f, 0.018f, 0.72f, 1.32f};
@@ -842,19 +862,8 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
         float fracG = clampf((absKmh - prevTop) / std::max(curTop - prevTop, 1.0f), 0.0f, 1.0f);
         float targetRpm = car.speed < 1.5f ? 900.0f : (2400.0f + fracG * 5800.0f + (wantBoost ? 450.0f : 0.0f));
         car.rpm = expLerp(car.rpm, targetRpm, 11.0f, totDt);
-    if (std::hypot(car.x - sp.pos.x, car.z - sp.pos.z) > kRoadHalfW + 24.0f) {
-        float radDist = std::hypot(car.x, car.z);
-        float ox = car.x + std::sin(car.z * 0.015f) * 48.0f;
-        float oz = car.z + std::cos(car.x * 0.015f) * 48.0f;
-        if (radDist > 760.0f) car.landmark = (car.y > 75.0f) ? "SNOW MOUNTAIN RING" : "OUTER ALPINE RING";
-        else if (ox > 20.0f && ox < 270.0f && oz > -195.0f && oz < 120.0f) car.landmark = "MUSTARD FIELDS";
-        else if (ox > -235.0f && ox < 20.0f && oz > -140.0f && oz < 180.0f) car.landmark = "PADDY TERRACES";
-        else if (std::hypot(car.x + 135.0f, car.z - 365.0f) < 260.0f) car.landmark = "ALPINE LAKE BEACH";
-        else if (car.x > 420.0f && car.z > 220.0f) car.landmark = "WATERFALL VALLEY";
-        else if (onSubRoadNow) car.landmark = srNow.isDirt ? "VALLEY DIRT TRAIL" : "VALLEY CROSSROAD";
-        else car.landmark = (car.y > 68.0f) ? "HIGH ALPINE PEAKS" : "ALPINE BACKCOUNTRY";
-    } else {
-        car.landmark = track.getLandmarkName(sp.frac);
+    car.landmark = computeOpenWorldLandmark(track, car.x, car.y, car.z); else {
+        car.landmark = computeOpenWorldLandmark(track, car.x, car.y, car.z);
     }
     }
 }

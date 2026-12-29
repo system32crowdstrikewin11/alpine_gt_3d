@@ -59,7 +59,6 @@ std::string VkContext::exportVulkanProfileJson() const {
     vkGetPhysicalDeviceProperties(physicalDevice, &p);
     const uint32_t apiMaj = VK_VERSION_MAJOR(p.apiVersion);
     const uint32_t apiMin = VK_VERSION_MINOR(p.apiVersion);
-    const bool has11 = (apiMaj > 1) || (apiMin >= 1);
     const bool has12 = (apiMaj > 1) || (apiMin >= 2);
     const bool has13 = (apiMaj > 1) || (apiMin >= 3);
 

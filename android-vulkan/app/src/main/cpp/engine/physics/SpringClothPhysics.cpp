@@ -19,7 +19,6 @@ CharSpringOutput SpringClothSolver::step(float dt, float timeSec, Vec3 worldPos,
 
     // Compute world velocity, acceleration & angular turn velocity
     Vec3 vel = (worldPos - prevPos_) * (1.0f / cdt);
-    Vec3 acc = (vel - prevVel_) * (1.0f / cdt);
     float dyaw = yaw - prevYaw_;
     while (dyaw >  kPi) dyaw -= kTwoPi;
     while (dyaw < -kPi) dyaw += kTwoPi;
@@ -32,9 +31,6 @@ CharSpringOutput SpringClothSolver::step(float dt, float timeSec, Vec3 worldPos,
     float sy = std::sin(yaw), cy = std::cos(yaw);
     float localVelZ = vel.x * sy + vel.z * cy;
     float localVelX = vel.x * cy - vel.z * sy;
-    float localAccZ = std::clamp(acc.x * sy + acc.z * cy, -18.0f, 18.0f);
-    float localAccX = std::clamp(acc.x * cy - acc.z * sy, -18.0f, 18.0f);
-    float localAccY = std::clamp(acc.y, -24.0f, 24.0f);
 
     // Gentle alpine ambient breeze (non-chaotic)
     float windX = std::sin(timeSec * 1.45f) * 0.018f + std::sin(timeSec * 3.1f) * 0.007f;
