@@ -121,7 +121,7 @@ struct HudSnapshot {
     bool vrrOn = false;        // Optional
     int gradeMode = 0;         // 0=CINEMA, 1=VIVID, 2=NOIR, 3=CLEAN
     bool vxgiReady = false;
-    bool vxgiOn = true;
+    bool vxgiOn = false;
     bool astcActive = false;
     std::string texFormatLabel = "RGBA8";
     int texCodecPref = 0;

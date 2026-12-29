@@ -131,11 +131,13 @@ float computeShadowPCF(vec3 wPos, vec3 N, vec3 sunDir, float NdotL, float distCa
         vec2(-0.31, -0.95), vec2(0.59, -0.81), vec2(1.75, -0.45),
         vec2(-1.62, -0.78), vec2(0.45, 1.75), vec2(-0.92, 1.54)
     );
+    int nTaps = (g.uRtParams.z > 1.5) ? 9 : 4;
     float sh = 0.0;
     for (int i = 0; i < 9; ++i) {
+        if (i >= nTaps) break;
         sh += (p.z - bias > texture(uShadowMap, p.xy + (rot * taps[i]) * ts).r) ? 0.0 : 1.0;
     }
-    return mix(sh / 9.0, 1.0, smoothstep(38.0, 64.0, distCam));
+    return mix(sh / float(nTaps), 1.0, smoothstep(38.0, 64.0, distCam));
 }
 
 // Exact port of WebGL2 INST_FS (alpine_gt_3d_v2.html:2017-2154)

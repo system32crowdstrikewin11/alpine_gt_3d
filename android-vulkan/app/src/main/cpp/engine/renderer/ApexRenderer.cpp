@@ -510,15 +510,17 @@ void ApexRenderer::createTargets(VkContext& vk, uint32_t outW, uint32_t outH, in
     outH_ = std::max(outH, 64u);
     float fScale = clampf(resScale, 0.50f, 1.00f);
     if (upMode == 0 && resScale >= 0.999f) {
-        fScale = (quality == 0) ? 0.80f : (quality == 1 ? 0.95f : 1.00f);
+        // Smart mobile cap: keeps native 2712x1220 screens at crisp 540p/720p/900p internal 3D while UI stays native!
+        float maxH = (quality == 0) ? 540.0f : (quality == 1 ? 720.0f : 900.0f);
+        fScale = clampf(std::min(1.0f, maxH / std::max((float)outH_, 1.0f)), 0.50f, 1.00f);
     }
     W_ = std::max((uint32_t)std::round(outW_ * fScale), 64u);
     H_ = std::max((uint32_t)std::round(outH_ * fScale), 64u);
     uint32_t arDiv = halfResAoRefl ? 2u : 1u;
     aoW_ = std::max(W_ / arDiv, 32u); aoH_ = std::max(H_ / arDiv, 32u);
     reflW_ = std::max(W_ / arDiv, 32u); reflH_ = std::max(H_ / arDiv, 32u);
-    cloudW_ = std::max(W_ / (quality >= 2 ? 2u : 3u), 32u);
-    cloudH_ = std::max(H_ / (quality >= 2 ? 2u : 3u), 32u);
+    cloudW_ = std::max(W_ / (quality >= 2 ? 3u : 4u), 32u);
+    cloudH_ = std::max(H_ / (quality >= 2 ? 3u : 4u), 32u);
     bW_ = std::max(outW_ / 4, 32u); bH_ = std::max(outH_ / 4, 32u);
     b2W_ = std::max(outW_ / 8, 16u); b2H_ = std::max(outH_ / 8, 16u);
     smapSz_ = quality >= 2 ? 2048u : (quality == 1 ? 1536u : 1024u);
@@ -955,8 +957,8 @@ void ApexRenderer::fillGlobalUBO(GlobalUBO& u, const RenderState& rs, const Mat4
     u.uInvScreenFlags = {1.0f / W_, 1.0f / H_, 1.0f / smapSz_, (rs.aoOn && !isCube && !clipEnabled) ? 1.0f : 0.0f};
     float smallTaps = rs.quality == 2 ? 12.0f : (rs.quality == 1 ? 10.0f : 8.0f);
     float bigTaps   = rs.quality == 2 ? 12.0f : (rs.quality == 1 ? 8.0f  : 6.0f);
-    float cSteps    = rs.quality == 2 ? 28.0f : (rs.quality == 1 ? 18.0f : 12.0f);
-    float vSteps    = rs.quality == 2 ? 20.0f : (rs.quality == 1 ? 14.0f : 9.0f);
+    float cSteps    = rs.quality == 2 ? 20.0f : (rs.quality == 1 ? 14.0f : 10.0f);
+    float vSteps    = rs.quality == 2 ? 14.0f : (rs.quality == 1 ? 9.0f  : 6.0f);
     u.uRenderFlags = {isCube ? 1.0f : 0.0f, usePlanar ? 1.0f : 0.0f, clipEnabled ? 1.0f : 0.0f, smallTaps};
     u.uQualityParams = {bigTaps, cSteps, vSteps, rs.quality == 2 ? 4.0f : 3.0f};
     u.uScreenBlur = {(float)aoW_, (float)aoH_, 0.0f, 0.0f};
@@ -1097,7 +1099,13 @@ void ApexRenderer::recordDrawForestCulled(VkCommandBuffer cmd, const ForestMeshe
     float maxTreeD = (isShadow ? 140.0f : (isCube ? 320.0f : 680.0f)) * dMul;
     // Skip pine/broad trunk draws beyond LOD2 threshold because cross-card impostors carry full silhouette!
     drawChunkList(forest.pineChunks, forest.pineTrunk, &forest.pineTrunkLod1, &forest.pineLod2, 1, maxTreeD, kLod1Dist, kLod2Dist, true);
-    drawChunkList(forest.pineChunks, forest.pineCrown, &forest.pineCrownLod1, &forest.pineLod2, 0, maxTreeD, kLod1Dist, kLod2Dist, false);
+    if (pipeGrass && !isShadow && !isCube && !isRefl) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeGrass);
+        drawChunkList(forest.pineChunks, forest.pineCrown, &forest.pineCrownLod1, &forest.pineLod2, 3, maxTreeD, kLod1Dist, kLod2Dist, false);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeStd);
+    } else {
+        drawChunkList(forest.pineChunks, forest.pineCrown, &forest.pineCrownLod1, &forest.pineLod2, isShadow ? 0 : 3, maxTreeD, kLod1Dist, kLod2Dist, false);
+    }
     drawChunkList(forest.broadChunks, forest.broadTrunk, &forest.broadTrunkLod1, &forest.broadLod2, 1, maxTreeD, kLod1Dist, kLod2Dist, true);
     if (pipeGrass && !isShadow && !isCube && !isRefl) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeGrass);
@@ -1671,9 +1679,9 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     float lakeDx = kLakeCX - rs.camPos.x, lakeDz = kLakeCZ - rs.camPos.z;
     float lakeDist = std::hypot(lakeDx, lakeDz);
     bool facingLake = (lakeDist < 220.0f) || ((camFwd.x * lakeDx + camFwd.z * lakeDz) / std::max(lakeDist, 1.0f) > -0.35f);
-    bool nearLake = (lakeDist < 540.0f) && facingLake;
-    bool nearRiver = (rs.camPos.x > 60.0f && rs.camPos.x < 810.0f &&
-                      std::fabs(rs.camPos.z - riverCenterZ(rs.camPos.x)) < 240.0f);
+    bool nearLake = (lakeDist < 280.0f) && facingLake;
+    bool nearRiver = (rs.camPos.x > 100.0f && rs.camPos.x < 760.0f &&
+                      std::fabs(rs.camPos.z - riverCenterZ(rs.camPos.x)) < 130.0f);
     bool needPlanar = rs.waterReflOn && !rs.potatoMode && (rs.camPos.y > kLakeY + 0.05f) && (nearLake || nearRiver) && (!rtHwActive || nearRiver || lakeDist < 340.0f);
 
     if (rs.potatoMode) {
@@ -1845,7 +1853,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     };
     Mat4 cProj = Mat4::perspectiveVK(kPi * 0.5f, 1.0f, 0.4f, 1500.0f);
     Vec3 cEye = (rs.jet && rs.jet->active) ? Vec3{rs.jet->x, rs.jet->y + 2.2f, rs.jet->z} : Vec3{car.x, car.y + 1.15f, car.z};
-    int cubeStride = rs.potatoMode ? 12 : (rs.quality == 2 ? 2 : (rs.quality == 1 ? 3 : 4));
+    int cubeStride = (rs.potatoMode || rtHwActive) ? 16 : (rs.quality == 2 ? 5 : (rs.quality == 1 ? 8 : 10));
     int startF = cubeDirty_ ? 0 : (frameCount_ % cubeStride == 0 ? cubeCursor_ : -1);
     int endF = cubeDirty_ ? 6 : (startF >= 0 ? startF + 1 : -1);
     if (startF >= 0) {

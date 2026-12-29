@@ -61,7 +61,7 @@ struct RenderState {
     bool halfResAoRefl = true; // Optional half-res AO & reflection/PT passes (enabled by default!)
     bool vrsOn = false;        // Optional foveated VRS (VK_KHR_fragment_shading_rate)
     int gradeMode = 0;         // 0=CINEMA, 1=VIVID, 2=NOIR, 3=CLEAN
-    bool vxgiOn = true;        // Real 3D Voxel Lighting / Radiance Clipmap
+    bool vxgiOn = false;       // Real 3D Voxel Lighting / Radiance Clipmap
     bool shadowOn = true;
     bool bloomOn = true;
     bool volFogOn = true;

@@ -766,7 +766,7 @@ CarMeshes buildVehicleMeshes(VkContext& vk, const PlatformIO* io) {
                         }
                         md.indices.resize(ic);
                         std::memcpy(md.indices.data(), cb.data() + off + vb, ib);
-                        *dst[pi] = vk.uploadMesh(md, false);
+                        *dst[pi] = vk.uploadMesh(md, vk.rtSupported);
                         tot += ic / 3;
                     }
                     off += vb + ib;

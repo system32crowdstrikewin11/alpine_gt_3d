@@ -47,14 +47,35 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
     GeomBuilder ptG, pcG;
     ptG.addCyl(0, -0.45f, 0, 0.56f, 0.36f, 1.3f, 8, {0.60f,0.45f,0.34f}, {0.68f,0.52f,0.38f}, false, true);
     ptG.addCyl(0,  0.65f, 0, 0.38f, 0.09f, 12.6f, 8, {0.68f,0.52f,0.38f}, {0.50f,0.38f,0.28f}, false, true);
-    addPineTier(pcG,  1.9f, 3.6f, 3.70f, 16, 0.00f, {0.022f,0.062f,0.025f}, {0.064f,0.158f,0.052f});
-    addPineTier(pcG,  3.7f, 3.5f, 3.25f, 16, 0.38f, {0.025f,0.068f,0.028f}, {0.072f,0.172f,0.058f});
-    addPineTier(pcG,  5.5f, 3.3f, 2.78f, 14, 0.19f, {0.028f,0.078f,0.032f}, {0.080f,0.190f,0.064f});
-    addPineTier(pcG,  7.2f, 3.1f, 2.30f, 14, 0.62f, {0.034f,0.088f,0.036f}, {0.092f,0.208f,0.070f});
-    addPineTier(pcG,  8.8f, 2.9f, 1.84f, 12, 0.12f, {0.040f,0.098f,0.042f}, {0.102f,0.226f,0.076f});
-    addPineTier(pcG, 10.3f, 2.7f, 1.38f, 12, 0.48f, {0.046f,0.112f,0.046f}, {0.116f,0.248f,0.084f});
-    addPineTier(pcG, 11.7f, 2.4f, 0.96f, 10, 0.28f, {0.054f,0.128f,0.054f}, {0.132f,0.272f,0.094f});
-    addPineTier(pcG, 13.0f, 2.2f, 0.56f, 10, 0.72f, {0.062f,0.144f,0.060f}, {0.148f,0.296f,0.106f});
+    // ZERO geometric cones! Build lush organic multi-tier alpha-cutout evergreen foliage cards!
+    {
+        uint32_t pRng = 99137u;
+        auto addSpruceCard = [&](Vec3 center, float yaw, float tilt, float sz, Vec3 col) {
+            float cy = std::cos(yaw), sy = std::sin(yaw);
+            float ct = std::cos(tilt), st = std::sin(tilt);
+            Vec3 right{cy, 0.0f, -sy};
+            Vec3 up{sy * st, ct, cy * st};
+            Vec3 outN = Vec3{center.x * 0.55f, (center.y - 3.0f) * 0.35f + 0.65f, center.z * 0.55f}.normalized();
+            uint32_t b = (uint32_t)pcG.data.verts.size();
+            pcG.addVert(center - right * sz - up * sz, outN, {0.0f, 1.0f}, col * 0.72f);
+            pcG.addVert(center + right * sz - up * sz, outN, {1.0f, 1.0f}, col * 0.78f);
+            pcG.addVert(center + right * sz + up * sz, outN, {1.0f, 0.0f}, col * 1.08f);
+            pcG.addVert(center - right * sz + up * sz, outN, {0.0f, 0.0f}, col * 1.02f);
+            pcG.addQuad(b, b+1, b+2, b+3);
+        };
+        for (int ti = 0; ti < 34; ++ti) {
+            float hFrac = (float)ti / 33.0f;
+            float y = 2.4f + hFrac * 11.4f;
+            float maxR = lerpf(2.85f, 0.25f, std::pow(hFrac, 0.85f));
+            float a = (float)ti * 2.39996f;
+            float r = maxR * (0.45f + 0.55f * seededRand(pRng));
+            Vec3 c{std::cos(a) * r, y, std::sin(a) * r};
+            float sz = lerpf(1.75f, 0.85f, hFrac) * (0.85f + 0.30f * seededRand(pRng));
+            Vec3 col = Vec3::lerp({0.38f, 0.54f, 0.34f}, {0.68f, 0.78f, 0.50f}, hFrac);
+            addSpruceCard(c, a + seededRand(pRng) * 0.9f, 0.38f + seededRand(pRng) * 0.65f, sz, col);
+            addSpruceCard(c, a + 1.57f, -0.32f - seededRand(pRng) * 0.55f, sz * 0.88f, col * 0.90f);
+        }
+    }
 
     // 2) Organic Multi-Lobed Broadleaf / Aspen Tree (golden-olive sunlit crowns)
     GeomBuilder btG, bcG;
@@ -304,8 +325,27 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
     // 5) Lean low-poly LOD1 meshes (~12% triangles for trees > 135m away!)
     GeomBuilder ptLod1, pcLod1, btLod1, bcLod1;
     ptLod1.addCyl(0, -0.4f, 0, 0.42f, 0.12f, 12.6f, 5, {0.65f,0.50f,0.36f}, {0.50f,0.38f,0.28f}, false, true);
-    addPineTier(pcLod1, 2.2f, 7.6f, 3.35f, 7, 0.0f, {0.028f,0.075f,0.032f}, {0.076f,0.180f,0.062f});
-    addPineTier(pcLod1, 7.8f, 6.8f, 2.15f, 6, 0.4f, {0.038f,0.095f,0.040f}, {0.105f,0.228f,0.076f});
+    // Leafy LOD1 evergreen cluster cards (no cones even in mid-distance!)
+    {
+        uint32_t p1Rng = 41321u;
+        for (int ti = 0; ti < 10; ++ti) {
+            float hf = (float)ti / 9.0f;
+            float y = 3.0f + hf * 10.2f;
+            float r = lerpf(1.85f, 0.15f, hf);
+            float a = (float)ti * 2.39996f;
+            Vec3 c{std::cos(a) * r, y, std::sin(a) * r};
+            float sz = lerpf(2.35f, 1.15f, hf);
+            float cy = std::cos(a), sy = std::sin(a);
+            Vec3 right{cy, 0.0f, -sy}, up{0.0f, 1.0f, 0.0f};
+            Vec3 col = Vec3::lerp({0.40f, 0.56f, 0.36f}, {0.72f, 0.80f, 0.52f}, hf);
+            uint32_t b = (uint32_t)pcLod1.data.verts.size();
+            pcLod1.addVert(c - right*sz - up*sz, {0,0.7f,0.7f}, {0,1}, col*0.8f);
+            pcLod1.addVert(c + right*sz - up*sz, {0,0.7f,0.7f}, {1,1}, col*0.8f);
+            pcLod1.addVert(c + right*sz + up*sz, {0,0.7f,0.7f}, {1,0}, col*1.05f);
+            pcLod1.addVert(c - right*sz + up*sz, {0,0.7f,0.7f}, {0,0}, col*1.05f);
+            pcLod1.addQuad(b, b+1, b+2, b+3);
+        }
+    }
     btLod1.addCyl(0, -0.3f, 0, 0.42f, 0.20f, 5.4f, 5, {0.66f,0.54f,0.42f}, {0.54f,0.42f,0.34f});
     {
         auto addLowLobe = [&](GeomBuilder& g, float cx, float cy, float cz, float rx, float ry, float rz, const Vec3& c0, const Vec3& c1) {
@@ -394,7 +434,7 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
                 }
             }
         };
-        addCrossTriCard(pineLod2G, 3.25f, 0.6f, 14.5f, {0.062f, 0.145f, 0.056f}, {0.142f, 0.295f, 0.098f});
+        addCrossQuadCard(pineLod2G, 3.10f, 2.2f, 13.8f, {0.42f, 0.58f, 0.36f}, {0.72f, 0.80f, 0.54f});
         addCrossQuadCard(broadLod2G, 3.05f, 3.4f, 8.6f, {0.58f, 0.72f, 0.50f}, {0.92f, 0.96f, 0.76f});
     }
 

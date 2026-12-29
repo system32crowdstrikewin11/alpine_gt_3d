@@ -151,21 +151,20 @@ vec3 shadeHit(int instId, int primId, vec2 bary, mat4x3 o2w, mat4x3 w2o, vec3 hi
 
     if (kind < 0.5) {
         // Highway road deck -> crisp real white edge lines, double amber centerlines, wet darkening!
-        albedo = textureLod(uRoadAlb, uv, 0.0).rgb;
+        albedo = pow(max(textureLod(uRoadAlb, uv, 0.0).rgb, vec3(1e-6)), vec3(1.65)) * 1.12;
         float puddle = smoothstep(0.45, 0.72, textureLod(uNoiseTex, hitPos.xz * 0.032, 0.0).r) * wWet;
         albedo *= mix(1.0, 0.58, clamp(wWet * 0.65 + puddle * 0.35, 0.0, 1.0));
         rough = mix(0.68, 0.08, clamp(wWet * 0.45 + puddle * 0.8, 0.0, 1.0));
         // Subtle glowing white/amber headlight/taillight reflections along road shoulders
     } else if (kind < 1.5) {
         // Alpine terrain -> grass / granite cliff / snow peak / weather snow blanket!
-        vec3 grassT = textureLod(uTerrAlb, hitPos.xz * 0.095, 0.0).rgb;
-        vec3 rockT = textureLod(uRockAlb, hitPos.xz * 0.045, 0.0).rgb;
+        vec3 grassT = pow(max(textureLod(uTerrAlb, hitPos.xz * 0.055, 0.0).rgb, vec3(1e-6)), vec3(2.2));
+        vec3 rockT  = pow(max(textureLod(uRockAlb, hitPos.xz * 0.040, 0.0).rgb, vec3(1e-6)), vec3(2.2));
         float slope = clamp(1.0 - max(N.y, 0.0), 0.0, 1.0);
-        float macro = textureLod(uNoiseTex, hitPos.xz * 0.008, 0.0).r;
-        grassT *= mix(vec3(0.76, 0.88, 0.65), vec3(1.12, 1.08, 0.88), macro);
-        albedo = mix(grassT, rockT, smoothstep(0.18, 0.48, slope));
-        float snowLine = smoothstep(72.0 - wSnow * 78.0, 118.0 - wSnow * 72.0, hitPos.y + macro * 18.0) * smoothstep(0.32, 0.74, N.y);
-        albedo = mix(albedo, vec3(0.92, 0.95, 0.99), clamp(snowLine + wSnow * smoothstep(0.42, 0.85, N.y) * 0.88, 0.0, 1.0));
+        float macro = textureLod(uNoiseTex, hitPos.xz * 0.005, 0.0).r;
+        albedo = mix(grassT, rockT * 0.85, smoothstep(0.18, 0.46, slope));
+        float snowLine = smoothstep(126.0 - wSnow * 120.0, 195.0 - wSnow * 140.0, hitPos.y + macro * 32.0) * smoothstep(0.60, 0.86, N.y);
+        albedo = mix(albedo, vec3(0.84, 0.88, 0.94), clamp(snowLine, 0.0, 0.88));
         albedo *= vcol;
     } else if (kind < 2.5) {
         // Architectural formwork concrete
@@ -196,13 +195,18 @@ vec3 shadeHit(int instId, int primId, vec2 bary, mat4x3 o2w, mat4x3 w2o, vec3 hi
         // Bark or Boulder
         albedo = (flags > 5.5 ? textureLod(uBarkAlb, uv * 2.0, 0.0).rgb : textureLod(uRockAlb, uv * 1.5, 0.0).rgb) * vcol;
     } else if (kind > 8.5) {
-        // On-Foot Driver Avatar or Stealth Fighter Jet (no car headlight/taillight glow or skyscraper windows!)
-        albedo = m.baseKind.rgb * (0.35 + 0.65 * vcol);
-        if (flags >= 2.5 && flags < 3.5) {
-            albedo = m.baseKind.rgb;
-            outMirrorFlag = 1.0; // glossy helmet visor & gold jet canopy reflect world!
-        } else if (metal > 0.40) {
-            outMirrorFlag = 0.65;
+        if (flags > 6.5) {
+            // HoyoToon character (Citlali) reflected with true baked diffuse RGB!
+            albedo = pow(max(vcol, vec3(1e-6)), vec3(2.0)) * 1.15;
+            emissive += albedo * 0.24;
+        } else {
+            albedo = m.baseKind.rgb * (0.35 + 0.65 * vcol);
+            if (flags >= 2.5 && flags < 3.5) {
+                albedo = m.baseKind.rgb;
+                outMirrorFlag = 1.0;
+            } else if (metal > 0.40) {
+                outMirrorFlag = 0.65;
+            }
         }
     } else if (kind > 7.5) {
         // City glass-curtain skyscraper facade -> authentic window glow reflected in cars & wet streets!

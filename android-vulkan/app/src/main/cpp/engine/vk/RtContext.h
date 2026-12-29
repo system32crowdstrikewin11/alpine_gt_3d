@@ -93,6 +93,7 @@ private:
     BlasObj blasCityFacade_, blasCityPlaza_, blasJungleRoad_, blasAirportRunway_;
     BlasObj blasCarBody_, blasCarTrim_, blasCarGlass_;
     BlasObj blasDriverBody_, blasDriverHelmet_, blasDriverVisor_, blasDriverLimb_;
+    BlasObj blasCitlaliBody_, blasCitlaliHair_, blasCitlaliFace_;
     BlasObj blasJetBody_, blasJetCanopy_;
     BlasObj blasTraffic_;
     BlasObj blasPineTrunk_, blasPineCrown_, blasBroadCrown_, blasPalmCrown_, blasBoulder_;

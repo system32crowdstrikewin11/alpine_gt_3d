@@ -27,44 +27,58 @@ layout(location = 0) out vec2 vUv;
 layout(location = 1) flat out int vPartId;
 
 vec3 applyWalkAnim(vec3 p, float phase, float amp, float t) {
+    // 1) Relax static FBX A-pose arms (~32 deg out) down into a natural standing/walking stance!
+    float side = (p.x >= 0.0) ? 1.0 : -1.0;
+    float ax = abs(p.x);
+    float armMask = smoothstep(0.115, 0.195, ax) * smoothstep(1.42, 1.24, p.y) * smoothstep(0.42, 0.62, p.y);
+    if (armMask > 0.001) {
+        // Rotate around shoulder pivot (x = side * 0.145, y = 1.32) inward toward body (Z-axis roll)
+        vec2 sh = vec2(side * 0.145, 1.32);
+        vec2 d = p.xy - sh;
+        float dropAng = -0.46 * side; // lowers both A-pose arms naturally toward hips
+        float cd = cos(dropAng), sd = sin(dropAng);
+        vec2 rDrop = vec2(d.x * cd - d.y * sd, d.x * sd + d.y * cd) + sh;
+        p.xy = mix(p.xy, rDrop, armMask);
+    }
+
     // Subtle idle breathing
-    float breath = sin(t * 2.2) * 0.004 * smoothstep(0.85, 1.35, p.y);
-    p.y += breath;
+    p.y += sin(t * 2.3) * 0.005 * smoothstep(0.85, 1.42, p.y);
     if (amp < 0.01) return p;
 
     float sw = sin(phase) * amp;
-    float side = (p.x >= 0.0) ? 1.0 : -1.0;
 
-    // 1) Alternating leg stride below hip (y < 0.78m)
-    if (p.y < 0.78) {
-        float wLeg = smoothstep(0.78, 0.56, p.y) * smoothstep(0.015, 0.06, abs(p.x));
-        float ang = sw * 0.44 * side;
+    // 2) Full alternating leg stride below hip (y < 0.82m)
+    if (p.y < 0.82) {
+        float wLeg = smoothstep(0.82, 0.58, p.y) * smoothstep(0.01, 0.045, abs(p.x));
+        float ang = sw * 0.62 * side;
         float ca = cos(ang), sa = sin(ang);
-        float dy = p.y - 0.78;
+        float dy = p.y - 0.82;
         float nz = p.z * ca - dy * sa;
-        float ny = 0.78 + p.z * sa + dy * ca;
-        // Slight foot lift on forward swing
-        ny += max(0.0, sw * side) * 0.055 * smoothstep(0.45, 0.08, p.y);
+        float ny = 0.82 + p.z * sa + dy * ca;
+        ny += max(0.0, sw * side) * 0.065 * smoothstep(0.42, 0.06, p.y);
         p.y = mix(p.y, ny, wLeg);
         p.z = mix(p.z, nz, wLeg);
     }
 
-    // 2) Counter-swinging arms outside torso (|x| > 0.16, 0.68 < y < 1.32)
-    if (p.y > 0.66 && p.y < 1.34 && abs(p.x) > 0.15) {
-        float wArm = smoothstep(0.15, 0.24, abs(p.x)) * smoothstep(1.34, 1.18, p.y);
-        float ang = -sw * 0.36 * side;
+    // 3) Natural forward/back arm & hand counter-swing (with slight elbow bend on forward swing!)
+    if (armMask > 0.001) {
+        float ang = -sw * 0.78 * side;
         float ca = cos(ang), sa = sin(ang);
-        float dy = p.y - 1.28;
+        float dy = p.y - 1.32;
         float nz = p.z * ca - dy * sa;
-        float ny = 1.28 + p.z * sa + dy * ca;
-        p.y = mix(p.y, ny, wArm);
-        p.z = mix(p.z, nz, wArm);
+        float ny = 1.32 + p.z * sa + dy * ca;
+        // Forearm/hand forward lift below elbow (y < 1.02)
+        float foreW = smoothstep(1.04, 0.74, p.y);
+        nz += max(0.0, -sw * side) * 0.08 * foreW;
+        ny += max(0.0, -sw * side) * 0.05 * foreW;
+        p.y = mix(p.y, ny, armMask);
+        p.z = mix(p.z, nz, armMask);
     }
 
-    // 3) Gentle stride bounce + trailing hair/dress sway
-    p.y += abs(cos(phase)) * 0.022 * amp;
-    if (p.z < -0.08 && p.y > 0.55) {
-        p.x += sin(phase) * 0.025 * amp * smoothstep(-0.08, -0.25, p.z);
+    // 4) Stride hip bounce + trailing hair/dress sway
+    p.y += abs(cos(phase)) * 0.028 * amp;
+    if (p.z < -0.05 && p.y > 0.35) {
+        p.x += sin(phase) * 0.032 * amp * smoothstep(-0.05, -0.22, p.z);
     }
     return p;
 }

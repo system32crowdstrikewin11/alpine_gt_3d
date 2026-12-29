@@ -166,6 +166,11 @@ bool RtContext::init(VkContext& vk,
     if (carMeshes.driverHelmet.indexCount >= 3) buildBlas(vk, carMeshes.driverHelmet, blasDriverHelmet_, allVerts, allIdx);
     if (carMeshes.driverVisor.indexCount >= 3)  buildBlas(vk, carMeshes.driverVisor, blasDriverVisor_, allVerts, allIdx);
     if (carMeshes.driverLimb.indexCount >= 3)   buildBlas(vk, carMeshes.driverLimb, blasDriverLimb_, allVerts, allIdx);
+    if (carMeshes.hasCitlali) {
+        if (carMeshes.citlaliBody.indexCount >= 3) buildBlas(vk, carMeshes.citlaliBody, blasCitlaliBody_, allVerts, allIdx);
+        if (carMeshes.citlaliHair.indexCount >= 3) buildBlas(vk, carMeshes.citlaliHair, blasCitlaliHair_, allVerts, allIdx);
+        if (carMeshes.citlaliFace.indexCount >= 3) buildBlas(vk, carMeshes.citlaliFace, blasCitlaliFace_, allVerts, allIdx);
+    }
     if (jetMeshes.body.indexCount >= 3)         buildBlas(vk, jetMeshes.body, blasJetBody_, allVerts, allIdx);
     if (jetMeshes.canopy.indexCount >= 3)       buildBlas(vk, jetMeshes.canopy, blasJetCanopy_, allVerts, allIdx);
     if (!ok) {
@@ -431,9 +436,10 @@ void RtContext::updateProxyScene(const CarState& car, int paintIdx,
     if (player && player->active) {
         Vec3 pf{std::sin(player->yaw), 0.0f, std::cos(player->yaw)};
         float bob = player->moving ? std::fabs(std::sin(player->walkPhase)) * 0.05f : 0.0f;
-        pushProxy({player->x, player->y + 1.05f + bob, player->z}, 0.55f, {0.26f, 0.34f, 0.18f}, 1.0f, {0.95f, 0.96f, 0.98f}, 0.52f, pf, 0.08f);
-        pushProxy({player->x, player->y + 1.54f + bob, player->z}, 0.18f, {0.18f, 0.18f, 0.18f}, 3.0f, {0.96f, 0.97f, 1.0f},  0.14f, pf, 0.25f);
-        pushProxy({player->x, player->y + 0.42f + bob, player->z}, 0.42f, {0.22f, 0.40f, 0.18f}, 1.0f, {0.16f, 0.18f, 0.22f}, 0.65f, pf, 0.05f);
+        // Citlali-colored CS-RT silhouette proxies (violet dress, pink-purple hair, warm skin)
+        pushProxy({player->x, player->y + 0.55f + bob, player->z}, 0.48f, {0.24f, 0.48f, 0.20f}, 1.0f, {0.22f, 0.18f, 0.48f}, 0.58f, pf, 0.05f);
+        pushProxy({player->x, player->y + 1.12f + bob, player->z}, 0.35f, {0.20f, 0.26f, 0.16f}, 1.0f, {0.82f, 0.46f, 0.70f}, 0.48f, pf, 0.05f);
+        pushProxy({player->x, player->y + 1.46f + bob, player->z}, 0.17f, {0.17f, 0.17f, 0.17f}, 3.0f, {0.92f, 0.56f, 0.78f}, 0.38f, pf, 0.04f);
     }
 
     // Fighter Jet proxy (fuselage + swept wing slab)
@@ -529,18 +535,22 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
     pushInst(blasCarTrim_,  matCar, {0.12f, 0.12f, 0.14f}, 6.0f, 0.45f,       0.25f,       0.0f, 0, 0x02);
     pushInst(blasCarGlass_, matCar, {0.03f, 0.05f, 0.09f}, 6.0f, 0.03f,       0.45f,       3.0f, 0, 0x02);
 
-    // Animated On-Foot Driver Avatar in TLAS (kind = 9.0 -> FIXES GHOST CHARACTER IN HW-RT & 2-BOUNCE PT!)
-    if (player && player->active && blasDriverBody_.address) {
-        float swing = player->moving ? std::sin(player->walkPhase) * (player->sprinting ? 0.62f : 0.42f) : 0.0f;
-        float bob = player->moving ? std::fabs(std::sin(player->walkPhase)) * 0.05f : 0.0f;
+    // Real Citlali Character in HW-RT & PT TLAS (replaces blocky robot in Mirror Plaza & puddle reflections!)
+    if (player && player->active) {
+        float bob = player->moving ? std::fabs(std::sin(player->walkPhase)) * 0.045f : 0.0f;
         Mat4 root = Mat4::fromPosYawPitchRoll(player->x, player->y + bob, player->z, player->yaw, 0.0f, 0.0f);
-        pushInst(blasDriverBody_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll(0.0f, 0.78f, 0.0f, 0, 0, 0)), {0.95f, 0.96f, 0.98f}, 9.0f, 0.56f, 0.08f, 0.0f, 0, 0xFF);
-        pushInst(blasDriverHelmet_, Mat4::mul(root, Mat4::fromPosYawPitchRoll(0.0f, 1.54f, 0.0f, 0, 0, 0)), {0.96f, 0.97f, 1.00f}, 9.0f, 0.14f, 0.25f, 0.0f, 0, 0xFF);
-        pushInst(blasDriverVisor_,  Mat4::mul(root, Mat4::fromPosYawPitchRoll(0.0f, 1.54f, 0.0f, 0, 0, 0)), {0.08f, 0.18f, 0.34f}, 9.0f, 0.05f, 0.92f, 3.0f, 0, 0xFF);
-        pushInst(blasDriverLimb_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll(-0.11f, 0.78f, 0.0f, 0,  swing, 0)), {0.16f, 0.18f, 0.22f}, 9.0f, 0.65f, 0.05f, 0.0f, 0, 0xFF);
-        pushInst(blasDriverLimb_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll( 0.11f, 0.78f, 0.0f, 0, -swing, 0)), {0.16f, 0.18f, 0.22f}, 9.0f, 0.65f, 0.05f, 0.0f, 0, 0xFF);
-        pushInst(blasDriverLimb_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll(-0.225f, 1.32f, 0.0f, 0, -swing * 0.85f, 0, 0.72f, 0.72f, 0.72f)), {0.90f, 0.20f, 0.18f}, 9.0f, 0.56f, 0.08f, 0.0f, 0, 0xFF);
-        pushInst(blasDriverLimb_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll( 0.225f, 1.32f, 0.0f, 0,  swing * 0.85f, 0, 0.72f, 0.72f, 0.72f)), {0.90f, 0.20f, 0.18f}, 9.0f, 0.56f, 0.08f, 0.0f, 0, 0xFF);
+        if (blasCitlaliBody_.address) {
+            pushInst(blasCitlaliBody_, root, {1.0f, 1.0f, 1.0f}, 9.0f, 0.52f, 0.06f, 7.0f, 0, 0xFF);
+            if (blasCitlaliHair_.address) pushInst(blasCitlaliHair_, root, {1.0f, 1.0f, 1.0f}, 9.0f, 0.42f, 0.05f, 7.0f, 0, 0xFF);
+            if (blasCitlaliFace_.address) pushInst(blasCitlaliFace_, root, {1.0f, 1.0f, 1.0f}, 9.0f, 0.58f, 0.02f, 7.0f, 0, 0xFF);
+        } else if (blasDriverBody_.address) {
+            float swing = player->moving ? std::sin(player->walkPhase) * (player->sprinting ? 0.62f : 0.42f) : 0.0f;
+            pushInst(blasDriverBody_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll(0.0f, 0.78f, 0.0f, 0, 0, 0)), {0.95f, 0.96f, 0.98f}, 9.0f, 0.56f, 0.08f, 0.0f, 0, 0xFF);
+            pushInst(blasDriverHelmet_, Mat4::mul(root, Mat4::fromPosYawPitchRoll(0.0f, 1.54f, 0.0f, 0, 0, 0)), {0.96f, 0.97f, 1.00f}, 9.0f, 0.14f, 0.25f, 0.0f, 0, 0xFF);
+            pushInst(blasDriverVisor_,  Mat4::mul(root, Mat4::fromPosYawPitchRoll(0.0f, 1.54f, 0.0f, 0, 0, 0)), {0.08f, 0.18f, 0.34f}, 9.0f, 0.05f, 0.92f, 3.0f, 0, 0xFF);
+            pushInst(blasDriverLimb_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll(-0.11f, 0.78f, 0.0f, 0,  swing, 0)), {0.16f, 0.18f, 0.22f}, 9.0f, 0.65f, 0.05f, 0.0f, 0, 0xFF);
+            pushInst(blasDriverLimb_,   Mat4::mul(root, Mat4::fromPosYawPitchRoll( 0.11f, 0.78f, 0.0f, 0, -swing, 0)), {0.16f, 0.18f, 0.22f}, 9.0f, 0.65f, 0.05f, 0.0f, 0, 0xFF);
+        }
     }
 
     // Stealth Fighter Jet in TLAS (reflected in glass terminals, water, skyscrapers & GT clearcoat!)
@@ -650,6 +660,7 @@ void RtContext::destroy(VkContext& vk) {
     destroyBlas(vk, blasCarBody_); destroyBlas(vk, blasCarTrim_); destroyBlas(vk, blasCarGlass_);
     destroyBlas(vk, blasDriverBody_); destroyBlas(vk, blasDriverHelmet_);
     destroyBlas(vk, blasDriverVisor_); destroyBlas(vk, blasDriverLimb_);
+    destroyBlas(vk, blasCitlaliBody_); destroyBlas(vk, blasCitlaliHair_); destroyBlas(vk, blasCitlaliFace_);
     destroyBlas(vk, blasJetBody_); destroyBlas(vk, blasJetCanopy_);
     destroyBlas(vk, blasTraffic_);
     destroyBlas(vk, blasPineTrunk_); destroyBlas(vk, blasPineCrown_);

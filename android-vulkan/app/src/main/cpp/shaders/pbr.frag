@@ -314,12 +314,14 @@ float computeShadowPCF(vec3 wPos, vec3 N, vec3 sunDir, float NdotL, float distCa
         vec2(-0.31, -0.95), vec2(0.59, -0.81), vec2(1.75, -0.45),
         vec2(-1.62, -0.78), vec2(0.45, 1.75), vec2(-0.92, 1.54)
     );
+    int nTaps = (g.uRtParams.z > 1.5) ? 9 : 4;
     float sh = 0.0;
     for (int i = 0; i < 9; ++i) {
+        if (i >= nTaps) break;
         float d = texture(uShadowMap, p.xy + (rot * taps[i]) * ts).r;
         sh += (p.z - bias > d) ? 0.0 : 1.0;
     }
-    return mix(sh / 9.0, 1.0, smoothstep(46.0, 74.0, distCam));
+    return mix(sh / float(nTaps), 1.0, smoothstep(44.0, 72.0, distCam));
 }
 
 void main() {
@@ -490,11 +492,15 @@ void main() {
         vec3 jungleFloor = mix(gTex1, vec3(0.10, 0.22, 0.07), 0.55) * mix(vec3(0.72, 0.88, 0.58), vec3(0.45, 0.36, 0.24), smoothstep(0.55, 0.82, meadowVar));
         grassCol = mix(grassCol, jungleFloor, jungleMask * 0.72);
 
-        float snowMask = smoothstep(112.0, 162.0, h + (macro - 0.5) * 34.0) * smoothstep(0.44, 0.72, slope);
-        snowMask = max(snowMask, g.uWeatherParams.y * smoothstep(0.42, 0.72, slope));
+        // Realistic rugged alpine snowline: dark granite ridges poke sharply through patchy ridge/gully snow!
+        float snowNoise = texture(uNoiseTex, vWPos.xz * 0.011).g * 0.65 + texture(uNoiseTex, vWPos.xz * 0.036).b * 0.35;
+        float snowElev = smoothstep(126.0, 195.0, h + (macro - 0.5) * 52.0 + (snowNoise - 0.5) * 28.0);
+        float snowSlope = smoothstep(0.60, 0.86, slope + (snowNoise - 0.5) * 0.16);
+        float snowMask = clamp(snowElev * snowSlope, 0.0, 0.88);
+        snowMask = max(snowMask, g.uWeatherParams.y * smoothstep(0.46, 0.76, slope));
         snowMaskOut = snowMask;
 
-        float detFade = mix(1.0, 0.22, smoothstep(45.0, 260.0, distCam));
+        float detFade = mix(1.0, 0.34, smoothstep(60.0, 420.0, distCam));
         vec3 nrx = texture(uRockNrmTex, vWPos.zy * 0.045).xyz * 2.0 - 1.0;
         vec3 nry = texture(uRockNrmTex, vWPos.xz * 0.045).xyz * 2.0 - 1.0;
         vec3 nrz = texture(uRockNrmTex, vWPos.xy * 0.045).xyz * 2.0 - 1.0;
@@ -502,13 +508,16 @@ void main() {
                       + vec3(nry.x, 0.0, nry.y) * blend.y
                       + vec3(nrz.x, nrz.y, 0.0) * blend.z;
         vec3 meadowBump = vec3((gTex1.g - 0.5) * 0.38, 0.0, (gTex2.g - 0.5) * 0.38);
-        float bumpStr = mix(0.32, 0.96, rockMask) * (1.0 - snowMask * 0.65) * detFade;
-        N = normalize(N + mix(meadowBump, rockBump, max(rockMask, max(shoreMask * 0.6, talusMask * 0.5))) * bumpStr);
+        float bumpStr = mix(0.36, 1.05, max(rockMask, snowElev * 0.7)) * (1.0 - snowMask * 0.22) * detFade;
+        N = normalize(N + mix(meadowBump, rockBump, max(rockMask, max(shoreMask * 0.6, max(talusMask * 0.5, snowElev * 0.65)))) * bumpStr);
 
-        albedo = mix(grassCol, screeCol, talusMask * 0.68);
+        // High-altitude rocky scree + exposed dark slate granite ridges + textured alpine snow
+        vec3 highGranite = rockCol * mix(0.58, 0.88, snowNoise);
+        vec3 alpineSnow = vec3(0.84, 0.88, 0.94) * (0.86 + 0.18 * snowNoise);
+        albedo = mix(grassCol, screeCol, talusMask * 0.74);
         albedo = mix(albedo, gravel, shoreMask * 0.85);
-        albedo = mix(albedo, rockCol, rockMask);
-        albedo = mix(albedo, vec3(0.89, 0.92, 0.96), snowMask);
+        albedo = mix(albedo, highGranite, max(rockMask, snowElev * 0.75 * (1.0 - snowMask)));
+        albedo = mix(albedo, alpineSnow, snowMask);
         albedo *= vCol;
         float dryMeadowRough = mix(0.94, 0.80, meadowVar);
         rough = mix(dryMeadowRough, 0.78, max(rockMask, talusMask * 0.5));

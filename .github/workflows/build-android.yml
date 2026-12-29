@@ -76,18 +76,13 @@ jobs:
           echo "All required dynamic exports verified."
           rm -f /tmp/libapexpass.so /tmp/dynsyms.txt
 
-      - name: Package source code archive
-        run: |
-          zip -r -q apex-pass-vulkan-source.zip android-vulkan -x "android-vulkan/build/*"
-
-      - name: Upload APK & source archive as GitHub Actions artifacts
+      - name: Upload APK artifact only (no source zip bloat)
         uses: actions/upload-artifact@v4
         with:
           name: apex-pass-vulkan-v1.10.3
           path: |
             android-vulkan/build/apk/apex-pass-vulkan-arm64.apk
             android-vulkan/build/apk/SHA256SUMS.txt
-            apex-pass-vulkan-source.zip
           retention-days: 90
 
       - name: Publish GitHub Release assets on version tags
