@@ -628,6 +628,24 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
             showToast(kTrfNames[hudSnap_.trafficLevel]);
             break;
         }
+        case UIAction::ToggleFullMap:
+            hudSnap_.fullMapOpen = !hudSnap_.fullMapOpen;
+            joyPointerId_ = -1;
+            hudSnap_.joyX = 0.0f; hudSnap_.joyY = 0.0f;
+            break;
+        case UIAction::SelectNavSpot: {
+            int idx = param;
+            if (idx >= 0 && idx < kShowcaseCount) {
+                hudSnap_.navIdx = idx;
+                hudSnap_.fullMapOpen = false;
+                showToast(std::string("GPS -> ") + kShowcaseSpots[idx].name, 2.5f);
+            } else {
+                hudSnap_.navIdx = -1;
+                hudSnap_.fullMapOpen = false;
+                showToast("GPS NAVIGATION: OFF", 1.8f);
+            }
+            break;
+        }
         case UIAction::CycleNav:
             hudSnap_.navIdx++;
             if (hudSnap_.navIdx >= kShowcaseCount) hudSnap_.navIdx = -1;
@@ -1030,7 +1048,7 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
 }
 
 void ApexApp::onPointerDown(int32_t pid, float x, float y) {
-    if (hud_.joyRect().active && joyPointerId_ < 0) {
+    if (!hudSnap_.fullMapOpen && !hudSnap_.garageOpen && hud_.joyRect().active && joyPointerId_ < 0) {
         const auto& jr = hud_.joyRect();
         float dx = x - jr.cx, dy = y - jr.cy;
         if (std::hypot(dx, dy) <= jr.rad * 1.35f) {

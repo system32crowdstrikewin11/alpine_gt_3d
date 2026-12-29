@@ -443,12 +443,16 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
 
         // Bottom-left GTA 5 Style Rotating Satellite Radar!
         float liftY = hs.touchVisible ? (hs.onFoot ? 16.0f : 98.0f) : 16.0f;
-        float mmW = 158.0f, mmH = 104.0f, mmX = 14.0f, mmY = H - mmH - liftY - 26.0f;
+        float mmW = 158.0f, mmH = 104.0f, mmX = 14.0f;
+        float mmY = hs.onFoot ? 78.0f : (H - mmH - liftY - 26.0f);
         float rx = hs.radarX, rz = hs.radarZ, rYaw = hs.radarYaw;
         float uC = (rx + kTerrainSpan * 0.5f) / kTerrainSpan;
         float vC = (rz + kTerrainSpan * 0.5f) / kTerrainSpan;
         float zoomSpan = hs.jetActive ? 0.30f : (hs.onFoot ? 0.11f : clampf(0.14f + ((std::fabs(car.speed) * 3.6f) / 320.0f) * 0.10f, 0.14f, 0.24f));
         pushSatMap(mmX, mmY, mmW, mmH, uC, vC, rYaw, zoomSpan, 9.0f);
+        pushButton(mmX, mmY, mmW, mmH, "", false, UIAction::ToggleFullMap, 0, {0,0,0,0});
+        pushRect(mmX + mmW - 22.0f, mmY + 4.0f, 18.0f, 14.0f, {0.05f,0.08f,0.14f,0.78f}, 4.0f, 0.8f, 0.45f);
+        pushText(mmX + mmW - 22.0f, mmY + 6.5f, 0.80f, "+", cyan, true, 18.0f);
 
         // Transform world (wx, wz) -> heading-up GTA V radar pixel coordinates
         float aspectR = mmW / mmH;
@@ -499,12 +503,13 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
                                 : (hs.navTurn == -1 ? "< TURN LEFT"
                                 : (hs.navTurn ==  2 ? ">> SHARP R"
                                 : (hs.navTurn ==  1 ? "> TURN RIGHT" : "^ STRAIGHT"))));
-            pushRect(mmX, mmY - 34.0f, mmW, 30.0f, {0.06f, 0.05f, 0.14f, 0.86f}, 8.0f, 1.2f, 0.65f);
-            pushText(mmX + 6.0f, mmY - 30.0f, 0.96f, turnStr, {0.86f, 0.56f, 1.0f, 1.0f});
+            float banY = hs.onFoot ? (mmY + mmH + 30.0f) : (mmY - 34.0f);
+            pushRect(mmX, banY, mmW, 30.0f, {0.06f, 0.05f, 0.14f, 0.86f}, 8.0f, 1.2f, 0.65f);
+            pushText(mmX + 6.0f, banY + 4.0f, 0.96f, turnStr, {0.86f, 0.56f, 1.0f, 1.0f});
             if (hs.navDistM >= 1000.0f) std::snprintf(buf, sizeof(buf), "%.1f KM", hs.navDistM * 0.001f);
             else std::snprintf(buf, sizeof(buf), "%d M", (int)std::round(hs.navDistM));
-            pushText(mmX + mmW - 52.0f, mmY - 30.0f, 0.96f, buf, amber, true, 48.0f);
-            pushText(mmX + 6.0f, mmY - 16.0f, 0.86f, kShowcaseSpots[hs.navIdx].name, {0.92f, 0.95f, 1.0f, 0.90f});
+            pushText(mmX + mmW - 52.0f, banY + 4.0f, 0.96f, buf, amber, true, 48.0f);
+            pushText(mmX + 6.0f, banY + 18.0f, 0.86f, kShowcaseSpots[hs.navIdx].name, {0.92f, 0.95f, 1.0f, 0.90f});
 
             if (hs.navScrVis) {
                 float wx = hs.navScrX * W, wy = hs.navScrY * H;
@@ -603,8 +608,8 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
                 touchHits_.push_back({bx * s, by * s, width * s, bh * s, UIAction::None, code});
             };
             if (hs.onFoot) {
-                // BIGGER, PREMIUM 360-DEGREE VIRTUAL JOYSTICK ON BOTTOM-RIGHT!
-                float jR = 76.0f, jCx = W - 102.0f, jCy = H - 96.0f;
+                // BIG, DRIFT-FREE 360-DEGREE VIRTUAL JOYSTICK ON BOTTOM-LEFT!
+                float jR = 74.0f, jCx = 98.0f, jCy = H - 94.0f;
                 bool jAct = std::hypot(hs.joyX, hs.joyY) > 0.06f;
                 pushRect(jCx - jR, jCy - jR, jR * 2.0f, jR * 2.0f, {0.04f, 0.07f, 0.13f, 0.58f}, jR, 2.2f, jAct ? 0.78f : 0.40f);
                 pushRect(jCx - 42.0f, jCy - 42.0f, 84.0f, 84.0f, {1.0f, 1.0f, 1.0f, 0.04f}, 42.0f, 1.0f, 0.16f);
@@ -620,9 +625,9 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
                          jAct ? Vec4{0.96f, 0.62f, 0.04f, 0.92f} : Vec4{0.82f, 0.90f, 1.0f, 0.48f},
                          kR, 2.0f, jAct ? 0.98f : 0.60f);
                 joyRect_ = {jCx * s, jCy * s, jR * s, true};
-                // Left-hand action buttons cleanly beside the GTA V satellite radar!
-                tcBtn(184.0f, 86.0f, "JMP", hs.brkPressed, 3, {0.14f,0.36f,0.24f,0.76f});
-                tcBtn(280.0f, 92.0f, "RUN", hs.nosPressed, 4, {0.08f,0.28f,0.48f,0.78f});
+                // Right-hand JMP & RUN buttons cleanly on bottom-right!
+                tcBtn(W - 216.0f, 92.0f, "JMP", hs.brkPressed, 3, {0.14f,0.36f,0.24f,0.76f});
+                tcBtn(W - 114.0f, 98.0f, "RUN", hs.nosPressed, 4, {0.08f,0.28f,0.48f,0.78f});
             } else if (hs.jetActive) {
                 tcBtn(16.0f, 92.0f, "<", hs.leftPressed, 1, {0.06f,0.08f,0.13f,0.66f});
                 tcBtn(120.0f, 92.0f, ">", hs.rightPressed, 2, {0.06f,0.08f,0.13f,0.66f});
@@ -905,6 +910,74 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         float tx = (W - tw) * 0.5f, ty = 74.0f;
         pushRect(tx, ty, tw, 34.0f, {0.04f,0.06f,0.10f,0.86f * hs.toastAlpha}, 17.0f, 1.2f, 0.42f * hs.toastAlpha);
         pushText(tx, ty + 11.0f, 1.4f, hs.toast.c_str(), {0.99f,0.92f,0.62f,hs.toastAlpha}, true, tw);
+    }
+
+    // ---- FULLSCREEN INTERACTIVE SATELLITE MAP & GPS NAVIGATION PICKER ----
+    if (hs.fullMapOpen) {
+        pushRect(0, 0, W, H, {0.02f, 0.04f, 0.08f, 0.84f}, 0.0f, 0.0f, 0.0f);
+        float pad = 18.0f;
+        float sideW = std::min(210.0f, W * 0.30f);
+        float fmSz = std::min(H - pad * 2.0f - 28.0f, W - sideW - pad * 3.0f);
+        float fmX = (W - (fmSz + sideW + pad)) * 0.5f;
+        float fmY = (H - fmSz) * 0.5f + 10.0f;
+
+        pushText(fmX, fmY - 22.0f, 1.35f, "ALPINE SATELLITE MAP & GPS NAVIGATION", cyan);
+        pushButton(fmX + fmSz + pad + sideW - 86.0f, fmY - 26.0f, 86.0f, 22.0f, "CLOSE X", true, UIAction::ToggleFullMap, 0, amber);
+
+        // Full world North-Up Satellite Map
+        pushSatMap(fmX, fmY, fmSz, fmSz, 0.5f, 0.5f, kPi, 1.0f, 12.0f);
+
+        auto mapToFull = [&](float wx, float wz) -> Vec2 {
+            float u = clampf((wx + kTerrainSpan * 0.5f) / kTerrainSpan, 0.02f, 0.98f);
+            float v = clampf((wz + kTerrainSpan * 0.5f) / kTerrainSpan, 0.02f, 0.98f);
+            return {fmX + u * fmSz, fmY + v * fmSz};
+        };
+
+        if (hs.navIdx >= 0 && hs.navIdx < kShowcaseCount) {
+            Vec4 gpsCol{0.78f, 0.30f, 1.0f, 0.98f};
+            float distRem = std::fmod((hs.navDir > 0 ? (hs.navDestS - hs.navPlayerS) : (hs.navPlayerS - hs.navDestS)) + track.totalLen, track.totalLen);
+            int nSegs = std::min((int)(distRem / 24.0f) + 1, 140);
+            Vec2 prev{};
+            for (int si = 0; si <= nSegs; ++si) {
+                float dNow = std::min((float)si * 24.0f, distRem);
+                float ss = std::fmod(hs.navPlayerS + (float)hs.navDir * dNow + track.totalLen, track.totalLen);
+                TrackSample tsp = track.sampleAtS(ss);
+                Vec2 cur = mapToFull(tsp.pos.x, tsp.pos.z);
+                if (si > 0) pushLine(prev, cur, 3.6f, gpsCol);
+                prev = cur;
+            }
+        }
+
+        for (int li = 0; li < kShowcaseCount; ++li) {
+            TrackSample lsp = track.sampleAtS(kShowcaseSpots[li].sPos);
+            Vec2 lp = mapToFull(lsp.pos.x, lsp.pos.z);
+            bool sel = (hs.navIdx == li);
+            pushButton(lp.x - 10.0f, lp.y - 10.0f, 20.0f, 20.0f, "", sel, UIAction::SelectNavSpot, li, sel ? magenta : cyan);
+            pushRect(lp.x - 5.5f, lp.y - 5.5f, 11.0f, 11.0f, sel ? Vec4{0.82f, 0.32f, 1.0f, 1.0f} : Vec4{0.18f, 0.84f, 1.0f, 0.95f}, 5.5f, 1.5f, 1.0f);
+        }
+
+        for (const auto& tc : traffic) {
+            Vec2 tp = mapToFull(tc.pos.x, tc.pos.z);
+            pushRect(tp.x - 2.0f, tp.y - 2.0f, 4.0f, 4.0f, {0.95f,0.97f,1.0f,0.75f}, 2.0f, 0, 0);
+        }
+        {
+            Vec2 trp = mapToFull(hs.trainX, hs.trainZ);
+            pushRect(trp.x - 4.5f, trp.y - 4.5f, 9.0f, 9.0f, {0.96f, 0.22f, 0.26f, 1.0f}, 2.5f, 1.2f, 1.0f);
+            Vec2 pp = mapToFull(hs.radarX, hs.radarZ);
+            pushRect(pp.x - 5.5f, pp.y - 5.5f, 11.0f, 11.0f, amber, 5.5f, 1.8f, 1.0f);
+        }
+
+        float lx = fmX + fmSz + pad, ly = fmY;
+        pushRect(lx, ly, sideW, fmSz, {0.05f, 0.08f, 0.14f, 0.92f}, 12.0f, 1.2f, 0.35f);
+        pushText(lx + 10.0f, ly + 8.0f, 1.02f, "SELECT GPS TARGET", cream);
+        float btnH = std::min(28.0f, (fmSz - 64.0f) / (float)kShowcaseCount - 4.0f);
+        float by = ly + 28.0f;
+        for (int li = 0; li < kShowcaseCount; ++li) {
+            bool sel = (hs.navIdx == li);
+            pushButton(lx + 10.0f, by, sideW - 20.0f, btnH, kShowcaseSpots[li].name, sel, UIAction::SelectNavSpot, li, magenta);
+            by += btnH + 4.0f;
+        }
+        pushButton(lx + 10.0f, ly + fmSz - 32.0f, sideW - 20.0f, 24.0f, "CLEAR GPS ROUTE", hs.navIdx < 0, UIAction::SelectNavSpot, -1, cyan);
     }
 }
 

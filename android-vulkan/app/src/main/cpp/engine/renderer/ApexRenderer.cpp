@@ -1096,7 +1096,7 @@ void ApexRenderer::recordDrawForestCulled(VkCommandBuffer cmd, const ForestMeshe
         flush();
     };
 
-    float maxTreeD = (isShadow ? 56.0f : (isCube ? 280.0f : 680.0f)) * dMul;
+    float maxTreeD = (isShadow ? 44.0f : (isCube ? 220.0f : 620.0f)) * dMul;
     // Skip pine/broad trunk draws beyond LOD2 threshold because cross-card impostors carry full silhouette!
     drawChunkList(forest.pineChunks, forest.pineTrunk, &forest.pineTrunkLod1, &forest.pineLod2, 1, maxTreeD, kLod1Dist, kLod2Dist, true);
     if (pipeGrass && !isShadow && !isCube && !isRefl) {

@@ -913,7 +913,7 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8, const Platform
     ts.toonHairDiff = loadToon("citlali/hair_diff.jpg", true,  true,  240, 200, 225, 255);
     ts.toonHairLm   = loadToon("citlali/hair_lm.png",   false, true,  128, 255,  96, 255);
     ts.toonHairRamp = loadToon("citlali/hair_ramp.png", false, false, 190, 175, 205, 255);
-    ts.toonFaceDiff = loadToon("chars/citlali/face_diff.png", false, true, 255, 230, 215, 255);
+    ts.toonFaceDiff = loadToon("chars/citlali/face_diff.jpg", true, true, 255, 230, 215, 255);
     if (ts.toonFaceDiff.width <= 1) ts.toonFaceDiff = loadToon("citlali/face_diff.jpg", true, true, 255, 230, 215, 255);
     ts.toonFaceSdf  = loadToon("citlali/face_sdf.png",  false, false, 128, 128, 128, 255);
     ts.toonMetalMap = loadToon("citlali/metal_map.jpg", true,  true,  200, 205, 220, 255);
@@ -946,8 +946,7 @@ void loadToonCharacterTextures(VkContext& vk, const PlatformIO* io, const char* 
     ts.toonHairDiff = loadOne("hair_diff.jpg", true,  true,  240, 200, 225, 255);
     ts.toonHairLm   = loadOne("hair_lm.png",   false, true,  128, 255,  96, 255);
     ts.toonHairRamp = loadOne("hair_ramp.png", false, false, 190, 175, 205, 255);
-    ts.toonFaceDiff = loadOne("face_diff.png", false, true,  255, 230, 215, 255);
-    if (ts.toonFaceDiff.width <= 1) ts.toonFaceDiff = loadOne("face_diff.jpg", true, true, 255, 230, 215, 255);
+    ts.toonFaceDiff = loadOne("face_diff.jpg", true,  true,  255, 230, 215, 255);
     ts.toonFaceSdf  = loadOne("face_sdf.png",  false, false, 128, 128, 128, 255);
     ts.toonMetalMap = loadOne("metal_map.jpg", true,  true,  200, 205, 220, 255);
 }

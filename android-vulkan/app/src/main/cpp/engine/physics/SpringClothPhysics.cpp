@@ -45,22 +45,21 @@ CharSpringOutput SpringClothSolver::step(float dt, float timeSec, Vec3 worldPos,
     const float h = cdt / (float)substeps;
     for (int s = 0; s < substeps; ++s) {
         // 1) Long Hair Chain (trails behind motion, sways centrifugally on turns)
-        float tgtHairX = std::clamp(-localVelX * 0.018f - yawRate * 0.016f - localAccX * 0.004f + windX, -0.11f, 0.11f);
-        float tgtHairZ = std::clamp(-localVelZ * 0.026f - localAccZ * 0.006f + windZ - (onGround ? 0.0f : 0.045f), -0.15f, 0.07f);
-        hairVx_ += ((tgtHairX - hairX_) * 34.0f - hairVx_ * 8.2f) * h;
-        hairVz_ += ((tgtHairZ - hairZ_) * 30.0f - hairVz_ * 7.8f) * h;
-        hairX_ = std::clamp(hairX_ + hairVx_ * h, -0.13f, 0.13f);
-        hairZ_ = std::clamp(hairZ_ + hairVz_ * h, -0.16f, 0.08f);
+        // Calm, critically-damped hair/skirt flow (zero jitter, zero silhouette distortion!)
+        float tgtHairX = std::clamp(-localVelX * 0.009f - yawRate * 0.008f + windX * 0.6f, -0.055f, 0.055f);
+        float tgtHairZ = std::clamp(-localVelZ * 0.014f + windZ * 0.5f - (onGround ? 0.0f : 0.025f), -0.075f, 0.035f);
+        hairVx_ += ((tgtHairX - hairX_) * 28.0f - hairVx_ * 10.6f) * h;
+        hairVz_ += ((tgtHairZ - hairZ_) * 26.0f - hairVz_ * 10.2f) * h;
+        hairX_ = std::clamp(hairX_ + hairVx_ * h, -0.060f, 0.060f);
+        hairZ_ = std::clamp(hairZ_ + hairVz_ * h, -0.080f, 0.040f);
 
-        // 2) Skirt / Coat Hem Chain (stiffer & critically damped so it flows cleanly without clipping legs!)
-        float tgtSkirtZ = std::clamp(-localVelZ * 0.016f - localAccZ * 0.004f + windZ * 0.55f - (onGround ? 0.0f : 0.035f), -0.11f, 0.06f);
-        skirtVz_ += ((tgtSkirtZ - skirtZ_) * 44.0f - skirtVz_ * 10.5f) * h;
-        skirtZ_ = std::clamp(skirtZ_ + skirtVz_ * h, -0.12f, 0.07f);
+        float tgtSkirtZ = std::clamp(-localVelZ * 0.009f + windZ * 0.35f - (onGround ? 0.0f : 0.018f), -0.055f, 0.030f);
+        skirtVz_ += ((tgtSkirtZ - skirtZ_) * 38.0f - skirtVz_ * 12.4f) * h;
+        skirtZ_ = std::clamp(skirtZ_ + skirtVz_ * h, -0.060f, 0.035f);
 
-        // 3) Subtle Body / Chest Secondary Inertia (strictly +/- 9mm clamp -> never breaks composition!)
-        float tgtBodyY = std::clamp(-localAccY * 0.0014f - vel.y * 0.0018f, -0.009f, 0.009f);
-        bodyVy_ += ((tgtBodyY - bodyY_) * 72.0f - bodyVy_ * 13.5f) * h;
-        bodyY_ = std::clamp(bodyY_ + bodyVy_ * h, -0.010f, 0.010f);
+        float tgtBodyY = onGround ? 0.0f : std::clamp(-vel.y * 0.0010f, -0.005f, 0.005f);
+        bodyVy_ += ((tgtBodyY - bodyY_) * 60.0f - bodyVy_ * 15.5f) * h;
+        bodyY_ = std::clamp(bodyY_ + bodyVy_ * h, -0.006f, 0.006f);
     }
 
     // 4) Natural Periodic Eye Blink Animation (blinks every ~3.4-4.8s, 0.15s smooth close-open + occasional double-blink)
