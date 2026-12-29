@@ -353,6 +353,7 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         topBtn(locName, 68, hs.locIdx > 0, UIAction::CycleLocation, cyan);
         topBtn(todNames[hs.todIdx], 56, false, UIAction::CycleTod);
         if (!hs.jetActive) topBtn(camNames[hs.camMode], 50, hs.camMode == 2, UIAction::CycleCam);
+        topBtn(hs.navIdx >= 0 ? "GPS:ON" : "GPS", 50, hs.navIdx >= 0, UIAction::CycleNav, magenta);
         topBtn("RST", 36, false, UIAction::Respawn);
 
         // Compact second row for RT/PT / Upscaler / Res Scale / MFG / Weather / AO / live FPS badge
@@ -464,6 +465,56 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
             return true;
         };
 
+        // GTA V Purple GPS Route Polyline + Waypoint Pin + Turn Banner + 3D Floating Marker
+        if (hs.navIdx >= 0 && hs.navIdx < kShowcaseCount) {
+            Vec4 gpsCol{0.76f, 0.28f, 1.0f, 0.96f};
+            float distRem = std::fmod((hs.navDir > 0 ? (hs.navDestS - hs.navPlayerS) : (hs.navPlayerS - hs.navDestS)) + track.totalLen, track.totalLen);
+            float stepS = 18.0f;
+            int nSegs = std::min((int)(distRem / stepS) + 1, 90);
+            Vec2 prevPt{}; bool hasPrev = false;
+            for (int si = 0; si <= nSegs; ++si) {
+                float dNow = std::min((float)si * stepS, distRem);
+                float sampleS = std::fmod(hs.navPlayerS + (float)hs.navDir * dNow + track.totalLen, track.totalLen);
+                TrackSample tsp = track.sampleAtS(sampleS);
+                Vec2 curPt;
+                bool inside = worldToRadar(tsp.pos.x, tsp.pos.z, curPt);
+                if (inside && hasPrev) pushLine(prevPt, curPt, 3.4f, gpsCol);
+                prevPt = curPt; hasPrev = inside;
+            }
+            Vec2 wpPt;
+            if (!worldToRadar(hs.navDestX, hs.navDestZ, wpPt)) {
+                float dx = hs.navDestX - rx, dz = hs.navDestZ - rz;
+                float fwd = dx * sinY + dz * cosY;
+                float rgt = -dx * cosY + dz * sinY;
+                float ang = std::atan2(rgt, fwd);
+                float ex = clampf(std::sin(ang) * 0.45f, -0.45f, 0.45f);
+                float ey = clampf(-std::cos(ang) * 0.43f, -0.43f, 0.43f);
+                wpPt = {mmX + (0.5f + ex) * mmW, mmY + (0.5f + ey) * mmH};
+            }
+            pushRect(wpPt.x - 5.5f, wpPt.y - 5.5f, 11.0f, 11.0f, gpsCol, 5.5f, 1.5f, 1.0f);
+            pushRect(wpPt.x - 2.2f, wpPt.y - 2.2f, 4.4f, 4.4f, {1, 1, 1, 1}, 2.2f, 0, 0);
+
+            const char* turnStr = (hs.navDistM < 85.0f) ? "* ARRIVING"
+                                : (hs.navTurn == -2 ? "<< SHARP L"
+                                : (hs.navTurn == -1 ? "< TURN LEFT"
+                                : (hs.navTurn ==  2 ? ">> SHARP R"
+                                : (hs.navTurn ==  1 ? "> TURN RIGHT" : "^ STRAIGHT"))));
+            pushRect(mmX, mmY - 34.0f, mmW, 30.0f, {0.06f, 0.05f, 0.14f, 0.86f}, 8.0f, 1.2f, 0.65f);
+            pushText(mmX + 6.0f, mmY - 30.0f, 0.96f, turnStr, {0.86f, 0.56f, 1.0f, 1.0f});
+            if (hs.navDistM >= 1000.0f) std::snprintf(buf, sizeof(buf), "%.1f KM", hs.navDistM * 0.001f);
+            else std::snprintf(buf, sizeof(buf), "%d M", (int)std::round(hs.navDistM));
+            pushText(mmX + mmW - 52.0f, mmY - 30.0f, 0.96f, buf, amber, true, 48.0f);
+            pushText(mmX + 6.0f, mmY - 16.0f, 0.86f, kShowcaseSpots[hs.navIdx].name, {0.92f, 0.95f, 1.0f, 0.90f});
+
+            if (hs.navScrVis) {
+                float wx = hs.navScrX * W, wy = hs.navScrY * H;
+                pushRect(wx - 46.0f, wy - 36.0f, 92.0f, 24.0f, {0.08f, 0.05f, 0.16f, 0.78f}, 8.0f, 1.2f, 0.75f);
+                pushText(wx - 46.0f, wy - 32.0f, 0.88f, buf, {0.90f, 0.62f, 1.0f, 1.0f}, true, 92.0f);
+                pushText(wx - 46.0f, wy - 21.0f, 0.76f, kShowcaseSpots[hs.navIdx].name, {1, 1, 1, 0.88f}, true, 92.0f);
+                pushLine({wx - 8.0f, wy - 8.0f}, {wx, wy + 2.0f}, 2.6f, gpsCol);
+                pushLine({wx + 8.0f, wy - 8.0f}, {wx, wy + 2.0f}, 2.6f, gpsCol);
+            }
+        }
         // Traffic dots, Multiplayer peers & Parked SU7 Ultra blip (gold!) when on-foot
         Vec2 bp;
         for (const auto& tc : traffic) {

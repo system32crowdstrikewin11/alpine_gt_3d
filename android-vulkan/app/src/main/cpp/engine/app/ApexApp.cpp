@@ -420,7 +420,61 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
     switch (act) {
         case UIAction::StartRace:
             hudSnap_.timeTrial = true; hudSnap_.gameState = 1; hudSnap_.camMode = 0; hudSnap_.paused = false;
-            hudSnap_.onFoot = false; player_.active = false; hudSnap_.photoMode = false;
+            hudSnap_.onFoot = false;
+            hudSnap_.radarX = (player_.active ? player_.x : (car_.x));
+            hudSnap_.radarZ = (player_.active ? player_.z : (car_.z));
+            hudSnap_.radarYaw = std::atan2(camTarget_.x - camPos_.x, camTarget_.z - camPos_.z);
+            { static float _trT = 0.0f; _trT += 0.0166f; auto _tr = evaluateAlpineTrain(track_, _trT); hudSnap_.trainX = _tr.headPos.x; hudSnap_.trainZ = _tr.headPos.z; }
+            hudSnap_.navScrVis = false;
+            if (hudSnap_.navIdx >= 0 && hudSnap_.navIdx < kShowcaseCount) {
+                float dstS = kShowcaseSpots[hudSnap_.navIdx].sPos;
+                TrackSample dstSp = track_.sampleAtS(dstS);
+                TrackQuery pq = track_.queryNearest(hudSnap_.radarX, hudSnap_.radarZ);
+                float curS = pq.sample.s;
+                float fwdD = std::fmod(dstS - curS + track_.totalLen, track_.totalLen);
+                float revD = track_.totalLen - fwdD;
+                bool goFwd = (fwdD <= revD);
+                float routeD = goFwd ? fwdD : revD;
+                float straightD = std::hypot(dstSp.pos.x - hudSnap_.radarX, dstSp.pos.z - hudSnap_.radarZ);
+                hudSnap_.navDestX = dstSp.pos.x;
+                hudSnap_.navDestZ = dstSp.pos.z;
+                hudSnap_.navDestS = dstS;
+                hudSnap_.navPlayerS = curS;
+                hudSnap_.navDir = goFwd ? 1 : -1;
+                hudSnap_.navDistM = std::min(routeD, straightD + 40.0f);
+                if (straightD < 30.0f) {
+                    showToast(std::string("ARRIVED AT ") + kShowcaseSpots[hudSnap_.navIdx].name + "!", 3.2f);
+                    hudSnap_.navIdx = -1;
+                } else {
+                    float lookS = std::fmod(curS + (goFwd ? 48.0f : -48.0f) + track_.totalLen, track_.totalLen);
+                    TrackSample aSp = track_.sampleAtS(lookS);
+                    Vec3 t0 = pq.sample.tan * (goFwd ? 1.0f : -1.0f);
+                    Vec3 t1 = aSp.tan * (goFwd ? 1.0f : -1.0f);
+                    float crossY = t0.z * t1.x - t0.x * t1.z;
+                    if (std::fabs(crossY) > 0.44f) hudSnap_.navTurn = (crossY > 0.0f) ? 2 : -2;
+                    else if (std::fabs(crossY) > 0.17f) hudSnap_.navTurn = (crossY > 0.0f) ? 1 : -1;
+                    else hudSnap_.navTurn = 0;
+                    Vec3 wp = dstSp.pos + Vec3{0.0f, 11.0f, 0.0f};
+                    Vec3 cFwd = (camTarget_ - camPos_).normalized();
+                    Vec3 cRgt = Vec3::cross(cFwd, Vec3{0.0f, 1.0f, 0.0f}).normalized();
+                    Vec3 cUp  = Vec3::cross(cRgt, cFwd).normalized();
+                    Vec3 rel = wp - camPos_;
+                    float zc = Vec3::dot(rel, cFwd);
+                    if (zc > 2.0f) {
+                        float xc = Vec3::dot(rel, cRgt);
+                        float yc = Vec3::dot(rel, cUp);
+                        float aspect = 16.0f / 9.0f;
+                        float tanHalf = std::tan(clampf(camFov_, 0.35f, 1.9f) * 0.5f);
+                        float ndcX = xc / (zc * tanHalf * aspect);
+                        float ndcY = -yc / (zc * tanHalf);
+                        if (std::fabs(ndcX) < 0.96f && std::fabs(ndcY) < 0.92f) {
+                            hudSnap_.navScrX = ndcX * 0.5f + 0.5f;
+                            hudSnap_.navScrY = ndcY * 0.5f + 0.5f;
+                            hudSnap_.navScrVis = true;
+                        }
+                    }
+                }
+            } player_.active = false; hudSnap_.photoMode = false;
             jet_.active = false; hudSnap_.jetActive = false;
             resetBarriers(car_); resetCarToStart(car_, track_); camYaw_ = car_.yaw;
             forest_.invalidateGrass();
@@ -572,6 +626,15 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
             showToast(kTrfNames[hudSnap_.trafficLevel]);
             break;
         }
+        case UIAction::CycleNav:
+            hudSnap_.navIdx++;
+            if (hudSnap_.navIdx >= kShowcaseCount) hudSnap_.navIdx = -1;
+            if (hudSnap_.navIdx >= 0) {
+                showToast(std::string("GPS -> ") + kShowcaseSpots[hudSnap_.navIdx].name, 2.4f);
+            } else {
+                showToast("GPS NAVIGATION: OFF", 1.8f);
+            }
+            break;
         case UIAction::ExportVkInfo:
             exportVkPending_ = true;
             showToast("EXPORTING VULKAN PROFILE JSON...");

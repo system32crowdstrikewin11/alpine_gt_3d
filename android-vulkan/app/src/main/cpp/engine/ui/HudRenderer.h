@@ -34,7 +34,7 @@ enum class UIAction {
     ToggleOnFoot, ToggleFirstPerson,
     OpenPhotoMode, ExitPhotoMode, PhotoSnapPng, PhotoStartPt, PhotoCyclePtSamples, PhotoToggleHideUi,
     // v1.9.0 actions
-    ToggleJetMode, ToggleJetGear, CycleTexCodec, CycleCharacter, CycleTraffic, ExportVkInfo
+    ToggleJetMode, ToggleJetGear, CycleTexCodec, CycleCharacter, CycleTraffic, ExportVkInfo, CycleNav
 };
 
 struct UIJoyRect { float cx = 0, cy = 0, rad = 0; bool active = false; };
@@ -170,6 +170,15 @@ struct HudSnapshot {
     float joyX = 0.0f, joyY = 0.0f;
     float radarX = 0.0f, radarZ = 0.0f, radarYaw = 0.0f;
     float trainX = 0.0f, trainZ = 0.0f;
+    // GPS Navigation System state
+    int navIdx = -1; // -1 = OFF, 0..kShowcaseCount-1 = active landmark
+    float navDistM = 0.0f;
+    float navDestX = 0.0f, navDestZ = 0.0f;
+    float navDestS = 0.0f, navPlayerS = 0.0f;
+    int navDir = 1;  // +1 forward along loop, -1 reverse shortest route
+    int navTurn = 0; // 0=straight, -1=left, 1=right, -2=sharp left, 2=sharp right
+    float navScrX = 0.0f, navScrY = 0.0f; // normalized 0..1 screen coords for 3D floating waypoint
+    bool navScrVis = false;
     float sfxVol = 1.0f, bgmVol = 1.0f;
     int trafficLevel = 2; // 0=OFF, 1=LOW(6), 2=MED(12), 3=HIGH(24)
     std::string vkCapsLine = "VULKAN READY";

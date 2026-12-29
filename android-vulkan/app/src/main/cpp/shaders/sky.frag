@@ -56,11 +56,11 @@ float hash21(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-mediump vec3 auroraCurtain(vec3 rd, float t) {
+vec3 auroraCurtain(vec3 rd, float t) {
     float el = degrees(asin(clamp(rd.y, 0.0, 1.0)));
     if (el < 5.0) return vec3(0.0);
     float az = atan(rd.x, rd.z) / 6.2831853;
-    mediump vec3 acc = vec3(0.0);
+    vec3 acc = vec3(0.0);
     for (int k = 0; k < 2; ++k) {
         float fk = float(k);
         float n1 = texture(uNoiseTex, vec2(az + t * 0.0012 + fk * 0.19, 0.13 + fk * 0.31)).r;
@@ -71,7 +71,7 @@ mediump vec3 auroraCurtain(vec3 rd, float t) {
                   + texture(uNoiseTex, vec2(az * 28.0 - t * 0.005, 0.77 + fk * 0.17)).a * 0.4;
         float body = smoothstep(-5.0, 3.0, d) * exp(-max(d, 0.0) / (12.0 * (0.45 + 0.9 * ray)));
         float on = smoothstep(0.40, 0.62, texture(uNoiseTex, vec2(az * 2.0 + t * 0.0008, 0.52 + fk * 0.2)).r);
-        mediump vec3 tone = mix(vec3(0.10, 0.96, 0.76), vec3(0.18, 0.50, 0.98), smoothstep(2.0, 18.0, d));
+        vec3 tone = mix(vec3(0.10, 0.96, 0.76), vec3(0.18, 0.50, 0.98), smoothstep(2.0, 18.0, d));
         tone = mix(tone, vec3(0.64, 0.28, 0.96), smoothstep(14.0, 32.0, d) * 0.7);
         acc += tone * body * (0.28 + 0.95 * ray * ray) * on * (k == 0 ? 0.85 : 0.60);
     }
@@ -215,6 +215,6 @@ void main() {
         col = mix(col, cCol, cloud * smoothstep(0.025, 0.20, rd.y) * 0.76);
     }
 
-    if (g.uGradeVxParams.y > 2.5) max += auroraCurtain(rd, g.uCamPosTime.w) * 0.55;
+    if (g.uGradeVxParams.y > 2.5) col += auroraCurtain(rd, g.uCamPosTime.w) * 0.55;
     fragColor = vec4(max(col, 0.0), 1.0);
 }
