@@ -634,7 +634,7 @@ void ForestMeshes::updateGrassRing(VkContext& vk, const TrackData& track, float 
             if ((wx-cx)*(wx-cx) + (wz-cz)*(wz-cz) > rad*rad) continue;
             TrackQuery q = track.queryNearest(wx, wz);
             if (q.dist < kRoadHalfW + 1.0f) continue;
-        if (track.isNearSubRoute(x, z, 3.8f)) continue;
+        if (track.isNearSubRoute(wx, wz, 3.8f)) continue;
             if ((q.sample.isAnyBridge || q.sample.isRiverFord) && q.dist < 16.0f) continue;
             if (q.sample.isAirport && q.dist < 68.0f) continue;
             if (q.sample.isCity && q.dist < 32.0f) continue;
