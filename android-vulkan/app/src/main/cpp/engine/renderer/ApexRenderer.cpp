@@ -420,7 +420,7 @@ bool ApexRenderer::createRenderPasses(VkContext& vk) {
 bool ApexRenderer::createPipelines(VkContext& vk, const PlatformIO& io) {
     auto mk = [&](PipelineDesc d) { return vk.createPipeline(io, d); };
     const auto FF = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    pipeShadow_ = mk({rpShadow_, plShadow_, "shadow.vert.spv", nullptr, VertexLayout::Mesh3D, VK_CULL_MODE_BACK_BIT, FF, true, true, VK_COMPARE_OP_LESS, true, 3.0f, 6.0f, false, BlendMode::Opaque});
+    pipeShadow_ = mk({rpShadow_, plShadow_, "shadow.vert.spv", nullptr, VertexLayout::Mesh3D, VK_CULL_MODE_NONE, FF, true, true, VK_COMPARE_OP_LESS, true, 1.35f, 2.25f, false, BlendMode::Opaque});
     pipeShadowInst_ = mk({rpShadow_, plShadow_, "shadow_inst.vert.spv", nullptr, VertexLayout::Instanced3D, VK_CULL_MODE_BACK_BIT, FF, true, true, VK_COMPARE_OP_LESS, true, 3.0f, 6.0f, false, BlendMode::Opaque});
     pipeGbuf_ = mk({rpGbuf_, plGbuf_, "gbuf.vert.spv", "gbuf.frag.spv", VertexLayout::Mesh3D});
     pipeGbufInst_ = mk({rpGbuf_, plGbuf_, "gbuf_inst.vert.spv", "gbuf.frag.spv", VertexLayout::Instanced3D});
@@ -1945,7 +1945,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
             }
         }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeShadowInst_);
-        recordDrawForestCulled(cmd, forest, cullFrustum, {car.x, car.y, car.z}, true, false, false, pipeShadowInst_, VK_NULL_HANDLE, plShadow_, false, rs.drawDistScale, 0.0f);
+        recordDrawForestCulled(cmd, forest, cullFrustum, (rs.player && rs.player->active) ? Vec3{rs.player->x, rs.player->y, rs.player->z} : Vec3{car.x, car.y, car.z}, true, false, false, pipeShadowInst_, VK_NULL_HANDLE, plShadow_, false, rs.drawDistScale, 0.0f);
     }
     vkCmdEndRenderPass(cmd);
 

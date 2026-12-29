@@ -101,20 +101,19 @@ void main() {
     }
 
     if (partId == 2) {
-        // Genshin Face SDF Shadowing
         vec4 faceS = texture(uToonTex[6], vUv);
         vec3 alb = pow(max(faceS.rgb, vec3(1e-6)), vec3(2.2));
-        }
-        vec2 fwd = normalize(pc.uBaseMetal.xz + vec2(0.0, 1e-5));
-        vec2 rgt = normalize(pc.uFlakeRough.xz + vec2(1e-5, 0.0));
-        vec2 lxz = normalize(L.xz + vec2(1e-5));
-        float fDot = dot(fwd, lxz);
-        float rDot = dot(rgt, lxz);
-        vec2 sdfUv = (rDot > 0.0) ? vec2(1.0 - vUv.x, vUv.y) : vUv;
+        // Face SDF shadow lookup (smooth anime nose/cheek shadow from Genshin FaceLightmap)
+        vec2 fFwd = normalize(vec2(pc.uBaseMetal.x, pc.uBaseMetal.z) + vec2(1e-5, 0.0));
+        vec2 fRgt = normalize(vec2(pc.uFlakeRough.x, pc.uFlakeRough.z) + vec2(1e-5, 0.0));
+        vec2 lDir2 = normalize(vec2(L.x, L.z) + vec2(1e-5, 0.0));
+        float fDotL = dot(fFwd, lDir2);
+        float rDotL = dot(fRgt, lDir2);
+        vec2 sdfUv = (rDotL < 0.0) ? vec2(1.0 - vUv.x, vUv.y) : vUv;
         float sdf = texture(uToonTex[7], sdfUv).r;
-        float thresh = 1.0 - clamp(fDot * 0.5 + 0.5, 0.0, 1.0);
-        float faceLit = smoothstep(thresh - 0.045, thresh + 0.045, sdf);
-        // Sora Drift warm subsurface skin blood-scatter across the face shadow edge!
+        float faceThresh = 1.0 - (fDotL * 0.5 + 0.5);
+        float faceLit = smoothstep(faceThresh - 0.055, faceThresh + 0.055, sdf);
+        // Keep faces warmly lit even in shadow & add Sora Drift subsurface skin scatter!
         vec3 warmSkinShade = mix(vec3(0.86, 0.69, 0.73), vec3(0.62, 0.64, 0.82), nightT);
         float sssEdge = smoothstep(0.0, 0.45, faceLit) * smoothstep(1.0, 0.45, faceLit);
         vec3 sssGlow = alb * vec3(0.36, 0.10, 0.08) * sssEdge * (1.0 - nightT * 0.6);
