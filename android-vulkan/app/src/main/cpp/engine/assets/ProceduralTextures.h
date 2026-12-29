@@ -27,7 +27,8 @@ struct TextureSet {
 };
 
 struct TrackData;
-TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8 = false);
+struct PlatformIO;
+TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8 = false, const PlatformIO* io = nullptr);
 GpuImage bakeWorldLightmap(VkContext& vk, const TrackData& track, bool prefer8x8 = false);
 
 } // namespace apex

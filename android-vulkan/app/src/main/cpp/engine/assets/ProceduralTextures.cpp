@@ -1,12 +1,137 @@
 #include "ProceduralTextures.h"
 #include "../core/ThreadPool.h"
+#include "../platform/Platform.h"
 #include "../scene/Track.h"
 #include <vector>
 #include <cmath>
 #include <algorithm>
 #include <cstring>
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#include "../../third_party/stb_image.h"
+#pragma GCC diagnostic pop
+
 namespace apex {
+
+static bool loadRealTextureAsset(const PlatformIO* io, const char* fileName,
+                                 std::vector<uint8_t>& outRgba, uint32_t& outW, uint32_t& outH) {
+    if (!io || !fileName) return false;
+    std::vector<uint8_t> bytes;
+    std::string p1 = std::string("textures/") + fileName;
+    std::string p2 = std::string("src/main/assets/textures/") + fileName;
+    if (!io->readBinaryAsset(p1, bytes) && !io->readBinaryAsset(p2, bytes)) return false;
+    if (bytes.empty()) return false;
+    int w = 0, h = 0, ch = 0;
+    stbi_uc* raw = stbi_load_from_memory(bytes.data(), (int)bytes.size(), &w, &h, &ch, 4);
+    if (!raw || w <= 0 || h <= 0) return false;
+    outW = (uint32_t)w;
+    outH = (uint32_t)h;
+    outRgba.assign(raw, raw + (size_t)w * (size_t)h * 4);
+    stbi_image_free(raw);
+    return true;
+}
+
+static std::vector<uint8_t> tile2x2(const std::vector<uint8_t>& src, uint32_t sw, uint32_t sh,
+                                    uint32_t outS, bool isNormal) {
+    std::vector<uint8_t> dst((size_t)outS * outS * 4, 255);
+    ThreadPool::global().parallelFor(outS, 64, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y) {
+            uint32_t sy0 = (uint32_t)(((y * 2) % outS) * sh / outS);
+            uint32_t sy1 = (sy0 + 1) % sh;
+            for (uint32_t x = 0; x < outS; ++x) {
+                uint32_t sx0 = (uint32_t)(((x * 2) % outS) * sw / outS);
+                uint32_t sx1 = (sx0 + 1) % sw;
+                const uint8_t* p00 = &src[((size_t)sy0 * sw + sx0) * 4];
+                const uint8_t* p10 = &src[((size_t)sy0 * sw + sx1) * 4];
+                const uint8_t* p01 = &src[((size_t)sy1 * sw + sx0) * 4];
+                const uint8_t* p11 = &src[((size_t)sy1 * sw + sx1) * 4];
+                uint8_t* o = &dst[(y * outS + x) * 4];
+                if (isNormal) {
+                    float nx = 0, ny = 0, nz = 0;
+                    for (const uint8_t* p : {p00, p10, p01, p11}) {
+                        nx += (p[0] / 255.0f) * 2.0f - 1.0f;
+                        ny += (p[1] / 255.0f) * 2.0f - 1.0f;
+                        nz += (p[2] / 255.0f) * 2.0f - 1.0f;
+                    }
+                    Vec3 n = Vec3{nx, ny, nz}.normalized();
+                    o[0] = (uint8_t)std::clamp((int)std::lround((n.x * 0.5f + 0.5f) * 255.0f), 0, 255);
+                    o[1] = (uint8_t)std::clamp((int)std::lround((n.y * 0.5f + 0.5f) * 255.0f), 0, 255);
+                    o[2] = (uint8_t)std::clamp((int)std::lround((n.z * 0.5f + 0.5f) * 255.0f), 0, 255);
+                } else {
+                    for (int c = 0; c < 3; ++c) {
+                        o[c] = (uint8_t)((p00[c] + p10[c] + p01[c] + p11[c] + 2) >> 2);
+                    }
+                }
+                o[3] = 255;
+            }
+        }
+    });
+    return dst;
+}
+
+static void compositeTougeRoadOverlay(std::vector<uint8_t>& alb, std::vector<uint8_t>* rghOpt, uint32_t S) {
+    const float centers[4] = {0.20f, 0.39f, 0.61f, 0.80f};
+    ThreadPool::global().parallelFor(S, 64, [&](size_t y0, size_t y1) {
+        for (size_t y = y0; y < y1; ++y) {
+            float v = (float)y / (float)S;
+            for (uint32_t x = 0; x < S; ++x) {
+                float u = (float)x / (float)S;
+                size_t idx = (y * S + x) * 4;
+                float R = (float)alb[idx + 0] * 0.86f;
+                float G = (float)alb[idx + 1] * 0.86f;
+                float B = (float)alb[idx + 2] * 0.88f;
+                float rv = rghOpt ? (float)(*rghOpt)[idx] : 205.0f;
+
+                float tireWear = 0.0f;
+                for (float lc : centers) {
+                    float dl = std::fabs(u - (lc - 0.042f));
+                    float dr = std::fabs(u - (lc + 0.042f));
+                    tireWear = std::max({tireWear, std::exp(-dl * dl * 2500.0f), std::exp(-dr * dr * 2500.0f)});
+                }
+                R *= (1.0f - tireWear * 0.28f);
+                G *= (1.0f - tireWear * 0.28f);
+                B *= (1.0f - tireWear * 0.27f);
+                rv = clampf(rv - tireWear * 64.0f, 68.0f, 248.0f);
+
+                bool outerBand = (u < 0.095f && u > 0.015f) || (u > 0.905f && u < 0.985f);
+                float diagPhase = (u < 0.5f) ? fractf(v * 16.0f + u * 8.0f) : fractf(v * 16.0f - u * 8.0f);
+                bool hatchStripe = outerBand && (diagPhase < 0.42f);
+                bool whiteLine = (std::fabs(u - 0.105f) < 0.0075f) || (std::fabs(u - 0.895f) < 0.0075f);
+                bool laneDash  = (fractf(v * 3.0f) < 0.36f) &&
+                                 ((std::fabs(u - 0.305f) < 0.0056f) || (std::fabs(u - 0.695f) < 0.0056f));
+                bool centerAmb = (std::fabs(u - 0.487f) < 0.0062f) || (std::fabs(u - 0.513f) < 0.0062f);
+
+                float chip = clampf(0.76f + ((R + G + B) / (3.0f * 255.0f)) * 0.55f, 0.72f, 0.94f);
+                if (whiteLine || laneDash || hatchStripe) {
+                    float w = (hatchStripe ? 0.78f : 0.88f) * chip;
+                    R = lerpf(R, 236.0f, w); G = lerpf(G, 238.0f, w); B = lerpf(B, 242.0f, w);
+                    rv = lerpf(rv, 132.0f, w);
+                } else if (centerAmb) {
+                    float w = 0.90f * chip;
+                    R = lerpf(R, 242.0f, w); G = lerpf(G, 176.0f, w); B = lerpf(B, 30.0f, w);
+                    rv = lerpf(rv, 128.0f, w);
+                }
+                alb[idx + 0] = (uint8_t)std::clamp((int)std::lround(R), 0, 255);
+                alb[idx + 1] = (uint8_t)std::clamp((int)std::lround(G), 0, 255);
+                alb[idx + 2] = (uint8_t)std::clamp((int)std::lround(B), 0, 255);
+                alb[idx + 3] = 255;
+                if (rghOpt) {
+                    uint8_t u8r = (uint8_t)std::clamp((int)std::lround(rv), 0, 255);
+                    (*rghOpt)[idx + 0] = (*rghOpt)[idx + 1] = (*rghOpt)[idx + 2] = u8r;
+                    (*rghOpt)[idx + 3] = 255;
+                }
+            }
+        }
+    });
+}
+
 
 static uint8_t toU8f(float v) {
     return (uint8_t)std::clamp((int)std::round(v), 0, 255);
@@ -166,9 +291,10 @@ void TextureSet::destroy(VkContext& vk) {
     vk.destroyImage(leafCardTex);
 }
 
-TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8) {
+TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8, const PlatformIO* io) {
     TextureSet ts{};
     const int worldBlk = prefer8x8 ? 8 : 6;
+    int realMapsLoaded = 0;
 
     // 1) White + flat tangent normal
     {
@@ -196,7 +322,30 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8) {
         ts.noise256 = vk.uploadTextureRGBA8(px.data(), NS, NS, false, true);
     }
 
-    // 3) Upgraded 1024x1024 Highway Asphalt (crisp quartz/basalt aggregate, tar-sealed cracks, oil stain sheen, edge gravel, rumble grooves, weathered paint!)
+    // 3) Real 1K Asphalt PBR + Touge Markings Compositor
+    {
+        std::vector<uint8_t> rAlb, rNrm, rRgh;
+        uint32_t aw = 0, ah = 0, nw = 0, nh = 0, rw = 0, rh = 0;
+        if (loadRealTextureAsset(io, "asphalt_diff.jpg", rAlb, aw, ah)) {
+            const uint32_t S = 1024;
+            auto tiledAlb = tile2x2(rAlb, aw, ah, S, false);
+            bool hasRgh = loadRealTextureAsset(io, "asphalt_rough.jpg", rRgh, rw, rh);
+            std::vector<uint8_t> tiledRgh = hasRgh ? tile2x2(rRgh, rw, rh, S, false) : std::vector<uint8_t>(S * S * 4, 200);
+            compositeTougeRoadOverlay(tiledAlb, &tiledRgh, S);
+            ts.roadAlb = vk.uploadTextureAutoCompressed(tiledAlb.data(), S, S, false, false, true, 4);
+            ts.roadRgh = vk.uploadTextureAutoCompressed(tiledRgh.data(), S, S, false, false, true, 4);
+            realMapsLoaded += hasRgh ? 2 : 1;
+            if (loadRealTextureAsset(io, "asphalt_nor.jpg", rNrm, nw, nh)) {
+                auto tiledNrm = tile2x2(rNrm, nw, nh, S, true);
+                ts.roadNrm = vk.uploadTextureAutoCompressed(tiledNrm.data(), S, S, false, true, true, 4);
+                realMapsLoaded++;
+            } else {
+                uint8_t fn2[4] = {128,128,255,255};
+                ts.roadNrm = vk.uploadTextureRGBA8(fn2, 1, 1, false, false);
+            }
+        }
+    }
+    if (!ts.roadAlb.image)
     {
         const uint32_t RW = 1024, RH = 1024;
         std::vector<uint8_t> alb(RW * RH * 4), nrm(RW * RH * 4), rgh(RW * RH * 4);
@@ -295,7 +444,22 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8) {
         ts.roadRgh = vk.uploadTextureAutoCompressed(rgh.data(), RW, RH, false, false, true);
     }
 
-    // 4) Architectural Formwork Concrete (512x512 panel seams, tie-rod holes, weathering drip streaks, fine sand aggregate)
+    {
+        std::vector<uint8_t> buf; uint32_t w = 0, h = 0;
+        if (loadRealTextureAsset(io, "concrete_diff.jpg", buf, w, h)) {
+            ts.concrete = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, false, true, worldBlk);
+            realMapsLoaded++;
+            if (loadRealTextureAsset(io, "concrete_nor.jpg", buf, w, h)) {
+                ts.concreteNrm = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, true, true, 4);
+                realMapsLoaded++;
+            }
+            if (loadRealTextureAsset(io, "concrete_rough.jpg", buf, w, h)) {
+                ts.concreteRgh = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, false, true, worldBlk);
+                realMapsLoaded++;
+            }
+        }
+    }
+    if (!ts.concrete.image)
     {
         const uint32_t S = 512;
         std::vector<uint8_t> alb(S * S * 4);
@@ -369,7 +533,14 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8) {
         ts.guardrailRgh = uploadGray(vk, rgh, S, S, worldBlk);
     }
 
-    // 6) Lush Alpine Meadow Grass & Clover Texture (512x512 multi-scale blade clusters + soil micro-variation)
+    {
+        std::vector<uint8_t> buf; uint32_t w = 0, h = 0;
+        if (loadRealTextureAsset(io, "grass_diff.jpg", buf, w, h)) {
+            ts.terrain = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, false, true, worldBlk);
+            realMapsLoaded++;
+        }
+    }
+    if (!ts.terrain.image)
     {
         const uint32_t S = 512;
         std::vector<uint8_t> alb(S * S * 4);
@@ -392,7 +563,18 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8) {
         ts.terrain = vk.uploadTextureAutoCompressed(alb.data(), S, S, false, false, true, worldBlk);
     }
 
-    // 7) Fractured Striated Alpine Granite Rock + Lichen/Moss Seams (512x512 + crisp Sobel Normal)
+    {
+        std::vector<uint8_t> buf; uint32_t w = 0, h = 0;
+        if (loadRealTextureAsset(io, "rock_diff.jpg", buf, w, h)) {
+            ts.rock = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, false, true, worldBlk);
+            realMapsLoaded++;
+            if (loadRealTextureAsset(io, "rock_nor.jpg", buf, w, h)) {
+                ts.rockNrm = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, true, true, 4);
+                realMapsLoaded++;
+            }
+        }
+    }
+    if (!ts.rock.image)
     {
         const uint32_t S = 512;
         std::vector<uint8_t> alb(S * S * 4);
@@ -419,7 +601,18 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8) {
         ts.rockNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true, 4);
     }
 
-    // 8) Deep Furrowed Alpine Conifer Bark (512x512 + deep Sobel Normal)
+    {
+        std::vector<uint8_t> buf; uint32_t w = 0, h = 0;
+        if (loadRealTextureAsset(io, "bark_diff.jpg", buf, w, h)) {
+            ts.bark = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, false, true, worldBlk);
+            realMapsLoaded++;
+            if (loadRealTextureAsset(io, "bark_nor.jpg", buf, w, h)) {
+                ts.barkNrm = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, true, true, 4);
+                realMapsLoaded++;
+            }
+        }
+    }
+    if (!ts.bark.image)
     {
         const uint32_t S = 512;
         std::vector<uint8_t> alb(S * S * 4);
@@ -492,7 +685,18 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8) {
         ts.cityRgh = uploadGray(vk, rgh, S, S, worldBlk);
     }
 
-    // 10) Off-Road Jungle Rally Trail (512x512 damp red-earth mud, tire ruts, mossy edges, scattered river pebbles!)
+    {
+        std::vector<uint8_t> buf; uint32_t w = 0, h = 0;
+        if (loadRealTextureAsset(io, "mud_diff.jpg", buf, w, h)) {
+            ts.jungleAlb = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, false, true, worldBlk);
+            realMapsLoaded++;
+            if (loadRealTextureAsset(io, "mud_nor.jpg", buf, w, h)) {
+                ts.jungleNrm = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, true, true, 4);
+                realMapsLoaded++;
+            }
+        }
+    }
+    if (!ts.jungleAlb.image)
     {
         const uint32_t S = 512;
         std::vector<uint8_t> alb(S * S * 4);
@@ -691,6 +895,7 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8) {
     ts.toonFaceSdf  = loadToon("citlali/face_sdf.png",  false, false, 128, 128, 128, 255);
     ts.toonMetalMap = loadToon("citlali/metal_map.jpg", true,  true,  200, 205, 220, 255);
     ts.leafCardTex  = loadToon("leaf_card.png",         false, true,   90, 145,  60, 255);
+    APEX_LOGI("Textures ready: %d real asset maps loaded (compressed via %s)", realMapsLoaded, vk.texFormatLabel());
     return ts;
 }
 

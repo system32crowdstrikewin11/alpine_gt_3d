@@ -17,7 +17,7 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     vk.texCodecPref = std::clamp(pendingTexCodecPref_, 0, 4);
     const std::string pipeCachePath = io_.filesDir.empty() ? std::string() : (io_.filesDir + "/apex_vk_pipe.cache");
     if (!pipeCachePath.empty()) vk.loadPipelineCache(pipeCachePath);
-    tex_ = buildProceduralTextures(vk, hudSnap_.potatoMode);
+    tex_ = buildProceduralTextures(vk, hudSnap_.potatoMode, &io_);
     track_ = buildTrackData();
     tex_.lightmapTex = bakeWorldLightmap(vk, track_, hudSnap_.potatoMode);
     smoke_.reserve(384);
@@ -549,7 +549,7 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
                 vkOpt->texCodecPref = hudSnap_.texCodecPref;
                 vkDeviceWaitIdle(vkOpt->device);
                 tex_.destroy(*vkOpt);
-                tex_ = buildProceduralTextures(*vkOpt, hudSnap_.potatoMode);
+                tex_ = buildProceduralTextures(*vkOpt, hudSnap_.potatoMode, &io_);
                 tex_.lightmapTex = bakeWorldLightmap(*vkOpt, track_, hudSnap_.potatoMode);
                 renderer_.refreshTextures(*vkOpt, tex_, world_);
                 hudSnap_.texCodecPrefLabel = vkOpt->texCodecPrefLabel();
@@ -1528,7 +1528,7 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
         vk.texCodecPref = std::clamp(hudSnap_.texCodecPref, 0, 4);
         vkDeviceWaitIdle(vk.device);
         tex_.destroy(vk);
-        tex_ = buildProceduralTextures(vk, hudSnap_.potatoMode);
+        tex_ = buildProceduralTextures(vk, hudSnap_.potatoMode, &io_);
         tex_.lightmapTex = bakeWorldLightmap(vk, track_, hudSnap_.potatoMode);
         renderer_.refreshTextures(vk, tex_, world_);
         hudSnap_.texCodecPrefLabel = vk.texCodecPrefLabel();
