@@ -119,6 +119,7 @@ struct PipelineDesc {
     bool colorWrite = true;
     BlendMode blend = BlendMode::Opaque;
     uint32_t pushSize = sizeof(DrawPush);
+    int fragSpecMatMode = -1; // >=0 compiles specialized pbr.frag variant (cuts Mali register pressure!)
 };
 
 class VkContext {

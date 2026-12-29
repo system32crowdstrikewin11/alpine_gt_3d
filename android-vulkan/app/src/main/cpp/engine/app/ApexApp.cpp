@@ -443,7 +443,8 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
                 hudSnap_.navDestS = dstS;
                 hudSnap_.navPlayerS = curS;
                 hudSnap_.navDir = goFwd ? 1 : -1;
-                hudSnap_.navDistM = std::min(routeD, straightD + 40.0f);
+                bool offMainLoop = (pq.dist > kRoadHalfW + 22.0f);
+            hudSnap_.navDistM = offMainLoop ? straightD : routeD;
                 if (straightD < 30.0f) {
                     showToast(std::string("ARRIVED AT ") + kShowcaseSpots[hudSnap_.navIdx].name + "!", 3.2f);
                     hudSnap_.navIdx = -1;
@@ -1692,6 +1693,21 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
     if (exportVkPending_) {
         exportVkPending_ = false;
         std::string js = vk.exportVulkanProfileJson();
+        // Save BOTH .txt and .json straight into /sdcard/Download/ (plus external files fallback, ZERO copy-paste!)
+        {
+            auto tryWrite = [&](const std::string& path) -> bool {
+                std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+                if (!ofs.is_open()) return false;
+                ofs.write(js.data(), (std::streamsize)js.size());
+                return ofs.good();
+            };
+            bool savedSd = tryWrite("/sdcard/Download/apex_vk_profile.txt") && tryWrite("/sdcard/Download/apex_vk_profile.json");
+            if (!savedSd) {
+                // Use Android MediaStore.Downloads bridge in ApexActivity (works on Android 10-16 without storage perm!)
+                platformSaveToDownloads("apex_vk_profile.txt", js);
+                platformSaveToDownloads("apex_vk_profile.json", js);
+            }
+        }
         std::string outPath = io_.filesDir + "/vulkan_gpuinfo.json";
         io_.writeTextFile(outPath, js);
         io_.copyText(js);

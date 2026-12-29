@@ -324,6 +324,8 @@ float computeShadowPCF(vec3 wPos, vec3 N, vec3 sunDir, float NdotL, float distCa
     return mix(sh / float(nTaps), 1.0, smoothstep(44.0, 72.0, distCam));
 }
 
+layout(constant_id = 0) const int kSpecMatMode = -1;
+
 void main() {
     float time = g.uCamPosTime.w;
     vec3 camPos = g.uCamPosTime.xyz;
@@ -349,7 +351,7 @@ void main() {
 
     if (clipEnabled > 0.5 && vWPos.y < g.uCarFwdClipY.w) discard;
 
-    int matMode = pc.uFlags.x;
+    int matMode = (kSpecMatMode >= 0) ? kSpecMatMode : pc.uFlags.x;
     int useTex = pc.uFlags.y;
 
     vec3 N = normalize(vWNorm);

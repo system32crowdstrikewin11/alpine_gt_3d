@@ -116,4 +116,9 @@ void PlatformIO::saveScreenshotToGallery(const std::string& fileName, const std:
 }
 #endif
 
+
+void platformSaveToDownloads(const std::string& fileName, const std::string& content) {
+    (void)fileName; (void)content;
+}
+
 } // namespace apex

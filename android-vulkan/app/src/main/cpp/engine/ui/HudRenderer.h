@@ -180,6 +180,7 @@ struct HudSnapshot {
     float navScrX = 0.0f, navScrY = 0.0f; // normalized 0..1 screen coords for 3D floating waypoint
     bool navScrVis = false;
     bool fullMapOpen = false;
+    std::string gpuTiming;
     float sfxVol = 1.0f, bgmVol = 1.0f;
     int trafficLevel = 2; // 0=OFF, 1=LOW(6), 2=MED(12), 3=HIGH(24)
     std::string vkCapsLine = "VULKAN READY";

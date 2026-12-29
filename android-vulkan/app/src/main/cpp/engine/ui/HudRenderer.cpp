@@ -476,6 +476,15 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
             float stepS = 18.0f;
             int nSegs = std::min((int)(distRem / stepS) + 1, 90);
             Vec2 prevPt{}; bool hasPrev = false;
+            // Connect player's REAL position straight to route entry (never leaves a gap when off main road!)
+            {
+                TrackSample joinSp = track.sampleAtS(hs.navPlayerS);
+                Vec2 joinPt;
+                if (std::hypot(joinSp.pos.x - rx, joinSp.pos.z - rz) > kRoadHalfW + 14.0f &&
+                    worldToRadar(joinSp.pos.x, joinSp.pos.z, joinPt)) {
+                    pushLine({mmX + mmW * 0.5f, mmY + mmH * 0.5f}, joinPt, 2.8f, {0.32f, 0.90f, 1.0f, 0.90f});
+                }
+            }
             for (int si = 0; si <= nSegs; ++si) {
                 float dNow = std::min((float)si * stepS, distRem);
                 float sampleS = std::fmod(hs.navPlayerS + (float)hs.navDir * dNow + track.totalLen, track.totalLen);
@@ -910,6 +919,13 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         float tx = (W - tw) * 0.5f, ty = 74.0f;
         pushRect(tx, ty, tw, 34.0f, {0.04f,0.06f,0.10f,0.86f * hs.toastAlpha}, 17.0f, 1.2f, 0.42f * hs.toastAlpha);
         pushText(tx, ty + 11.0f, 1.4f, hs.toast.c_str(), {0.99f,0.92f,0.62f,hs.toastAlpha}, true, tw);
+    }
+
+    // Live Mali-G615 GPU Pass Timing Telemetry (SH/GB/RF/MN/FX/PP ms)
+    if (!hs.gpuTiming.empty() && !hs.fullMapOpen && !hs.photoMode) {
+        float tw = 290.0f;
+        pushRect(W - tw - 12.0f, 66.0f, tw, 17.0f, {0.04f, 0.06f, 0.10f, 0.70f}, 5.0f, 0.8f, 0.25f);
+        pushText(W - tw - 8.0f, 70.0f, 0.82f, hs.gpuTiming.c_str(), {0.58f, 0.96f, 0.82f, 0.95f});
     }
 
     // ---- FULLSCREEN INTERACTIVE SATELLITE MAP & GPS NAVIGATION PICKER ----

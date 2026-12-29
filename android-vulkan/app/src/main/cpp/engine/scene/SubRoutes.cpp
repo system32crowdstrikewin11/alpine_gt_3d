@@ -97,7 +97,7 @@ void buildSubRoutes(TrackData& track) {
     auto net = std::make_shared<SubRouteNetwork>();
 
     auto addRoute = [&](const std::vector<Vec2>& ctrl, float halfW, bool isDirt, bool closed) {
-        auto pts2 = catmullResample(ctrl, closed, 14.0f);
+        auto pts2 = catmullResample(ctrl, closed, 5.0f);
         SubRoutePoly poly;
         poly.halfW = halfW;
         poly.isDirt = isDirt;
@@ -111,14 +111,14 @@ void buildSubRoutes(TrackData& track) {
             if (i > 0) accS += std::hypot(x - poly.pts.back().pos.x, z - poly.pts.back().pos.z);
 
             TrackQuery q = track.queryNearest(x, z);
-            bool pin = (q.dist < kRoadHalfW + 9.0f);
+            bool pin = (q.dist < kRoadHalfW + 15.0f);
             float y = pin ? q.sample.pos.y : std::max(track.getTerrainHeightBase(x, z, &q), kLakeY + 1.5f);
             poly.pts.push_back({{x, y, z}, accS, pin});
         }
 
         // 10-pass Laplacian height smoothing for silky-smooth drivable mountain grades!
         int n = (int)poly.pts.size();
-        for (int pass = 0; pass < 10; ++pass) {
+        for (int pass = 0; pass < 18; ++pass) {
             std::vector<float> ny(n);
             for (int i = 0; i < n; ++i) {
                 if (poly.pts[i].pinned) { ny[i] = poly.pts[i].pos.y; continue; }
@@ -159,7 +159,7 @@ void buildSubRoutes(TrackData& track) {
 
     // 3) RADIAL MOUNTAIN CONNECTORS + OUTER CORNER SPURS (matching user's blue map!)
     // North Pass -> Outer Ring -> North Summit Spur
-    addRoute({inN, {-10.0f, -600.0f}, {15.0f, -845.0f}, {45.0f, -1045.0f}}, 5.6f, false, false);
+    addRoute({inN, {-10.0f, -600.0f}, {15.0f, -845.0f}, {45.0f, -1020.0f}}, 5.6f, false, false);
     // Northeast Pass -> Outer Ring -> NE Alpine Peak Spur
     addRoute({inNE, {460.0f, -470.0f}, {640.0f, -630.0f}, {950.0f, -920.0f}}, 5.4f, false, false);
     // East Mountain Ridge Connector
@@ -234,13 +234,19 @@ void buildSubRouteMeshes(VkContext& vk, const TrackData& track, WorldMeshes& wm)
             float hl = std::max(std::hypot(tan.x, tan.z), 1e-4f);
             Vec3 rgt{tan.z / hl, 0.0f, -tan.x / hl};
 
-            // Slightly raise road ribbon above carved terrain (+0.11m), tapered gently where meeting main loop
+            // Sample exact final carved terrain at left/center/right edges so road NEVER clips hills or drops at junctions!
             TrackQuery mq = track.queryNearest(p.x, p.z);
-            float yLift = (mq.dist < kRoadHalfW + 1.5f) ? 0.03f : 0.11f;
-            float vCoord = (i == n && r.closed) ? (r.pts.back().s + 14.0f) * 0.09f : r.pts[idx].s * 0.09f;
+            bool insideMain = (mq.dist < kRoadHalfW + 0.6f);
+            float vCoord = (i == n && r.closed) ? (r.pts.back().s + 5.0f) * 0.09f : r.pts[idx].s * 0.09f;
+            Vec3 rawL = p - rgt * r.halfW;
+            Vec3 rawR = p + rgt * r.halfW;
+            float yC = insideMain ? mq.sample.pos.y : track.getTerrainHeight(p.x, p.z, &mq);
+            float yL = insideMain ? mq.sample.pos.y : std::max(yC, track.getTerrainHeight(rawL.x, rawL.z));
+            float yR = insideMain ? mq.sample.pos.y : std::max(yC, track.getTerrainHeight(rawR.x, rawR.z));
+            float yLift = insideMain ? -0.04f : (mq.dist < kRoadHalfW + 5.5f ? 0.04f : 0.12f);
 
-            Vec3 pL = p - rgt * r.halfW + Vec3{0.0f, yLift, 0.0f};
-            Vec3 pR = p + rgt * r.halfW + Vec3{0.0f, yLift, 0.0f};
+            Vec3 pL{rawL.x, yL + yLift, rawL.z};
+            Vec3 pR{rawR.x, yR + yLift, rawR.z};
             // Subtle darker road shoulder tint vs brighter asphalt center
             float colV = r.isDirt ? 0.88f : 0.96f;
             dst.verts.push_back({pL.x, pL.y, pL.z, 0.0f, 1.0f, 0.0f, 0.0f, vCoord, colV, colV, colV});

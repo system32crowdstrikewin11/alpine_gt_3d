@@ -530,4 +530,44 @@ public class ApexActivity extends NativeActivity {
             return "";
         }
     }
+
+    public static String saveTextToDownloads(String fileName, String content) {
+        ApexActivity act = sInstance;
+        if (act == null || fileName == null || content == null) return "";
+        byte[] bytes = content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        // 1) Android 10+ MediaStore.Downloads -> saves straight to /sdcard/Download/ with ZERO storage permission!
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                android.content.ContentResolver cr = act.getContentResolver();
+                android.net.Uri col = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                cr.delete(col, android.provider.MediaStore.MediaColumns.DISPLAY_NAME + "=?", new String[]{fileName});
+                android.content.ContentValues cv = new android.content.ContentValues();
+                cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, fileName.endsWith(".json") ? "application/json" : "text/plain");
+                cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS);
+                android.net.Uri uri = cr.insert(col, cv);
+                if (uri != null) {
+                    try (java.io.OutputStream os = cr.openOutputStream(uri)) {
+                        if (os != null) { os.write(bytes); os.flush(); return "/sdcard/Download/" + fileName; }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        // 2) Fallback: direct /sdcard/Download or app external Downloads folder
+        for (java.io.File dir : new java.io.File[]{
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+                act.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
+        }) {
+            if (dir == null) continue;
+            try {
+                if (!dir.exists()) dir.mkdirs();
+                java.io.File out = new java.io.File(dir, fileName);
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                    fos.write(bytes); fos.flush(); return out.getAbsolutePath();
+                }
+            } catch (Throwable ignored) {}
+        }
+        return "";
+    }
+
 }

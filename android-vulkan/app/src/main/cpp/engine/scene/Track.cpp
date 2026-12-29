@@ -256,10 +256,10 @@ float TrackData::getTerrainHeight(float x, float z, const TrackQuery* nearestPre
     if (!subRoutes) return h;
     SubRouteHit sr = querySubRoute(x, z);
     if (!sr.valid || sr.dist > sr.halfW + 15.0f) return h;
-    // Always preserve the main inner highway seamlessly at intersections!
+    // Seamlessly blend sub-route roadbed right up to the main highway edge (zero step drop!)
     TrackQuery q = nearestPre ? *nearestPre : queryNearest(x, z);
-    if (q.dist < kRoadHalfW + 3.0f) return h;
-    float mainFade = clampf((q.dist - (kRoadHalfW + 3.0f)) / 9.0f, 0.0f, 1.0f);
+    if (q.dist < kRoadHalfW + 0.4f) return h;
+    float mainFade = clampf((q.dist - (kRoadHalfW + 0.4f)) / 6.0f, 0.0f, 1.0f);
     float roadW = (sr.dist <= sr.halfW + 1.4f)
         ? 1.0f
         : (1.0f - clampf((sr.dist - (sr.halfW + 1.4f)) / 13.6f, 0.0f, 1.0f));
@@ -404,6 +404,9 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track, const Platfo
                     addOBB(bulbG, bp + Vec3{0, 0.92f, 0} + a.right * (-side * 0.20f), a.right, {0,1,0}, a.tan, 0.04f, 0.14f, 0.10f, {0.22f, 0.88f, 1.0f});
                 }
             } else {
+                // Leave clean open driveways (no guardrail!) wherever a sub-route joins the main highway!
+                Vec3 midEdge = (a.pos + b.pos) * 0.5f + a.right * (side * (kRoadHalfW + 1.8f));
+                if (!a.isBridge && !a.isTunnel && track.isNearSubRoute(midEdge.x, midEdge.z, 5.5f)) continue;
                 // Galvanized steel 3D W-beam guardrail outside curb (tracked per segment for clean break hiding!)
                 uint32_t rFirstIdx = (uint32_t)railG.data.indices.size();
                 float roIn = side * (kRoadHalfW + 0.34f);

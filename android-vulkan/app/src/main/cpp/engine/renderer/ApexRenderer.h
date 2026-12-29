@@ -315,7 +315,7 @@ private:
     VkPipeline pipeGbuf_ = VK_NULL_HANDLE, pipeGbufInst_ = VK_NULL_HANDLE;
     VkPipeline pipeSsao_ = VK_NULL_HANDLE, pipeBlur_ = VK_NULL_HANDLE;
     VkPipeline pipeSsr_ = VK_NULL_HANDLE, pipeSsrComp_ = VK_NULL_HANDLE;
-    VkPipeline pipePbrMain_ = VK_NULL_HANDLE, pipePbrRefl_ = VK_NULL_HANDLE, pipePbrCube_ = VK_NULL_HANDLE;
+    VkPipeline pipePbrTerrain_ = VK_NULL_HANDLE, pipePbrMain_ = VK_NULL_HANDLE, pipePbrRefl_ = VK_NULL_HANDLE, pipePbrCube_ = VK_NULL_HANDLE;
     VkPipeline pipeWaterMain_ = VK_NULL_HANDLE;
     VkPipeline pipePbrMainRt_ = VK_NULL_HANDLE, pipeWaterMainRt_ = VK_NULL_HANDLE;
     VkPipeline pipeInstMain_ = VK_NULL_HANDLE, pipeInstGrass_ = VK_NULL_HANDLE, pipeInstRefl_ = VK_NULL_HANDLE, pipeInstCube_ = VK_NULL_HANDLE;
@@ -381,6 +381,15 @@ private:
     int cubeCursor_ = 0;
     uint64_t frameCount_ = 0;
     bool descriptorsInitialized_ = false;
+    // Zero-overhead GPU Timestamp Profiler (vkCmdWriteTimestamp per render pass)
+    VkQueryPool tsQueryPool_ = VK_NULL_HANDLE;
+    float tsPeriodNs_ = 0.0f;
+    bool tsHasData_[VkContext::kMaxFramesInFlight] = {};
+    bool shadowCleared_ = false;
+    char gpuTimingLine_[128] = "";
+public:
+    const char* gpuTimingSummary() const { return gpuTimingLine_; }
+private:
 };
 
 } // namespace apex

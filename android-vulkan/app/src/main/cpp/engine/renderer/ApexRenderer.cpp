@@ -430,9 +430,10 @@ bool ApexRenderer::createPipelines(VkContext& vk, const PlatformIO& io) {
     pipeSsrComp_ = mk({rpHdrLoad_, plPost1_, "full.vert.spv", "ssr_comp.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, false, false, VK_COMPARE_OP_ALWAYS, false, 0, 0, true, BlendMode::Alpha});
 
     pipePbrMain_ = mk({rpHdrClear_, plPbr_, "pbr.vert.spv", "pbr.frag.spv", VertexLayout::Mesh3D});
+    { PipelineDesc td{rpHdrClear_, plPbr_, "pbr.vert.spv", "pbr.frag.spv", VertexLayout::Mesh3D}; td.fragSpecMatMode = 0; pipePbrTerrain_ = mk(td); }
     pipePbrRefl_ = mk({rpRefl_, plPbr_, "pbr.vert.spv", "pbr.frag.spv", VertexLayout::Mesh3D});
     pipePbrCube_ = mk({rpCube_, plPbr_, "pbr.vert.spv", "pbr.frag.spv", VertexLayout::Mesh3D});
-    pipeWaterMain_ = mk({rpHdrLoad_, plPbr_, "pbr.vert.spv", "pbr.frag.spv", VertexLayout::Mesh3D, VK_CULL_MODE_NONE, FF, true, false, VK_COMPARE_OP_LESS, false, 0, 0, true, BlendMode::Alpha});
+    { PipelineDesc wd{rpHdrLoad_, plPbr_, "pbr.vert.spv", "pbr.frag.spv", VertexLayout::Mesh3D, VK_CULL_MODE_NONE, FF, true, false, VK_COMPARE_OP_LESS, false, 0, 0, true, BlendMode::Alpha}; wd.fragSpecMatMode = 4; pipeWaterMain_ = mk(wd); }
     pipeInstMain_ = mk({rpHdrClear_, plInst_, "inst.vert.spv", "inst.frag.spv", VertexLayout::Instanced3D});
     pipeInstGrass_ = mk({rpHdrClear_, plInst_, "inst.vert.spv", "inst.frag.spv", VertexLayout::Instanced3D, VK_CULL_MODE_NONE});
     pipeInstRefl_ = mk({rpRefl_, plInst_, "inst.vert.spv", "inst.frag.spv", VertexLayout::Instanced3D});
@@ -493,6 +494,17 @@ bool ApexRenderer::createPipelines(VkContext& vk, const PlatformIO& io) {
               pipeFxAlpha_ && pipeFxAdd_ && pipeBright_ && pipeGauss_ &&
               pipeComp_ && pipeCompFg_ && pipeBlitSwap_ && pipeUI_;
     if (!ok) APEX_LOGE("One or more Vulkan pipelines failed to create!");
+    {
+        VkPhysicalDeviceProperties pdp{};
+        vkGetPhysicalDeviceProperties(vk.physicalDevice, &pdp);
+        tsPeriodNs_ = pdp.limits.timestampPeriod;
+        if (tsPeriodNs_ > 0.0f) {
+            VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qci.queryCount = 16 * VkContext::kMaxFramesInFlight;
+            if (vkCreateQueryPool(vk.device, &qci, nullptr, &tsQueryPool_) != VK_SUCCESS) tsQueryPool_ = VK_NULL_HANDLE;
+        }
+    }
     return ok;
 }
 
@@ -1874,6 +1886,31 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         {{1,0,0},{0,-1,0}}, {{-1,0,0},{0,-1,0}}, {{0,1,0},{0,0,1}},
         {{0,-1,0},{0,0,-1}}, {{0,0,1},{0,-1,0}}, {{0,0,-1},{0,-1,0}}
     };
+    const uint32_t tsBase = (uint32_t)vk.frameIdx * 16u;
+    auto tsMark = [&](uint32_t slot) {
+        if (tsQueryPool_) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsQueryPool_, tsBase + slot);
+    };
+    if (tsQueryPool_) {
+        if (tsHasData_[vk.frameIdx]) {
+            uint64_t qRes[14]{};
+            if (vkGetQueryPoolResults(vk.device, tsQueryPool_, tsBase, 14, sizeof(qRes), qRes, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                auto ms = [&](int a, int b) -> float {
+                    return (qRes[b] >= qRes[a]) ? (float)((double)(qRes[b] - qRes[a]) * (double)tsPeriodNs_ * 1e-6) : 0.0f;
+                };
+                static float sSh = 0, sGb = 0, sRf = 0, sMn = 0, sFx = 0, sPp = 0;
+                sSh = sSh * 0.85f + ms(1, 2) * 0.15f;
+                sGb = sGb * 0.85f + ms(3, 4) * 0.15f;
+                sRf = sRf * 0.85f + ms(4, 5) * 0.15f;
+                sMn = sMn * 0.85f + ms(5, 6) * 0.15f;
+                sFx = sFx * 0.85f + ms(6, 7) * 0.15f;
+                sPp = sPp * 0.85f + ms(7, 8) * 0.15f;
+                std::snprintf(gpuTimingLine_, sizeof(gpuTimingLine_), "GPU ms SH:%.1f GB:%.1f RF:%.1f MN:%.1f FX:%.1f PP:%.1f",
+                              sSh, sGb, sRf, sMn, sFx, sPp);
+            }
+        }
+        vkCmdResetQueryPool(cmd, tsQueryPool_, tsBase, 16);
+        tsMark(0);
+    }
     Mat4 cProj = Mat4::perspectiveVK(kPi * 0.5f, 1.0f, 0.4f, 1500.0f);
     Vec3 cEye = (rs.jet && rs.jet->active) ? Vec3{rs.jet->x, rs.jet->y + 2.2f, rs.jet->z} : Vec3{car.x, car.y + 1.15f, car.z};
     int cubeStride = (rs.potatoMode || rtHwActive) ? 16 : (rs.quality == 2 ? 5 : (rs.quality == 1 ? 8 : 10));
@@ -1899,10 +1936,13 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         cubeCursor_ = endF % 6;
     }
 
-    // ---- PASS 2: DIRECTIONAL SUN SHADOW MAP (cleared & skipped when shadowOn==false or potatoMode!) ----
+    tsMark(1);
+    // ---- PASS 2: DIRECTIONAL SUN SHADOW MAP (ZERO tile clear/store when OFF or Potato Mode!) ----
     DrawPush shPc{Mat4::identity(), {1,1,1,0}, {0,0,0,0}, {0,0,0,0}, {0,0,0,0}};
-    beginRp(rpShadow_, fbShadow_, smapSz_, smapSz_, {0,0,0,0}, false, true);
-    if (rs.shadowOn && !rs.potatoMode) {
+    const bool runShadow = (rs.shadowOn && !rs.potatoMode);
+    if (runShadow || !shadowCleared_) {
+        beginRp(rpShadow_, fbShadow_, smapSz_, smapSz_, {0,0,0,0}, false, true);
+        if (runShadow) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeShadow_);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plShadow_, 0, 1, &dsUboMain_[vk.frameIdx], 0, nullptr);
         vkCmdPushConstants(cmd, plShadow_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
@@ -1950,7 +1990,10 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         recordDrawForestCulled(cmd, forest, cullFrustum, (rs.player && rs.player->active) ? Vec3{rs.player->x, rs.player->y, rs.player->z} : Vec3{car.x, car.y, car.z}, true, false, false, pipeShadowInst_, VK_NULL_HANDLE, plShadow_, false, rs.drawDistScale, 0.0f);
     }
     vkCmdEndRenderPass(cmd);
+        shadowCleared_ = !runShadow;
+    }
 
+    tsMark(2);
     // ---- PASS 2b: 3D VOXEL RADIANCE CLIPMAP (VXGI 32x16x32 Inject + 3D Diffusion!) ----
     if (rs.vxgiOn && vxgiReady_ && !rs.potatoMode && ((frameCount_ & 3u) == 1u || cubeDirty_)) {
         vk.transitionImage(cmd, voxelA_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
@@ -1967,6 +2010,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vk.transitionImage(cmd, voxelB_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 
+    tsMark(3);
     // ---- PASS 3: G-BUFFER (full reflectivity masks + depth for SSAO, RT, Motion Blur, VolFog!) ----
     beginRp(rpGbuf_, fbGbuf_, W_, H_, {0.5f,0.5f,1.0f,0.0f}, true, true);
     const bool needGbuf = !rs.potatoMode && (rs.aoOn || activeRtMode > 0 || rs.ssrOn || rs.volFogOn || (useUp || useFg) || (rs.motionBlur > 0.02f));
@@ -2063,6 +2107,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdEndRenderPass(cmd);
     }
 
+    tsMark(4);
     // ---- PASS 3b: HALF-RES PLANAR WATER REFLECTION (always sync-safe for Mali AFBC!) ----
     if (needPlanar) {
         beginRp(rpRefl_, fbRefl_, reflW_, reflH_, {tod.fogColor, 1.0f}, true, true);
@@ -2130,6 +2175,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         }
     }
 
+    tsMark(5);
     // ---- PASS 4: MAIN FORWARD HDR OPAQUE SCENE ----
     beginRp(rpHdrClear_, fbHdr_, W_, H_, {tod.fogColor, 1.0f}, true, true);
     recordDrawWorld(cmd, dsUboMain_[vk.frameIdx], vk.frameIdx, world, forest, cm, jm, customCar, fit, car, rs, traffic, matCar, cullFrustum, false, false, rtHwActive, remotePeers);
@@ -2163,6 +2209,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdEndRenderPass(cmd);
     }
 
+    tsMark(6);
     // ---- PASS 5: COMPOSITE CLOUDS + VOLFOG + WATER + FX + WEATHER (RAIN/SNOW) ----
     beginRp(rpHdrLoad_, fbHdr_, W_, H_, {0,0,0,0}, false, false);
     if (rs.cloudsOn && !rs.potatoMode) {
@@ -2375,6 +2422,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     }
     vkCmdEndRenderPass(cmd);
 
+    tsMark(7);
     // ---- PASS 6a: MOTION VECTORS + OFFICIAL QUALCOMM SGSR2 OR OFFICIAL AMD FIDELITYFX FSR 3.1.4 ----
     if (useUp || useFg) {
         ffx_.recordMotionVectors(cmd, vk, dsUboMain_[vk.frameIdx], gbufDepth_);
@@ -2515,6 +2563,8 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdEndRenderPass(cmd);
     }
 
+    tsMark(8);
+    if (tsQueryPool_) tsHasData_[vk.frameIdx] = true;
     prevUnjitVP_ = vpUnjit;
     Mat4::invert(vpUnjit, prevInvUnjitVP_);
     prevJitNdc_ = jitNdc;
@@ -2524,6 +2574,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
 
 void ApexRenderer::destroy(VkContext& vk) {
     vkDeviceWaitIdle(vk.device);
+    if (tsQueryPool_) { vkDestroyQueryPool(vk.device, tsQueryPool_, nullptr); tsQueryPool_ = VK_NULL_HANDLE; }
     ffx_.destroy(vk);
     destroyTargets(vk);
     rt_.destroy(vk);
@@ -2547,7 +2598,7 @@ void ApexRenderer::destroy(VkContext& vk) {
     auto dp = [&](VkPipeline& p) { if (p) { vkDestroyPipeline(vk.device, p, nullptr); p = VK_NULL_HANDLE; } };
     dp(pipeShadow_); dp(pipeShadowInst_); dp(pipeGbuf_); dp(pipeGbufInst_);
     dp(pipeSsao_); dp(pipeBlur_); dp(pipeSsr_); dp(pipeSsrComp_);
-    dp(pipePbrMain_); dp(pipePbrRefl_); dp(pipePbrCube_); dp(pipeWaterMain_);
+    dp(pipePbrTerrain_); dp(pipePbrMain_); dp(pipePbrRefl_); dp(pipePbrCube_); dp(pipeWaterMain_);
     dp(pipePbrMainRt_); dp(pipeWaterMainRt_);
     dp(pipeInstMain_); dp(pipeInstGrass_); dp(pipeInstRefl_); dp(pipeInstCube_);
     dp(pipeInstMainRt_); dp(pipeInstGrassRt_);

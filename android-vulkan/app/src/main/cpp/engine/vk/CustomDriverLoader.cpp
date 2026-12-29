@@ -160,8 +160,10 @@ void CustomDriverLoader::clearBootSentinel(const std::string& filesDir) {
 }
 
 #if defined(__ANDROID__)
-// AdrenoTools-compatible linker namespace lookup (works across vendor ICD builds without root if linker exports it).
-using CreateNsFn = struct android_namespace_t* (*)(const char*, const char*, const char*, uint64_t, const char*, struct android_namespace_t*);
+// AdrenoTools / AOSP GraphicsEnv-compatible linker namespace APIs (gives PanVK/Turnip access to sphal libhardware.so!)
+using CreateNsFn      = struct android_namespace_t* (*)(const char*, const char*, const char*, uint64_t, const char*, struct android_namespace_t*);
+using GetExportedNsFn = struct android_namespace_t* (*)(const char*);
+using LinkNsFn        = bool (*)(struct android_namespace_t*, struct android_namespace_t*, const char*);
 #endif
 
 bool CustomDriverLoader::tryOpenActive(const std::string& filesDir) {
@@ -191,23 +193,61 @@ bool CustomDriverLoader::tryOpenActive(const std::string& filesDir) {
     }
 
 #if defined(__ANDROID__)
-    // 1) Try isolated android_dlopen_ext namespace (matches AdrenoTools / Turnip / PanVK-Kbase / RADV loader convention)
-    auto fnCreateNs = reinterpret_cast<CreateNsFn>(dlsym(RTLD_DEFAULT, "android_create_namespace"));
+    // 1) AdrenoTools / AOSP GraphicsEnv namespace loader: link sphal/vendor/vndk so PanVK finds libhardware.so, libsync.so, libdrm.so!
+    void* dlAndroid = dlopen("libdl_android.so", RTLD_NOW | RTLD_LOCAL);
+    auto findLinkerSym = [&](const char* sym) -> void* {
+        void* p = dlsym(RTLD_DEFAULT, sym);
+        if (!p && dlAndroid) p = dlsym(dlAndroid, sym);
+        return p;
+    };
+    auto fnCreateNs = reinterpret_cast<CreateNsFn>(findLinkerSym("android_create_namespace"));
+    auto fnGetNs    = reinterpret_cast<GetExportedNsFn>(findLinkerSym("android_get_exported_namespace"));
+    auto fnLinkNs   = reinterpret_cast<LinkNsFn>(findLinkerSym("android_link_namespaces"));
+
+    struct android_namespace_t* vendorNs = nullptr;
+    struct android_namespace_t* sphalNs  = nullptr;
+    struct android_namespace_t* defNs    = nullptr;
+    if (fnGetNs) {
+        sphalNs = fnGetNs("sphal");
+        defNs   = fnGetNs("default");
+        for (const char* nm : {"sphal", "vendor", "vndk", "default"}) {
+            if (auto* cand = fnGetNs(nm)) { vendorNs = cand; break; }
+        }
+    }
+    const char* kSharedLibs =
+        "libhardware.so:libsync.so:libnativewindow.so:liblog.so:libdl.so:libc.so:libm.so:"
+        "libz.so:libdrm.so:libion.so:libdmabufheap.so:libutils.so:libcutils.so:libbase.so:"
+        "libvulkan.so:libandroid.so:libEGL.so:libGLESv2.so:libstdc++.so:libc++.so:libvndksupport.so";
+    std::string search = info.dirPath + ":/vendor/lib64:/vendor/lib64/hw:/odm/lib64:/system/lib64";
+    std::string lastNsErr;
+
     if (fnCreateNs) {
-        std::string search = info.dirPath + ":/system/lib64:/vendor/lib64:/vendor/lib64/hw";
-        auto* ns = fnCreateNs("apex_custom_vk", info.dirPath.c_str(), search.c_str(),
-                              0x2 /* ANDROID_NAMESPACE_TYPE_ISOLATED */,
-                              "/system/:/data/:/vendor/", nullptr);
-        if (ns) {
+        for (uint64_t nsType : {0x3ULL /* SHARED|ISOLATED */, 0x2ULL /* SHARED */, 0x1ULL /* ISOLATED */}) {
+            auto* ns = fnCreateNs("apex_custom_vk", search.c_str(), search.c_str(),
+                                  nsType, "/:/system/:/vendor/:/odm/:/product/:/data/", vendorNs);
+            if (!ns) continue;
+            if (fnLinkNs) {
+                if (sphalNs) fnLinkNs(ns, sphalNs, kSharedLibs);
+                if (defNs)   fnLinkNs(ns, defNs,   kSharedLibs);
+            }
             android_dlextinfo ext{};
             ext.flags = ANDROID_DLEXT_USE_NAMESPACE;
             ext.library_namespace = ns;
             handle_ = android_dlopen_ext(info.libPath.c_str(), RTLD_NOW | RTLD_LOCAL, &ext);
-            if (!handle_) {
-                APEX_LOGW("android_dlopen_ext ns load failed (%s); falling back to standard dlopen", dlerror());
-            }
+            if (handle_) break;
+            const char* e = dlerror();
+            if (e) lastNsErr = e;
+            APEX_LOGW("android_dlopen_ext ns(type=%llu) failed: %s", (unsigned long long)nsType, e ? e : "?");
         }
     }
+    if (!handle_ && vendorNs) {
+        android_dlextinfo ext{};
+        ext.flags = ANDROID_DLEXT_USE_NAMESPACE;
+        ext.library_namespace = vendorNs;
+        handle_ = android_dlopen_ext(info.libPath.c_str(), RTLD_NOW | RTLD_LOCAL, &ext);
+        if (!handle_) { const char* e = dlerror(); if (e) lastNsErr = e; }
+    }
+    if (dlAndroid) dlclose(dlAndroid);
 #endif
     if (!handle_) {
         handle_ = dlopen(info.libPath.c_str(), RTLD_NOW | RTLD_LOCAL);

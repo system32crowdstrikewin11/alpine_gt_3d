@@ -43,4 +43,6 @@ struct PlatformIO {
     void saveScreenshotToGallery(const std::string& fileName, const std::vector<uint8_t>& pngBytes) const;
 };
 
+void platformSaveToDownloads(const std::string& fileName, const std::string& content);
+
 } // namespace apex

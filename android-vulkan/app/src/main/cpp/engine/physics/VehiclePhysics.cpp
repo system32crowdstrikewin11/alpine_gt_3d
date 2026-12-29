@@ -280,20 +280,25 @@ static TrackSample substep(CarState& car, std::vector<SmokePuff>& smoke,
     float vR = car.vx * rgtX + car.vz * rgtZ;
     float speedAbs = std::hypot(car.vx, car.vz);
 
-    // Pre-query surface to know if we are on asphalt or off-road biome!
+    // Pre-query BOTH main highway AND all 11 open-world sub-routes so paved new roads handle like real asphalt!
     TrackQuery qPre = track.queryTrackInterpolated(car.x, car.z);
     float latPre = (car.x - qPre.sample.pos.x) * qPre.sample.right.x + (car.z - qPre.sample.pos.z) * qPre.sample.right.z;
-    bool offRoadNow = std::fabs(latPre) > (kRoadHalfW + 0.65f);
-    car.offRoad = offRoadNow;
-    float terrPreY = offRoadNow ? track.getTerrainHeight(car.x, car.z, &qPre) : qPre.sample.pos.y;
-    bool onSnowOff = offRoadNow && (terrPreY > 56.0f || weatherSnow > 0.35f);
-    bool onJungleOff = offRoadNow && qPre.sample.isJungle;
+    SubRouteHit srPre = track.querySubRoute(car.x, car.z);
+    bool onPavedSub = srPre.valid && !srPre.isDirt && (srPre.dist <= srPre.halfW + 0.85f);
+    bool onDirtSub  = srPre.valid &&  srPre.isDirt && (srPre.dist <= srPre.halfW + 0.85f);
+    bool offRoadNow = (std::fabs(latPre) > (kRoadHalfW + 0.65f)) && !onPavedSub;
+    car.offRoad = offRoadNow && !onDirtSub;
+    float terrPreY = (std::fabs(latPre) > (kRoadHalfW + 0.65f)) ? track.getTerrainHeight(car.x, car.z, &qPre) : qPre.sample.pos.y;
+    bool onSnowOff = car.offRoad && (terrPreY > 56.0f || weatherSnow > 0.35f);
+    bool onJungleOff = car.offRoad && qPre.sample.isJungle;
     float surfaceGripMul = 1.0f;
     float surfaceDragMul = 1.0f;
-    if (offRoadNow) {
-        if (onSnowOff) { surfaceGripMul = 0.58f; surfaceDragMul = 1.45f; }
-        else if (onJungleOff) { surfaceGripMul = 0.62f; surfaceDragMul = 1.85f; }
-        else { surfaceGripMul = 0.72f; surfaceDragMul = 1.55f; }
+    if (onDirtSub) {
+        surfaceGripMul = 0.86f; surfaceDragMul = 1.12f; // Crisp rally gravel road handling!
+    } else if (car.offRoad) {
+        if (onSnowOff) { surfaceGripMul = 0.62f; surfaceDragMul = 1.38f; }
+        else if (onJungleOff) { surfaceGripMul = 0.66f; surfaceDragMul = 1.65f; }
+        else { surfaceGripMul = 0.76f; surfaceDragMul = 1.40f; }
     }
 
     float topMs = tune.topSpeed / 3.6f;
@@ -355,8 +360,8 @@ static TrackSample substep(CarState& car, std::vector<SmokePuff>& smoke,
     }
 
     // Soft world heightfield containment so car never drives off the edge
-    if (std::fabs(car.x) > 980.0f) { car.x = clampf(car.x, -980.0f, 980.0f); car.vx *= -0.3f; }
-    if (std::fabs(car.z) > 980.0f) { car.z = clampf(car.z, -980.0f, 980.0f); car.vz *= -0.3f; }
+    if (std::fabs(car.x) > 1145.0f) { car.x = clampf(car.x, -1145.0f, 1145.0f); car.vx *= -0.3f; }
+    if (std::fabs(car.z) > 1145.0f) { car.z = clampf(car.z, -1145.0f, 1145.0f); car.vz *= -0.3f; }
 
     // Breakable / Solid / Off guardrail handling (4-corner containment only when rail is intact!)
     TrackQuery q = track.queryTrackInterpolated(car.x, car.z);
@@ -375,7 +380,8 @@ static TrackSample substep(CarState& car, std::vector<SmokePuff>& smoke,
     }
 
     // Only collide with guardrail if we are near the road surface band (not already deep off-road returning from far away!)
-    bool inRailBand = (std::fabs(latCenter) < kRoadHalfW + 3.2f) && (std::fabs(car.y - sp.pos.y) < 3.5f);
+    bool atSubJunction = !sp.isBridge && !sp.isTunnel && track.isNearSubRoute(car.x, car.z, 6.2f);
+    bool inRailBand = !atSubJunction && (std::fabs(latCenter) < kRoadHalfW + 3.2f) && (std::fabs(car.y - sp.pos.y) < 3.5f);
     if (barrierMode != 2 && inRailBand) {
         float push = 0.0f, hitSign = 0.0f;
         if (mxC > safeWall) { push = safeWall - mxC; hitSign = 1.0f; }
@@ -474,11 +480,14 @@ static TrackSample substep(CarState& car, std::vector<SmokePuff>& smoke,
     }
 
     // Recompute ground height (smooth highway deck on road, terrain height + slope normal off-road!)
-    car.offRoad = (std::fabs(latCenter) > kRoadHalfW + 0.65f);
+    SubRouteHit srNow = track.querySubRoute(car.x, car.z);
+    bool onSubRoadNow = srNow.valid && (srNow.dist <= srNow.halfW + 0.85f);
+    bool awayFromMain = (std::fabs(latCenter) > kRoadHalfW + 0.65f);
+    car.offRoad = awayFromMain && (!onSubRoadNow || srNow.isDirt);
     float targetY = sp.pos.y;
     float targetPitch = std::asin(clampf((sp.tan.x * nfX + sp.tan.z * nfZ) * sp.tan.y, -0.35f, 0.35f));
     float targetRoll = 0.0f;
-    if (car.offRoad) {
+    if (awayFromMain) {
         float hC = track.getTerrainHeight(car.x, car.z, &q);
         float hPx = track.getTerrainHeight(car.x + 1.8f, car.z);
         float hNx = track.getTerrainHeight(car.x - 1.8f, car.z);
@@ -833,7 +842,20 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
         float fracG = clampf((absKmh - prevTop) / std::max(curTop - prevTop, 1.0f), 0.0f, 1.0f);
         float targetRpm = car.speed < 1.5f ? 900.0f : (2400.0f + fracG * 5800.0f + (wantBoost ? 450.0f : 0.0f));
         car.rpm = expLerp(car.rpm, targetRpm, 11.0f, totDt);
-        car.landmark = track.getLandmarkName(lastSp.frac);
+    if (std::hypot(car.x - sp.pos.x, car.z - sp.pos.z) > kRoadHalfW + 24.0f) {
+        float radDist = std::hypot(car.x, car.z);
+        float ox = car.x + std::sin(car.z * 0.015f) * 48.0f;
+        float oz = car.z + std::cos(car.x * 0.015f) * 48.0f;
+        if (radDist > 760.0f) car.landmark = (car.y > 75.0f) ? "SNOW MOUNTAIN RING" : "OUTER ALPINE RING";
+        else if (ox > 20.0f && ox < 270.0f && oz > -195.0f && oz < 120.0f) car.landmark = "MUSTARD FIELDS";
+        else if (ox > -235.0f && ox < 20.0f && oz > -140.0f && oz < 180.0f) car.landmark = "PADDY TERRACES";
+        else if (std::hypot(car.x + 135.0f, car.z - 365.0f) < 260.0f) car.landmark = "ALPINE LAKE BEACH";
+        else if (car.x > 420.0f && car.z > 220.0f) car.landmark = "WATERFALL VALLEY";
+        else if (onSubRoadNow) car.landmark = srNow.isDirt ? "VALLEY DIRT TRAIL" : "VALLEY CROSSROAD";
+        else car.landmark = (car.y > 68.0f) ? "HIGH ALPINE PEAKS" : "ALPINE BACKCOUNTRY";
+    } else {
+        car.landmark = track.getLandmarkName(sp.frac);
+    }
     }
 }
 
