@@ -969,8 +969,14 @@ void ApexApp::onPointerDown(int32_t pid, float x, float y) {
             return;
         }
     }
-    orbitPointerId_ = pid;
-    orbitLastX_ = x; orbitLastY_ = y;
+    if (orbitPointerId_ < 0) {
+        orbitPointerId_ = pid;
+        orbitLastX_ = x; orbitLastY_ = y;
+    } else if (pinchPointerId_ < 0 && pid != orbitPointerId_) {
+        pinchPointerId_ = pid;
+        pinchLastX_ = x; pinchLastY_ = y;
+        pinchLastDist_ = std::hypot(pinchLastX_ - orbitLastX_, pinchLastY_ - orbitLastY_);
+    }
 }
 
 void ApexApp::onPointerMove(int32_t pid, float x, float y) {
@@ -993,17 +999,39 @@ void ApexApp::onPointerMove(int32_t pid, float x, float y) {
         }
         return;
     }
-    if (pid == orbitPointerId_) {
-        orbitYaw_ -= (x - orbitLastX_) * 0.0065f;
-        orbitPitch_ = clampf(orbitPitch_ + (y - orbitLastY_) * 0.005f, 0.05f, 0.92f);
-        orbitLastX_ = x; orbitLastY_ = y;
+    if (pid == orbitPointerId_ || pid == pinchPointerId_) {
+        if (orbitPointerId_ >= 0 && pinchPointerId_ >= 0) {
+            if (pid == orbitPointerId_) { orbitLastX_ = x; orbitLastY_ = y; }
+            else { pinchLastX_ = x; pinchLastY_ = y; }
+            float curDist = std::hypot(pinchLastX_ - orbitLastX_, pinchLastY_ - orbitLastY_);
+            if (pinchLastDist_ > 8.0f && curDist > 8.0f) {
+                float delta = curDist - pinchLastDist_;
+                float minD = player_.active ? 1.5f : 3.2f;
+                float maxD = player_.active ? 12.0f : 18.0f;
+                orbitDist_ = clampf(orbitDist_ - delta * 0.018f, minD, maxD);
+            }
+            pinchLastDist_ = curDist;
+        } else if (pid == orbitPointerId_) {
+            orbitYaw_ -= (x - orbitLastX_) * 0.0065f;
+            orbitPitch_ = clampf(orbitPitch_ + (y - orbitLastY_) * 0.005f, -0.15f, 0.95f);
+            orbitLastX_ = x; orbitLastY_ = y;
+        }
     }
 }
 
 void ApexApp::onPointerUp(int32_t pid, float /*x*/, float /*y*/) {
     activeTouchBtns_.erase(pid);
     activeSliders_.erase(pid);
-    if (pid == orbitPointerId_) orbitPointerId_ = -1;
+    if (pid == pinchPointerId_) { pinchPointerId_ = -1; pinchLastDist_ = 0.0f; }
+    else if (pid == orbitPointerId_) {
+        if (pinchPointerId_ >= 0) {
+            orbitPointerId_ = pinchPointerId_;
+            orbitLastX_ = pinchLastX_; orbitLastY_ = pinchLastY_;
+            pinchPointerId_ = -1; pinchLastDist_ = 0.0f;
+        } else {
+            orbitPointerId_ = -1;
+        }
+    }
 }
 
 void ApexApp::onKey(int keyCode, bool down) {
@@ -1088,7 +1116,16 @@ void ApexApp::updateCamera(float dt) {
     } else if (player_.active) {
         float pfx = std::sin(player_.yaw), pfz = std::cos(player_.yaw);
         float bob = player_.moving ? std::sin(player_.walkPhase) * (player_.sprinting ? 0.065f : 0.038f) : 0.0f;
-        if (player_.firstPerson) {
+        if (hudSnap_.camMode == 2) {
+            // Free Orbit + Pinch-to-Zoom around Citlali while on-foot!
+            float dist = clampf(orbitDist_, 1.5f, 12.0f);
+            float y = player_.yaw + orbitYaw_;
+            camPos_ = {player_.x + std::sin(y) * std::cos(orbitPitch_) * dist,
+                       std::max(player_.y + 1.05f + std::sin(orbitPitch_) * dist, track_.getTerrainHeight(player_.x, player_.z) + 0.45f),
+                       player_.z + std::cos(y) * std::cos(orbitPitch_) * dist};
+            camTarget_ = {player_.x, player_.y + 1.02f, player_.z};
+            targetFov = 52.0f * kDeg2Rad;
+        } else if (player_.firstPerson) {
             camPos_ = {player_.x + pfx * 0.14f, player_.y + 1.62f + bob, player_.z + pfz * 0.14f};
             camTarget_ = {player_.x + pfx * 18.0f, player_.y + 1.56f + bob + player_.pitch * 6.0f, player_.z + pfz * 18.0f};
             targetFov = (player_.sprinting ? 68.0f : 62.0f) * kDeg2Rad;

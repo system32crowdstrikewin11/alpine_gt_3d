@@ -289,6 +289,7 @@ void TextureSet::destroy(VkContext& vk) {
     vk.destroyImage(toonHairDiff); vk.destroyImage(toonHairLm); vk.destroyImage(toonHairRamp);
     vk.destroyImage(toonFaceDiff); vk.destroyImage(toonFaceSdf); vk.destroyImage(toonMetalMap);
     vk.destroyImage(leafCardTex);
+    vk.destroyImage(skyHdriTex);
 }
 
 TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8, const PlatformIO* io) {
@@ -895,6 +896,7 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8, const Platform
     ts.toonFaceSdf  = loadToon("citlali/face_sdf.png",  false, false, 128, 128, 128, 255);
     ts.toonMetalMap = loadToon("citlali/metal_map.jpg", true,  true,  200, 205, 220, 255);
     ts.leafCardTex  = loadToon("leaf_card.png",         false, true,   90, 145,  60, 255);
+    ts.skyHdriTex   = loadToon("sky_hdri.jpg",          true,  true,  135, 178, 232, 255);
     APEX_LOGI("Textures ready: %d real asset maps loaded (compressed via %s)", realMapsLoaded, vk.texFormatLabel());
     return ts;
 }

@@ -45,6 +45,7 @@ layout(set = 0, binding = 0, std140) uniform GlobalUBO {
 } g;
 
 layout(set = 1, binding = 0) uniform sampler2D uNoiseTex;
+layout(set = 1, binding = 1) uniform sampler2D uSkyHdri;
 
 layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 fragColor;
@@ -76,15 +77,45 @@ void main() {
     // Opposite elevated lunar direction (visible prominently in Sunset / Blue Hour / Night, subtle in Day!)
     vec3 moonDir = normalize(vec3(-sunDir.x * 0.82 + 0.18, max(-sunDir.y * 0.70 + 0.34, 0.28), -sunDir.z * 0.82 + 0.12));
 
-    // Rayleigh atmospheric sky gradient with warm horizon band
+    // Real Daytime HDRI Sky Dome (citrus_orchard_road_puresky) physically re-graded per Time of Day!
     float h = clamp(rd.y, 0.0, 1.0);
-    vec3 col = mix(horizon, zenith, pow(max(h, 1e-6), 0.46));
-    if (rd.y < 0.0) {
-        col = mix(horizon, ground, smoothstep(0.0, -0.35, rd.y));
+    float todF = g.uGradeVxParams.y;
+    vec3 procSky = mix(horizon, zenith, pow(max(h, 1e-6), 0.48));
+
+    // Rotate HDRI azimuth gently per ToD so sun & bright clouds sit naturally
+    float azOff = (todF < 0.5) ? 0.12 : ((todF < 1.5) ? 0.0 : ((todF < 2.5) ? 0.55 : 0.78));
+    float uH = fract(atan(rd.z, rd.x) / 6.2831853 + 0.5 + azOff);
+    // Clamp lower V slightly above horizon trees in the EXR so only pure sky/clouds show
+    float vH = clamp(acos(clamp(rd.y, -0.05, 1.0)) / 3.14159265, 0.002, 0.485);
+    vec3 hdri = pow(max(texture(uSkyHdri, vec2(uH, vH)).rgb, vec3(1e-6)), vec3(2.2));
+    // Re-expand highlight dynamic range from tonemapped sky JPG
+    float hdriLum = dot(hdri, vec3(0.2126, 0.7152, 0.0722));
+    hdri *= (1.0 + smoothstep(0.42, 0.96, hdriLum) * 1.15);
+
+    vec3 gradedHdri = hdri;
+    if (todF < 0.5) {
+        // GOLDEN HOUR: warm amber-peach horizon & golden cloud tops (matches 91751.png!)
+        vec3 warmSky = hdri * vec3(1.22, 0.94, 0.70);
+        gradedHdri = mix(warmSky, mix(horizon * 1.05, warmSky * 1.12, smoothstep(0.0, 0.36, h)), 0.52);
+    } else if (todF < 1.5) {
+        // ALPINE DAY: crisp natural blue daytime HDRI sky
+        gradedHdri = hdri * vec3(0.98, 1.02, 1.08);
+    } else if (todF < 2.5) {
+        // SUNSET: rose-amber horizon, coral-gold clouds, violet zenith (matches 91751.png!)
+        vec3 sunTone = mix(vec3(1.38, 0.62, 0.46), vec3(0.42, 0.36, 0.72), smoothstep(0.04, 0.58, h));
+        gradedHdri = mix(procSky * 0.92, hdri * sunTone * 1.18, 0.68);
+    } else {
+        // BLUE HOUR: deep cobalt-indigo twilight sky preserving subtle HDRI cloud silhouettes
+        gradedHdri = mix(procSky, hdri * vec3(0.18, 0.28, 0.58), 0.42);
     }
-    // Subtle horizon belt warmth during low sun
-    float sunsetBand = smoothstep(0.45, 0.04, sunDir.y) * exp(-abs(rd.y) * 9.5);
-    col += mix(horizon, sunColor, 0.55) * sunsetBand * (0.20 + 0.25 * max(dot(rd, sunDir), 0.0));
+
+    vec3 col = mix(procSky, gradedHdri, smoothstep(-0.02, 0.14, rd.y) * (1.0 - wWet * 0.45));
+    if (rd.y < 0.0) {
+        col = mix(horizon * 0.92, ground, smoothstep(0.0, -0.35, rd.y));
+    }
+    // Warm sunlit horizon glow band (91751.png signature warmth!)
+    float sunsetBand = smoothstep(0.48, 0.04, sunDir.y) * exp(-abs(rd.y) * 8.0);
+    col += mix(horizon, sunColor, 0.58) * sunsetBand * (0.28 + 0.34 * max(dot(rd, sunDir), 0.0));
 
     // Physical Sun: Mie forward scatter + glowing corona + limb-darkened solar disk + subtle glint
     float mu = max(dot(rd, sunDir), 0.0);

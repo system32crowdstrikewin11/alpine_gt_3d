@@ -336,7 +336,7 @@ bool ApexRenderer::createLayoutsAndDescriptors(VkContext& vk) {
     dsPbrReflSafe_ = allocSet(dslPbrTex_); dsPbrCubeSafe_ = allocSet(dslPbrTex_);
     dsInst_ = allocSet(dslInstTex_);
     dsToon_ = allocSet(dslToon_);
-    dsSky_ = allocSet(dslPost1_); dsSsao_ = allocSet(dslPost3_);
+    dsSky_ = allocSet(dslPost2_); dsSsao_ = allocSet(dslPost3_);
     dsBlurH_ = allocSet(dslPost3_); dsBlurV_ = allocSet(dslPost3_);
     dsSsr_ = allocSet(dslPost3_); dsSsrComp_ = allocSet(dslPost1_);
     dsCloud_ = allocSet(dslPost2_); dsCloudComp_ = allocSet(dslPost1_);
@@ -466,9 +466,9 @@ bool ApexRenderer::createPipelines(VkContext& vk, const PlatformIO& io) {
         }
     }
 
-    pipeSkyMain_ = mk({rpHdrClear_, plPost1_, "cloudcomp.vert.spv", "sky.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, true, false, VK_COMPARE_OP_LESS_OR_EQUAL});
-    pipeSkyRefl_ = mk({rpRefl_, plPost1_, "cloudcomp.vert.spv", "sky.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, true, false, VK_COMPARE_OP_LESS_OR_EQUAL});
-    pipeSkyCube_ = mk({rpCube_, plPost1_, "cloudcomp.vert.spv", "sky.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, true, false, VK_COMPARE_OP_LESS_OR_EQUAL});
+    pipeSkyMain_ = mk({rpHdrClear_, plPost2_, "cloudcomp.vert.spv", "sky.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, true, false, VK_COMPARE_OP_LESS_OR_EQUAL});
+    pipeSkyRefl_ = mk({rpRefl_, plPost2_, "cloudcomp.vert.spv", "sky.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, true, false, VK_COMPARE_OP_LESS_OR_EQUAL});
+    pipeSkyCube_ = mk({rpCube_, plPost2_, "cloudcomp.vert.spv", "sky.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, true, false, VK_COMPARE_OP_LESS_OR_EQUAL});
     pipeCloud_ = mk({rpPost_, plPost2_, "full.vert.spv", "cloud.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, false, false});
     pipeCloudComp_ = mk({rpHdrLoad_, plPost1_, "cloudcomp.vert.spv", "copy.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, true, false, VK_COMPARE_OP_LESS_OR_EQUAL, false, 0, 0, true, BlendMode::PremultAlpha});
     pipeVolFog_ = mk({rpHdrPost_, plPost3_, "full.vert.spv", "volfog.frag.spv", VertexLayout::None, VK_CULL_MODE_NONE, FF, false, false});
@@ -768,7 +768,7 @@ void ApexRenderer::writeDescriptorSets(VkContext& vk, const TextureSet& tex, con
         tw[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dsToon_, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &shInfo, nullptr, nullptr};
         vkUpdateDescriptorSets(vk.device, 2, tw, 0, nullptr);
     }
-    upd(dsSky_, {{0, tex.noise256.view, vk.sampLinearRepeat, S}});
+    upd(dsSky_, {{0, tex.noise256.view, vk.sampLinearRepeat, S}, {1, tex.skyHdriTex.view, vk.sampLinearRepeat, S}});
     upd(dsSsao_, {{0, gbufDepth_.view, vk.sampNearestClamp, D}, {1, gbufNorm_.view, vk.sampNearestClamp, S}, {2, tex.noise256.view, vk.sampLinearRepeat, S}});
     upd(dsBlurH_, {{0, ssaoRaw_.view, vk.sampLinearClamp, S}, {1, gbufDepth_.view, vk.sampNearestClamp, D}, {2, gbufNorm_.view, vk.sampNearestClamp, S}});
     upd(dsBlurV_, {{0, blurH_.view, vk.sampLinearClamp, S}, {1, gbufDepth_.view, vk.sampNearestClamp, D}, {2, gbufNorm_.view, vk.sampNearestClamp, S}});
@@ -1140,10 +1140,11 @@ void ApexRenderer::recordDrawDriver(VkCommandBuffer cmd, VkPipelineLayout pl, Vk
         if (pipeToon_ && pipeToonOutline_) {
             Vec3 fwd{std::sin(plState.yaw), 0.0f, std::cos(plState.yaw)};
             Vec3 rgt{std::cos(plState.yaw), 0.0f, -std::sin(plState.yaw)};
+            float walkAmp = plState.moving ? (plState.sprinting ? 1.05f : 0.72f) : 0.0f;
             auto drawToonPart = [&](const GpuMesh& mesh, int partId, bool outline) {
                 if (mesh.indexCount == 0) return;
-                DrawPush pc{root, {fwd.x, fwd.y, fwd.z, 1.0f}, {rgt.x, rgt.y, rgt.z, 0.0f},
-                            {1.0f, 1.0f, 1.0f, 1.0f}, {partId, outline ? 1 : 0, 0, 0}};
+                DrawPush pc{root, {fwd.x, fwd.y, fwd.z, 1.0f}, {rgt.x, rgt.y, rgt.z, plState.walkPhase},
+                            {1.0f, 1.0f, 1.0f, walkAmp}, {partId, outline ? 1 : 0, 0, 0}};
                 vkCmdPushConstants(cmd, plToon_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
                 bindAndDrawMesh(cmd, mesh);
             };
@@ -1487,8 +1488,8 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
     }
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeSky);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 0, 1, &uboSet, 0, nullptr);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost1_, 1, 1, &dsSky_, 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost2_, 0, 1, &uboSet, 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPost2_, 1, 1, &dsSky_, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);
 }
 

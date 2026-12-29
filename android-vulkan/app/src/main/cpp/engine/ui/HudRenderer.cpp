@@ -334,7 +334,7 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         topBtn("TUNE", 46, hs.garageOpen, UIAction::ToggleGarage);
         topBtn(locName, 68, hs.locIdx > 0, UIAction::CycleLocation, cyan);
         topBtn(todNames[hs.todIdx], 56, false, UIAction::CycleTod);
-        if (!hs.onFoot && !hs.jetActive) topBtn(camNames[hs.camMode], 50, false, UIAction::CycleCam);
+        if (!hs.jetActive) topBtn(camNames[hs.camMode], 50, hs.camMode == 2, UIAction::CycleCam);
         topBtn("RST", 36, false, UIAction::Respawn);
 
         // Compact second row for RT/PT / Upscaler / Res Scale / MFG / Weather / AO / live FPS badge

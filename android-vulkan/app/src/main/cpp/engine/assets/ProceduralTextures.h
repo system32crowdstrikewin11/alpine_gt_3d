@@ -22,6 +22,7 @@ struct TextureSet {
     GpuImage toonHairDiff, toonHairLm, toonHairRamp;
     GpuImage toonFaceDiff, toonFaceSdf, toonMetalMap;
     GpuImage leafCardTex;
+    GpuImage skyHdriTex;
 
     void destroy(VkContext& vk);
 };
