@@ -116,6 +116,7 @@ struct WorldMeshes {
     GpuMesh lakeMesh;
     GpuMesh riverMesh;
     GpuMesh gateMesh;
+    GpuMesh propsMesh; // Real 3D buildings (house_1, stone_atelier, russian_apt)
     std::vector<WorldBoxProxy> extraProxies; // City towers, Airport terminal/hangar/airliners for CS-RT!
     std::vector<Checkpoint> checkpoints;
 
@@ -124,6 +125,7 @@ struct WorldMeshes {
 };
 
 TrackData buildTrackData();
-WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track);
+struct PlatformIO;
+WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track, const PlatformIO* io = nullptr);
 
 } // namespace apex

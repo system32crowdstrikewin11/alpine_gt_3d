@@ -329,7 +329,10 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         if (hs.jetActive) topBtn(hs.jetGearDown ? "GR:DN" : "GR:UP", 52, hs.jetGearDown, UIAction::ToggleJetGear, amber);
         if (!hs.jetActive) {
             topBtn(hs.onFoot ? "CAR" : "EXIT", 48, hs.onFoot, UIAction::ToggleOnFoot, emerald);
-            if (hs.onFoot) topBtn(hs.firstPerson ? "1P" : "3P", 36, hs.firstPerson, UIAction::ToggleFirstPerson, cyan);
+            if (hs.onFoot) {
+                topBtn(hs.firstPerson ? "1P" : "3P", 36, hs.firstPerson, UIAction::ToggleFirstPerson, cyan);
+                topBtn(kCharLabels[std::clamp(hs.charIdx, 0, kCharCount - 1)], 78, true, UIAction::CycleCharacter, magenta);
+            }
         }
         topBtn("TUNE", 46, hs.garageOpen, UIAction::ToggleGarage);
         topBtn(locName, 68, hs.locIdx > 0, UIAction::CycleLocation, cyan);

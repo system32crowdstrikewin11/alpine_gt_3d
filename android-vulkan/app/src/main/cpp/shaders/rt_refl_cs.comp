@@ -291,7 +291,7 @@ void main() {
         float t = -1.0;
         vec3 n = vec3(0, 1, 0);
         vec3 loc = vec3(0.0);
-        if (kind == 1 || kind == 4 || kind == 5 || kind == 6) {
+        if (kind == 1 || kind == 4 || kind == 5 || kind == 6 || kind == 7) {
             t = hitOBB(ro, wr, uProxy.objs[i].posRad.xyz, uProxy.objs[i].extKind.xyz, uProxy.objs[i].fwdYaw.xyz, n, loc);
         } else if (kind == 2) {
             t = hitPineCone(ro, wr, uProxy.objs[i].posRad.xyz, uProxy.objs[i].extKind.x, uProxy.objs[i].extKind.y, n);
@@ -331,8 +331,8 @@ void main() {
         vec3 grassCol = vec3(0.18, 0.34, 0.11);
         vec3 rockCol = vec3(0.42, 0.40, 0.38);
         vec3 alb = mix(grassCol, rockCol, smoothstep(0.18, 0.46, slope));
-        float snowLine = smoothstep(72.0 - wSnow * 78.0, 118.0 - wSnow * 72.0, hp.y) * smoothstep(0.34, 0.76, hitN.y);
-        alb = mix(alb, vec3(0.92, 0.95, 0.99), clamp(snowLine + wSnow * smoothstep(0.45, 0.85, hitN.y) * 0.85, 0.0, 1.0));
+        float snowLine = smoothstep(126.0 - wSnow * 120.0, 195.0 - wSnow * 140.0, hp.y) * smoothstep(0.60, 0.86, hitN.y);
+        alb = mix(alb, vec3(0.84, 0.88, 0.94), clamp(snowLine, 0.0, 0.88));
         if (tSamp.w > 0.5) {
             alb = mix(vec3(0.20, 0.20, 0.22), vec3(0.10, 0.10, 0.12), wWet * 0.6);
         }
@@ -376,6 +376,7 @@ void main() {
         outCol = applyFog(outCol, hp, ro, sunDir, sunCol);
     }
 
+    if (any(isnan(outCol)) || any(isinf(outCol))) outCol = sampleSky(wr, roughApprox, sunDir, sunCol, sunInt);
     float hitConf = clamp(reflMask, 0.22, 1.0);
     vec3 clamped = clamp(outCol, 0.0, 4.0);
     imageStore(uOutImg, px, vec4(clamped * hitConf, hitConf));

@@ -172,13 +172,14 @@ void fetchHit(rayQueryEXT rq, vec3 rayDir, out vec3 hitN, out vec3 alb, out vec3
     alb = m.baseKind.rgb * vcol;
 
     if (kind < 0.5) {
-        alb = textureLod(uRoadAlb, uv, 0.0).rgb * (1.0 - g.uWeatherParams.x * 0.35);
+        alb = pow(max(textureLod(uRoadAlb, uv, 0.0).rgb, vec3(1e-6)), vec3(1.65)) * (1.0 - g.uWeatherParams.x * 0.35);
     } else if (kind < 1.5) {
         float sl = clamp(1.0 - max(hitN.y, 0.0), 0.0, 1.0);
-        alb = mix(textureLod(uTerrAlb, objPos.xz * 0.08, 0.0).rgb * vec3(0.85, 0.92, 0.72),
-                  textureLod(uRockAlb, objPos.xz * 0.04, 0.0).rgb, smoothstep(0.18, 0.48, sl)) * vcol;
-        float snow = max(smoothstep(95.0, 145.0, objPos.y) * smoothstep(0.35, 0.76, hitN.y), g.uWeatherParams.y * 0.85);
-        alb = mix(alb, vec3(0.92, 0.95, 0.99), snow);
+        vec3 gT = pow(max(textureLod(uTerrAlb, objPos.xz * 0.055, 0.0).rgb, vec3(1e-6)), vec3(2.2));
+        vec3 rT = pow(max(textureLod(uRockAlb, objPos.xz * 0.040, 0.0).rgb, vec3(1e-6)), vec3(2.2));
+        alb = mix(gT, rT * 0.85, smoothstep(0.18, 0.46, sl)) * vcol;
+        float snow = max(smoothstep(126.0, 195.0, objPos.y) * smoothstep(0.60, 0.86, hitN.y), g.uWeatherParams.y * 0.82);
+        alb = mix(alb, vec3(0.84, 0.88, 0.94), clamp(snow, 0.0, 0.88));
     } else if (kind < 2.5) {
         alb = textureLod(uConcAlb, uv, 0.0).rgb * vcol;
     } else if (kind < 3.5) {
@@ -192,9 +193,12 @@ void fetchHit(rayQueryEXT rq, vec3 rayDir, out vec3 hitN, out vec3 alb, out vec3
     } else if (kind < 5.5) {
         alb = (flags > 5.5 ? textureLod(uBarkAlb, uv * 2.0, 0.0).rgb : textureLod(uRockAlb, uv * 1.5, 0.0).rgb) * vcol;
     } else if (kind > 8.5) {
-        alb = m.baseKind.rgb * (0.40 + 0.60 * vcol);
-        if (flags >= 2.5 && flags < 3.5) {
-            alb = m.baseKind.rgb;
+        if (flags > 6.5) {
+            alb = pow(max(vcol, vec3(1e-6)), vec3(2.0)) * 1.15;
+            emis += alb * 0.24;
+        } else {
+            alb = m.baseKind.rgb * (0.40 + 0.60 * vcol);
+            if (flags >= 2.5 && flags < 3.5) alb = m.baseKind.rgb;
         }
     } else if (kind > 7.5) {
         // City glass-curtain skyscraper facade -> authentic window glow bleeding onto wet asphalt & car paint!

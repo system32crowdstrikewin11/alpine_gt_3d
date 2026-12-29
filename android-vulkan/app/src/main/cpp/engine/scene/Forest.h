@@ -56,6 +56,7 @@ struct ForestMeshes {
     void destroy(VkContext& vk);
 };
 
-ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track);
+struct PlatformIO;
+ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track, const PlatformIO* io = nullptr);
 
 } // namespace apex

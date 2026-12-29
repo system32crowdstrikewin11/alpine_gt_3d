@@ -119,6 +119,7 @@ private:
     std::optional<AdaptedCar> customCar_;
     bool pendingRebuild_ = false;
     bool texRefreshPending_ = false;
+    bool charSwitchPending_ = false;
     int pendingTexCodecPref_ = 0;
     std::mutex modelMtx_;
     bool hasPendingParsedModel_ = false;

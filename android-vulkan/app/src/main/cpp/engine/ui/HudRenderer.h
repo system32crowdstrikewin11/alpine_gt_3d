@@ -34,7 +34,7 @@ enum class UIAction {
     ToggleOnFoot, ToggleFirstPerson,
     OpenPhotoMode, ExitPhotoMode, PhotoSnapPng, PhotoStartPt, PhotoCyclePtSamples, PhotoToggleHideUi,
     // v1.9.0 actions
-    ToggleJetMode, ToggleJetGear, CycleTexCodec
+    ToggleJetMode, ToggleJetGear, CycleTexCodec, CycleCharacter
 };
 
 struct UIHitRect {
@@ -134,6 +134,7 @@ struct HudSnapshot {
     bool corrMode = false;
     bool onFoot = false;
     bool firstPerson = false;
+    int charIdx = 0;
     bool jetActive = false;
     bool jetGearDown = true;
     bool jetAfterburner = false;

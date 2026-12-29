@@ -636,7 +636,27 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8, const Platform
         ts.barkNrm = vk.uploadTextureAutoCompressed(nrm.data(), S, S, false, true, true, 4);
     }
 
-    // 9) Alpine City Glass-Curtain Skyscraper Facade (512x512 mullions, office panes, blinds, matte limestone spandrels!)
+    // 9) Real Atlanta Corporate Office Building Window PBR
+    {
+        std::vector<uint8_t> buf; uint32_t w = 0, h = 0;
+        if (loadRealTextureAsset(io, "city_diff.jpg", buf, w, h)) {
+            ts.cityAlb = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, false, true, 4);
+            realMapsLoaded++;
+            if (loadRealTextureAsset(io, "city_nor.jpg", buf, w, h)) {
+                ts.cityNrm = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, true, true, 4);
+                realMapsLoaded++;
+            } else {
+                uint8_t fn[4] = {128,128,255,255}; ts.cityNrm = vk.uploadTextureRGBA8(fn, 1, 1, false, false);
+            }
+            if (loadRealTextureAsset(io, "city_rough.jpg", buf, w, h)) {
+                ts.cityRgh = vk.uploadTextureAutoCompressed(buf.data(), w, h, false, false, true, worldBlk);
+                realMapsLoaded++;
+            } else {
+                uint8_t rg[4] = {45,45,45,255}; ts.cityRgh = vk.uploadTextureRGBA8(rg, 1, 1, false, false);
+            }
+        }
+    }
+    if (!ts.cityAlb.image)
     {
         const uint32_t S = 512;
         std::vector<uint8_t> alb(S * S * 4);
@@ -899,6 +919,33 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8, const Platform
     ts.skyHdriTex   = loadToon("sky_hdri.jpg",          true,  true,  135, 178, 232, 255);
     APEX_LOGI("Textures ready: %d real asset maps loaded (compressed via %s)", realMapsLoaded, vk.texFormatLabel());
     return ts;
+}
+
+void loadToonCharacterTextures(VkContext& vk, const PlatformIO* io, const char* charId, TextureSet& ts) {
+    vk.destroyImage(ts.toonBodyDiff); vk.destroyImage(ts.toonBodyLm); vk.destroyImage(ts.toonBodyRamp);
+    vk.destroyImage(ts.toonHairDiff); vk.destroyImage(ts.toonHairLm); vk.destroyImage(ts.toonHairRamp);
+    vk.destroyImage(ts.toonFaceDiff); vk.destroyImage(ts.toonFaceSdf); vk.destroyImage(ts.toonMetalMap);
+    std::string dir = std::string("chars/") + (charId ? charId : "citlali") + "/";
+    auto loadOne = [&](const char* fname, bool compressRgb, bool mips, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+        std::vector<uint8_t> buf; uint32_t w = 0, h = 0;
+        std::string p1 = dir + fname;
+        std::string p2 = std::string("citlali/") + fname;
+        if (loadRealTextureAsset(io, p1.c_str(), buf, w, h) || loadRealTextureAsset(io, p2.c_str(), buf, w, h)) {
+            if (compressRgb) return vk.uploadTextureAutoCompressed(buf.data(), w, h, false, false, mips, 4);
+            return vk.uploadTextureRGBA8(buf.data(), w, h, false, mips);
+        }
+        uint8_t fb[4] = {r, g, b, a};
+        return vk.uploadTextureRGBA8(fb, 1, 1, false, false);
+    };
+    ts.toonBodyDiff = loadOne("body_diff.jpg", true,  true,  230, 220, 240, 255);
+    ts.toonBodyLm   = loadOne("body_lm.png",   false, true,  128, 255,  64, 255);
+    ts.toonBodyRamp = loadOne("body_ramp.png", false, false, 180, 170, 200, 255);
+    ts.toonHairDiff = loadOne("hair_diff.jpg", true,  true,  240, 200, 225, 255);
+    ts.toonHairLm   = loadOne("hair_lm.png",   false, true,  128, 255,  96, 255);
+    ts.toonHairRamp = loadOne("hair_ramp.png", false, false, 190, 175, 205, 255);
+    ts.toonFaceDiff = loadOne("face_diff.jpg", true,  true,  255, 230, 215, 255);
+    ts.toonFaceSdf  = loadOne("face_sdf.png",  false, false, 128, 128, 128, 255);
+    ts.toonMetalMap = loadOne("metal_map.jpg", true,  true,  200, 205, 220, 255);
 }
 
 GpuImage bakeWorldLightmap(VkContext& vk, const TrackData& track, bool prefer8x8) {

@@ -1416,6 +1416,7 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
     pushPbr(id, 0, 0.72f, 0.34f); drawActiveRail(cmd, world);
     if (!isCube && !isRefl) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, &dsPbrWhite_, 0, nullptr);
     pushPbr(id, 0, 0.74f, 0.32f); bindAndDrawMesh(cmd, world.lampPostMesh);
+    if (world.propsMesh.indexCount > 0) { pushPbr(id, 0, 0.08f, 0.80f); bindAndDrawMesh(cmd, world.propsMesh); }
 
     // Spinning shattered barrier debris chunks
     if (!car.debris.empty() && !isCube) {
@@ -1892,6 +1893,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         bindAndDrawMesh(cmd, world.cityFacadeMesh);
         drawActiveRail(cmd, world);
         bindAndDrawMesh(cmd, world.lampPostMesh);
+        if (world.propsMesh.indexCount > 0) bindAndDrawMesh(cmd, world.propsMesh);
         bindAndDrawMesh(cmd, world.showcaseChromeMesh);
         bindAndDrawMesh(cmd, world.showcaseGlassMesh);
         recordDrawCar(cmd, plShadow_, cm, customCar, fit, car, rs, rs.paintIdx, matCar, true);
@@ -1965,6 +1967,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     shPc.uEmissiveCC.w = 0.64f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.lampPostMesh);
+    if (world.propsMesh.indexCount > 0) { shPc.uEmissiveCC.w = 0.08f; vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc); bindAndDrawMesh(cmd, world.propsMesh); }
     shPc.uEmissiveCC.w = 0.99f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.showcaseChromeMesh);

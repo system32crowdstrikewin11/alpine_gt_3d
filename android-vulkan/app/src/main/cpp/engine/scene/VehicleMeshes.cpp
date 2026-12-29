@@ -71,6 +71,59 @@ static bool loadBuiltinApxCar(VkContext& vk, const PlatformIO* io, CarMeshes& cm
 }
 
 // Slot 0 defaults to SU7 Ultra Lightning Yellow
+const char* kCharIds[kCharCount] = {
+    "citlali", "furina", "columbina", "ellen", "anastasya", "linnea", "mitya", "vesna", "vodyanitsa", "odette"
+};
+const char* kCharLabels[kCharCount] = {
+    "CITLALI", "FURINA", "COLUMBINA", "ELLEN", "ANASTASYA", "LINNEA", "MITYA", "VESNA", "VODYANITSA", "ODETTE"
+};
+
+bool loadToonCharacterMesh(VkContext& vk, const PlatformIO* io, const char* charId, CarMeshes& cm, bool keepCpuForRt) {
+    if (!io) return false;
+    std::string id = charId ? charId : "citlali";
+    std::vector<uint8_t> cb;
+    std::string p1 = "models/chars/" + id + ".apxchar";
+    std::string p2 = "src/main/assets/models/chars/" + id + ".apxchar";
+    std::string p3 = "models/citlali.apxchar";
+    if (!io->readBinaryAsset(p1, cb) && !io->readBinaryAsset(p2, cb) && !io->readBinaryAsset(p3, cb)) return false;
+    if (cb.size() < 16 || std::memcmp(cb.data(), "APXH", 4) != 0) return false;
+    uint32_t ver = 0, numP = 0;
+    std::memcpy(&ver, cb.data() + 4, 4); std::memcpy(&numP, cb.data() + 8, 4);
+    if (ver != 1 || numP != 3) return false;
+
+    vk.destroyMesh(cm.citlaliBody); vk.destroyMesh(cm.citlaliHair); vk.destroyMesh(cm.citlaliFace);
+    cm.hasCitlali = false;
+    GpuMesh* dst[3] = {&cm.citlaliBody, &cm.citlaliHair, &cm.citlaliFace};
+    size_t off = 16; uint32_t tot = 0;
+    for (int pi = 0; pi < 3; ++pi) {
+        if (off + 8 > cb.size()) return false;
+        uint32_t vc = 0, ic = 0;
+        std::memcpy(&vc, cb.data() + off, 4); std::memcpy(&ic, cb.data() + off + 4, 4);
+        off += 8;
+        size_t vb = (size_t)vc * 36, ib = (size_t)ic * 4;
+        if (off + vb + ib > cb.size()) return false;
+        if (vc > 0 && ic >= 3) {
+            MeshData md; md.verts.resize(vc);
+            for (uint32_t i = 0; i < vc; ++i) {
+                const uint8_t* p = cb.data() + off + (size_t)i * 36;
+                float f[8]; std::memcpy(f, p, 32);
+                md.verts[i] = {f[0],f[1],f[2],f[3],f[4],f[5],f[6],f[7], p[32]/255.0f,p[33]/255.0f,p[34]/255.0f};
+            }
+            md.indices.resize(ic);
+            std::memcpy(md.indices.data(), cb.data() + off + vb, ib);
+            *dst[pi] = vk.uploadMesh(md, keepCpuForRt);
+            tot += ic / 3;
+        }
+        off += vb + ib;
+    }
+    if (cm.citlaliBody.indexCount >= 3) {
+        cm.hasCitlali = true;
+        APEX_LOGI("Loaded HoyoToon character '%s' (%u tris)", id.c_str(), tot);
+        return true;
+    }
+    return false;
+}
+
 const CarPaint kCarPaints[6] = {
     {"SU7 YELLOW",    {0.890f, 0.610f, 0.038f}, {1.000f, 0.860f, 0.240f}, 0.44f, 0.18f},
     {"ALPINE SILVER", {0.560f, 0.600f, 0.660f}, {0.900f, 0.940f, 0.980f}, 0.82f, 0.20f},
@@ -737,47 +790,7 @@ CarMeshes buildVehicleMeshes(VkContext& vk, const PlatformIO* io) {
     cm.driverLimb = vk.uploadMesh(dLimbG.data, kc);
     cm.railDebris = vk.uploadMesh(debrisG.data, false);
 
-    if (io) {
-        std::vector<uint8_t> cb;
-        if ((io->readBinaryAsset("models/citlali.apxchar", cb) ||
-             io->readBinaryAsset("src/main/assets/models/citlali.apxchar", cb)) &&
-            cb.size() >= 16 && std::memcmp(cb.data(), "APXH", 4) == 0) {
-            uint32_t ver = 0, numP = 0;
-            std::memcpy(&ver, cb.data() + 4, 4);
-            std::memcpy(&numP, cb.data() + 8, 4);
-            if (ver == 1 && numP == 3) {
-                GpuMesh* dst[3] = {&cm.citlaliBody, &cm.citlaliHair, &cm.citlaliFace};
-                size_t off = 16; uint32_t tot = 0; bool ok = true;
-                for (int pi = 0; pi < 3; ++pi) {
-                    if (off + 8 > cb.size()) { ok = false; break; }
-                    uint32_t vc = 0, ic = 0;
-                    std::memcpy(&vc, cb.data() + off, 4);
-                    std::memcpy(&ic, cb.data() + off + 4, 4);
-                    off += 8;
-                    size_t vb = (size_t)vc * 36, ib = (size_t)ic * 4;
-                    if (off + vb + ib > cb.size()) { ok = false; break; }
-                    if (vc > 0 && ic >= 3) {
-                        MeshData md; md.verts.resize(vc);
-                        for (uint32_t i = 0; i < vc; ++i) {
-                            const uint8_t* p = cb.data() + off + (size_t)i * 36;
-                            float f[8]; std::memcpy(f, p, 32);
-                            md.verts[i] = {f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7],
-                                           p[32]/255.0f, p[33]/255.0f, p[34]/255.0f};
-                        }
-                        md.indices.resize(ic);
-                        std::memcpy(md.indices.data(), cb.data() + off + vb, ib);
-                        *dst[pi] = vk.uploadMesh(md, vk.rtSupported);
-                        tot += ic / 3;
-                    }
-                    off += vb + ib;
-                }
-                if (ok && cm.citlaliBody.indexCount >= 3) {
-                    cm.hasCitlali = true;
-                    APEX_LOGI("Loaded Citlali HoyoToon character (%u tris)", tot);
-                }
-            }
-        }
-    }
+    loadToonCharacterMesh(vk, io, "citlali", cm, vk.rtSupported);
     return cm;
 }
 

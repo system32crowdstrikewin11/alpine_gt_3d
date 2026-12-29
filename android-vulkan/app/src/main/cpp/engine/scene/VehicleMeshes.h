@@ -45,6 +45,10 @@ struct CarMeshes {
 
 extern const CarPaint kCarPaints[6];
 
+static constexpr int kCharCount = 10;
+extern const char* kCharIds[kCharCount];
+extern const char* kCharLabels[kCharCount];
+bool loadToonCharacterMesh(VkContext& vk, const PlatformIO* io, const char* charId, CarMeshes& cm, bool keepCpuForRt = false);
 CarMeshes buildVehicleMeshes(VkContext& vk, const PlatformIO* io = nullptr);
 
 } // namespace apex

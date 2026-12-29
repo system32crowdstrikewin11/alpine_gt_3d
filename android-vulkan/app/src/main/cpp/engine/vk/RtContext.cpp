@@ -437,8 +437,8 @@ void RtContext::updateProxyScene(const CarState& car, int paintIdx,
         Vec3 pf{std::sin(player->yaw), 0.0f, std::cos(player->yaw)};
         float bob = player->moving ? std::fabs(std::sin(player->walkPhase)) * 0.05f : 0.0f;
         // Citlali-colored CS-RT silhouette proxies (violet dress, pink-purple hair, warm skin)
-        pushProxy({player->x, player->y + 0.55f + bob, player->z}, 0.48f, {0.24f, 0.48f, 0.20f}, 1.0f, {0.22f, 0.18f, 0.48f}, 0.58f, pf, 0.05f);
-        pushProxy({player->x, player->y + 1.12f + bob, player->z}, 0.35f, {0.20f, 0.26f, 0.16f}, 1.0f, {0.82f, 0.46f, 0.70f}, 0.48f, pf, 0.05f);
+        pushProxy({player->x, player->y + 0.55f + bob, player->z}, 0.48f, {0.24f, 0.48f, 0.20f}, 7.0f, {0.22f, 0.18f, 0.48f}, 0.58f, pf, 0.05f);
+        pushProxy({player->x, player->y + 1.12f + bob, player->z}, 0.35f, {0.20f, 0.26f, 0.16f}, 7.0f, {0.82f, 0.46f, 0.70f}, 0.48f, pf, 0.05f);
         pushProxy({player->x, player->y + 1.46f + bob, player->z}, 0.17f, {0.17f, 0.17f, 0.17f}, 3.0f, {0.92f, 0.56f, 0.78f}, 0.38f, pf, 0.04f);
     }
 

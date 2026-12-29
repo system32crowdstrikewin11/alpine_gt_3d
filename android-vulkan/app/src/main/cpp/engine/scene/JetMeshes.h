@@ -24,6 +24,7 @@ struct JetMeshes {
     void destroy(VkContext& vk);
 };
 
-JetMeshes buildJetMeshes(VkContext& vk);
+struct PlatformIO;
+JetMeshes buildJetMeshes(VkContext& vk, const PlatformIO* io = nullptr);
 
 } // namespace apex

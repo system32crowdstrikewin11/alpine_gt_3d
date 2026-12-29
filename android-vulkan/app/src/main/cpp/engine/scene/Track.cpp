@@ -1,4 +1,6 @@
 #include "Track.h"
+#include "../platform/Platform.h"
+#include <cstring>
 #include "GeomBuilder.h"
 #include <cmath>
 #include <algorithm>
@@ -307,10 +309,10 @@ void WorldMeshes::destroy(VkContext& vk) {
     vk.destroyMesh(airportApronMesh);
     vk.destroyMesh(lakeMesh);
     vk.destroyMesh(riverMesh);
-    vk.destroyMesh(gateMesh);
+    vk.destroyMesh(gateMesh); vk.destroyMesh(propsMesh);
 }
 
-WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
+WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track, const PlatformIO* io) {
     WorldMeshes wm;
     const auto& S = track.samples;
 
@@ -905,7 +907,80 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track) {
         wm.checkpoints.push_back({sp.pos, std::atan2(sp.tan.x, sp.tan.z)});
     }
 
+    // 7) Real 3D Architectural Buildings (House, Stone Atelier, Russian Apartment) placed safely off-road!
+    GeomBuilder propsG;
+    if (io) {
+        auto loadProp = [&](const char* rel, MeshData& out) -> bool {
+            std::vector<uint8_t> pb;
+            if (!io->readBinaryAsset(rel, pb) && !io->readBinaryAsset(std::string("src/main/assets/") + rel, pb)) return false;
+            if (pb.size() < 16 || std::memcmp(pb.data(), "APXP", 4) != 0) return false;
+            uint32_t vc = 0, ic = 0;
+            std::memcpy(&vc, pb.data() + 8, 4); std::memcpy(&ic, pb.data() + 12, 4);
+            size_t vb = (size_t)vc * 28, ib = (size_t)ic * 4;
+            if (vc == 0 || ic < 3 || 16 + vb + ib > pb.size()) return false;
+            out.verts.resize(vc);
+            for (uint32_t i = 0; i < vc; ++i) {
+                const uint8_t* p = pb.data() + 16 + (size_t)i * 28;
+                float f[6]; std::memcpy(f, p, 24);
+                out.verts[i] = {f[0],f[1],f[2],f[3],f[4],f[5], 0.0f,0.0f, p[24]/255.0f,p[25]/255.0f,p[26]/255.0f};
+            }
+            out.indices.resize(ic);
+            std::memcpy(out.indices.data(), pb.data() + 16 + vb, ib);
+            return true;
+        };
+        auto stampProp = [&](const MeshData& src, Vec3 pos, float yaw, float sc) {
+            if (src.verts.empty() || src.indices.empty()) return;
+            uint32_t base = (uint32_t)propsG.data.verts.size();
+            float cy = std::cos(yaw), sy = std::sin(yaw);
+            for (const auto& v : src.verts) {
+                float x = v.px * sc, y = v.py * sc, z = v.pz * sc;
+                propsG.data.verts.push_back({
+                    pos.x + cy*x + sy*z, pos.y + y, pos.z - sy*x + cy*z,
+                    cy*v.nx + sy*v.nz, v.ny, -sy*v.nx + cy*v.nz,
+                    0.0f, 0.0f, v.r, v.g, v.b
+                });
+            }
+            for (uint32_t id : src.indices) propsG.data.indices.push_back(base + id);
+        };
+        MeshData mHouse, mAtelier, mApt;
+        bool hasH = loadProp("models/props/house_1.apxprop", mHouse);
+        bool hasA = loadProp("models/props/stone_atelier.apxprop", mAtelier);
+        bool hasR = loadProp("models/props/russian_apt.apxprop", mApt);
+        auto placeAlong = [&](const MeshData& m, float frac, float side, float offsetOut, float yawAdd, float sc) {
+            if (m.indices.empty()) return;
+            TrackSample sp = track.sampleAtS(frac * track.totalLen);
+            Vec3 p = sp.pos + sp.right * (side * (kRoadHalfW + offsetOut));
+            float gy = track.getTerrainHeight(p.x, p.z);
+            if (gy < kLakeY + 1.0f) return;
+            p.y = gy - 0.35f;
+            float yaw = std::atan2(sp.tan.x, sp.tan.z) + yawAdd;
+            stampProp(m, p, yaw, sc);
+        };
+        // Alpine Village chalets & shops near Start Straight, Foothills & Lakefront
+        if (hasH) {
+            for (float f : {0.025f, 0.145f, 0.255f, 0.725f, 0.945f}) {
+                placeAlong(mHouse, f,  1.0f, 22.0f, -kPi * 0.5f, 1.05f);
+                placeAlong(mHouse, f + 0.012f, -1.0f, 24.0f, kPi * 0.5f, 0.95f);
+            }
+        }
+        if (hasA) {
+            for (float f : {0.042f, 0.220f, 0.585f, 0.918f}) {
+                placeAlong(mAtelier, f, 1.0f, 25.0f, -kPi * 0.5f, 1.0f);
+            }
+        }
+        // Real Russian Apartment residential towers flanking Apex City approaches!
+        if (hasR) {
+            for (float f : {0.595f, 0.635f, 0.675f, 0.705f}) {
+                placeAlong(mApt, f, -1.0f, 34.0f, kPi * 0.5f, 1.0f);
+                placeAlong(mApt, f + 0.018f, 1.0f, 36.0f, -kPi * 0.5f, 1.08f);
+            }
+        }
+        if (!propsG.data.indices.empty()) {
+            APEX_LOGI("Placed real 3D buildings (%zu tris combined)", propsG.data.indices.size()/3);
+        }
+    }
     const bool kc = vk.rtSupported;
+    wm.propsMesh = vk.uploadMesh(propsG.data, false);
     wm.terrainMesh = vk.uploadMesh(terrG.data, kc);
     wm.roadMesh = vk.uploadMesh(roadG.data, kc);
     wm.jungleRoadMesh = vk.uploadMesh(jungleRoadG.data, kc);

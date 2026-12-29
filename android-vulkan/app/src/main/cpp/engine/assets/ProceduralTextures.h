@@ -31,5 +31,6 @@ struct TrackData;
 struct PlatformIO;
 TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8 = false, const PlatformIO* io = nullptr);
 GpuImage bakeWorldLightmap(VkContext& vk, const TrackData& track, bool prefer8x8 = false);
+void loadToonCharacterTextures(VkContext& vk, const PlatformIO* io, const char* charId, TextureSet& ts);
 
 } // namespace apex

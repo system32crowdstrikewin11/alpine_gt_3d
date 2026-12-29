@@ -1,4 +1,6 @@
 #include "JetMeshes.h"
+#include "../platform/Platform.h"
+#include <cstring>
 #include "GeomBuilder.h"
 #include <cmath>
 #include <algorithm>
@@ -180,7 +182,7 @@ static void addWheel(GeomBuilder& g, float cx, float cy, float cz, float rad, fl
     }
 }
 
-JetMeshes buildJetMeshes(VkContext& vk) {
+JetMeshes buildJetMeshes(VkContext& vk, const PlatformIO* io) {
     JetMeshes jm;
     GeomBuilder bodyG, trimG, canopyG, cockpitG, gearG, navRG, navGG, navWG, fOutG, fInG, vapG;
 
@@ -348,9 +350,41 @@ JetMeshes buildJetMeshes(VkContext& vk) {
     // 7) Transonic Mach 1+ Vapor Cone Ring (rendered transparently via pipeFxAlpha_)
     addCylZ(vapG, 0.0f, 1.85f, -2.85f, 0.55f, 4.20f, 0.55f, 20, {0.95f,0.97f,1.0f}, false);
 
-    bodyG.computeSmoothNormals();
-    canopyG.computeSmoothNormals();
-    trimG.computeSmoothNormals();
+    bool loadedF15 = false;
+    if (io) {
+        std::vector<uint8_t> jb;
+        if ((io->readBinaryAsset("models/f15_eagle.apxjet", jb) || io->readBinaryAsset("src/main/assets/models/f15_eagle.apxjet", jb))
+            && jb.size() >= 16 && std::memcmp(jb.data(), "APXJ", 4) == 0) {
+            size_t off = 16; MeshData* dsts[4] = {&bodyG.data, &trimG.data, &canopyG.data, &gearG.data}; bool ok = true;
+            for (int pi = 0; pi < 4; ++pi) {
+                if (off + 8 > jb.size()) { ok = false; break; }
+                uint32_t vc = 0, ic = 0;
+                std::memcpy(&vc, jb.data() + off, 4); std::memcpy(&ic, jb.data() + off + 4, 4); off += 8;
+                size_t vb = (size_t)vc * 28, ib = (size_t)ic * 4;
+                if (off + vb + ib > jb.size()) { ok = false; break; }
+                if (vc > 0 && ic >= 3) {
+                    dsts[pi]->verts.resize(vc);
+                    for (uint32_t i = 0; i < vc; ++i) {
+                        const uint8_t* p = jb.data() + off + (size_t)i * 28;
+                        float f[6]; std::memcpy(f, p, 24);
+                        dsts[pi]->verts[i] = {f[0],f[1],f[2],f[3],f[4],f[5], 0.0f,0.0f, p[24]/255.0f,p[25]/255.0f,p[26]/255.0f};
+                    }
+                    dsts[pi]->indices.resize(ic);
+                    std::memcpy(dsts[pi]->indices.data(), jb.data() + off + vb, ib);
+                }
+                off += vb + ib;
+            }
+            if (ok && bodyG.data.indices.size() >= 3) {
+                loadedF15 = true;
+                APEX_LOGI("Loaded real McDonnell Douglas F-15 Eagle (%zu body tris)", bodyG.data.indices.size()/3);
+            }
+        }
+    }
+    if (!loadedF15) {
+        bodyG.computeSmoothNormals();
+        canopyG.computeSmoothNormals();
+        trimG.computeSmoothNormals();
+    }
 
     jm.body = vk.uploadMesh(bodyG.data, true);     // keepCpu for RT BLAS!
     jm.canopy = vk.uploadMesh(canopyG.data, true); // keepCpu for RT BLAS!

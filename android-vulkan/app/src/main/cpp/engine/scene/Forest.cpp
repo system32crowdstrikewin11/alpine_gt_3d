@@ -1,5 +1,7 @@
 #include "Forest.h"
 #include "GeomBuilder.h"
+#include "../platform/Platform.h"
+#include <cstring>
 #include <cmath>
 
 namespace apex {
@@ -40,7 +42,7 @@ static void addPineTier(GeomBuilder& g, float y0, float h, float rBot, int seg, 
     for (int i = 0; i < seg; ++i) g.addTri(botC, botR + i + 1, botR + i);
 }
 
-ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
+ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track, const PlatformIO* io) {
     ForestMeshes fm;
 
     // 1) Lush dark alpine spruce (8 scalloped drooping whorls + flared trunk root!)
@@ -477,6 +479,50 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
     buildChunks(shrubs, 2.0f, 1.8f, fm.shrubChunks);
     buildChunks(boulders, 2.1f, 2.0f, fm.boulderChunks);
 
+    if (io) {
+        std::vector<uint8_t> tb;
+        if ((io->readBinaryAsset("models/real_tree.apxtree", tb) || io->readBinaryAsset("src/main/assets/models/real_tree.apxtree", tb))
+            && tb.size() >= 16 && std::memcmp(tb.data(), "APXT", 4) == 0) {
+            size_t off = 16; MeshData* dsts[2] = {&ptG.data, &pcG.data}; bool ok = true;
+            for (int pi = 0; pi < 2; ++pi) {
+                if (off + 8 > tb.size()) { ok = false; break; }
+                uint32_t vc = 0, ic = 0;
+                std::memcpy(&vc, tb.data() + off, 4); std::memcpy(&ic, tb.data() + off + 4, 4); off += 8;
+                size_t vb = (size_t)vc * 36, ib = (size_t)ic * 4;
+                if (off + vb + ib > tb.size()) { ok = false; break; }
+                if (vc > 0 && ic >= 3) {
+                    dsts[pi]->verts.resize(vc);
+                    for (uint32_t i = 0; i < vc; ++i) {
+                        const uint8_t* p = tb.data() + off + (size_t)i * 36;
+                        float f[8]; std::memcpy(f, p, 32);
+                        dsts[pi]->verts[i] = {f[0],f[1],f[2],f[3],f[4],f[5],f[6],f[7], p[32]/255.0f,p[33]/255.0f,p[34]/255.0f};
+                    }
+                    dsts[pi]->indices.resize(ic);
+                    std::memcpy(dsts[pi]->indices.data(), tb.data() + off + vb, ib);
+                }
+                off += vb + ib;
+            }
+            if (ok && !pcG.data.indices.empty()) APEX_LOGI("Loaded real 3D TREE.fbx (%zu trunk, %zu leaf tris)", ptG.data.indices.size()/3, pcG.data.indices.size()/3);
+        }
+        std::vector<uint8_t> gb;
+        if ((io->readBinaryAsset("models/real_grass.apxmesh", gb) || io->readBinaryAsset("src/main/assets/models/real_grass.apxmesh", gb))
+            && gb.size() >= 16 && std::memcmp(gb.data(), "APXM", 4) == 0) {
+            uint32_t vc = 0, ic = 0;
+            std::memcpy(&vc, gb.data() + 8, 4); std::memcpy(&ic, gb.data() + 12, 4);
+            size_t vb = (size_t)vc * 36, ib = (size_t)ic * 4;
+            if (vc > 0 && ic >= 3 && 16 + vb + ib <= gb.size()) {
+                grG.data.verts.resize(vc);
+                for (uint32_t i = 0; i < vc; ++i) {
+                    const uint8_t* p = gb.data() + 16 + (size_t)i * 36;
+                    float f[8]; std::memcpy(f, p, 32);
+                    grG.data.verts[i] = {f[0],f[1],f[2],f[3],f[4],f[5],f[6],f[7], 1.0f,1.0f,1.0f};
+                }
+                grG.data.indices.resize(ic);
+                std::memcpy(grG.data.indices.data(), gb.data() + 16 + vb, ib);
+                APEX_LOGI("Loaded real 3D grass.glb tuft (%u tris/clump)", ic / 3);
+            }
+        }
+    }
     const bool kc = vk.rtSupported;
     fm.pineTrunk = vk.createInstancedMesh(ptG.data, pines, 0, kc);
     fm.pineCrown = vk.createInstancedMesh(pcG.data, pines, 0, kc);

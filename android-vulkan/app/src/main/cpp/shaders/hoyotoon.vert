@@ -28,59 +28,67 @@ layout(location = 1) out vec3 vWNorm;
 layout(location = 2) out vec2 vUv;
 layout(location = 3) out vec3 vCol;
 
+const float kKayThigh[16] = float[16](0.6500, 0.6500, 0.6500, 0.6500, -0.6500, -0.6500, -0.6500, -0.6500, -0.6500, 0.6500, 0.6500, 0.6500, 0.6500, 0.6500, 0.6500, 0.6500);
+const float kKayKnee[16]  = float[16](-0.5519, -0.1439, 0.0532, -0.2932, -0.7577, -0.8500, -0.8500, -0.8500, 0.2220, 0.7919, 0.8500, 0.8500, 0.8500, 0.6425, 0.6757, 0.2464);
+const float kKayArm[16]   = float[16](0.0000, 0.0000, 0.0000, -0.0000, 0.0000, 0.0000, -0.0000, -0.0000, -0.0000, -0.0000, -0.0000, -0.0000, 0.0000, -0.0000, 0.0000, 0.0000);
+const float kKayElbow[16] = float[16](0.1400, 0.1400, 0.1400, 0.1400, 0.1400, 0.1400, 0.1400, 0.1400, 0.1400, 0.3007, 0.4370, 0.5280, 0.5600, 0.5280, 0.4370, 0.3007);
+const float kKayHipY[16]  = float[16](0.0004, -0.0170, -0.0344, -0.0072, 0.0201, 0.0198, 0.0176, 0.0118, 0.0004, -0.0207, -0.0344, -0.0072, 0.0201, 0.0170, 0.0103, 0.0035);
+
+float sampleKay(const float arr[16], float u) {
+    float f = fract(u) * 16.0;
+    int i0 = int(floor(f)) & 15;
+    int i1 = (i0 + 1) & 15;
+    return mix(arr[i0], arr[i1], fract(f));
+}
+
 vec3 applyWalkAnim(vec3 p, float phase, float amp, float t) {
-    // 1) Relax static FBX A-pose arms (~32 deg out) down into a natural standing/walking stance!
     float side = (p.x >= 0.0) ? 1.0 : -1.0;
     float ax = abs(p.x);
     float armMask = smoothstep(0.115, 0.195, ax) * smoothstep(1.42, 1.24, p.y) * smoothstep(0.42, 0.62, p.y);
     if (armMask > 0.001) {
-        // Rotate around shoulder pivot (x = side * 0.145, y = 1.32) inward toward body (Z-axis roll)
         vec2 sh = vec2(side * 0.145, 1.32);
         vec2 d = p.xy - sh;
-        float dropAng = -0.46 * side; // lowers both A-pose arms naturally toward hips
+        float dropAng = -0.46 * side;
         float cd = cos(dropAng), sd = sin(dropAng);
         vec2 rDrop = vec2(d.x * cd - d.y * sd, d.x * sd + d.y * cd) + sh;
         p.xy = mix(p.xy, rDrop, armMask);
     }
-
-    // Subtle idle breathing
     p.y += sin(t * 2.3) * 0.005 * smoothstep(0.85, 1.42, p.y);
     if (amp < 0.01) return p;
 
-    float sw = sin(phase) * amp;
+    float uL = phase / 6.2831853;
+    float uSide = (side < 0.0) ? uL : (uL + 0.5);
+    float thighA = sampleKay(kKayThigh, uSide) * amp;
+    float kneeA  = max(0.0, sampleKay(kKayKnee, uSide)) * amp;
+    float armA   = sampleKay(kKayArm, uSide) * amp;
+    float elbowA = max(0.0, sampleKay(kKayElbow, uSide)) * amp;
 
-    // 2) Full alternating leg stride below hip (y < 0.82m)
     if (p.y < 0.82) {
-        float wLeg = smoothstep(0.82, 0.58, p.y) * smoothstep(0.01, 0.045, abs(p.x));
-        float ang = sw * 0.62 * side;
-        float ca = cos(ang), sa = sin(ang);
+        float wLeg = smoothstep(0.82, 0.58, p.y) * smoothstep(0.01, 0.045, ax);
+        float ca = cos(thighA), sa = sin(thighA);
         float dy = p.y - 0.82;
-        float nz = p.z * ca - dy * sa;
         float ny = 0.82 + p.z * sa + dy * ca;
-        ny += max(0.0, sw * side) * 0.065 * smoothstep(0.42, 0.06, p.y);
+        float nz = p.z * ca - dy * sa;
+        float wKnee = smoothstep(0.46, 0.24, p.y) * wLeg;
+        nz -= kneeA * 0.14 * wKnee;
+        ny += kneeA * 0.06 * wKnee;
         p.y = mix(p.y, ny, wLeg);
         p.z = mix(p.z, nz, wLeg);
     }
-
-    // 3) Natural forward/back arm & hand counter-swing (with slight elbow bend on forward swing!)
     if (armMask > 0.001) {
-        float ang = -sw * 0.78 * side;
-        float ca = cos(ang), sa = sin(ang);
+        float ca = cos(armA), sa = sin(armA);
         float dy = p.y - 1.32;
-        float nz = p.z * ca - dy * sa;
         float ny = 1.32 + p.z * sa + dy * ca;
-        // Forearm/hand forward lift below elbow (y < 1.02)
-        float foreW = smoothstep(1.04, 0.74, p.y);
-        nz += max(0.0, -sw * side) * 0.08 * foreW;
-        ny += max(0.0, -sw * side) * 0.05 * foreW;
+        float nz = p.z * ca - dy * sa;
+        float foreW = smoothstep(1.04, 0.72, p.y);
+        nz += elbowA * 0.14 * foreW;
+        ny += elbowA * 0.08 * foreW;
         p.y = mix(p.y, ny, armMask);
         p.z = mix(p.z, nz, armMask);
     }
-
-    // 4) Stride hip bounce + trailing hair/dress sway
-    p.y += abs(cos(phase)) * 0.028 * amp;
+    p.y += sampleKay(kKayHipY, uL) * amp;
     if (p.z < -0.05 && p.y > 0.35) {
-        p.x += sin(phase) * 0.032 * amp * smoothstep(-0.05, -0.22, p.z);
+        p.x += sin(phase) * 0.030 * amp * smoothstep(-0.05, -0.22, p.z);
     }
     return p;
 }

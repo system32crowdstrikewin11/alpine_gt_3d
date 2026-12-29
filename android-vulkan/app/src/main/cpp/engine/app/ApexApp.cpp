@@ -22,10 +22,10 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     tex_.lightmapTex = bakeWorldLightmap(vk, track_, hudSnap_.potatoMode);
     smoke_.reserve(384);
     car_.debris.reserve(96);
-    world_ = buildWorldMeshes(vk, track_);
-    forest_ = buildForestAndProps(vk, track_);
+    world_ = buildWorldMeshes(vk, track_, &io_);
+    forest_ = buildForestAndProps(vk, track_, &io_);
     carMeshes_ = buildVehicleMeshes(vk, &io_);
-    jetMeshes_ = buildJetMeshes(vk);
+    jetMeshes_ = buildJetMeshes(vk, &io_);
     traffic_ = createTrafficFleet(track_);
     resetCarToStart(car_, track_);
     spawnJetAtAirport(jet_, track_);
@@ -562,6 +562,11 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
                 hudSnap_.texCodecPrefLabel = kPrefNames[hudSnap_.texCodecPref];
                 showToast("REBUILDING TEX: " + hudSnap_.texCodecPrefLabel + "...");
             }
+            break;
+        case UIAction::CycleCharacter:
+            hudSnap_.charIdx = (hudSnap_.charIdx + 1) % kCharCount;
+            charSwitchPending_ = true;
+            showToast(std::string("CHARACTER: ") + kCharLabels[hudSnap_.charIdx]);
             break;
         case UIAction::ToggleFirstPerson:
             player_.firstPerson = !player_.firstPerson;
@@ -1561,6 +1566,14 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
         }
     }
     if (pendingRebuild_ && rawModel_) rebuildCustomCar(vk);
+    if (charSwitchPending_) {
+        charSwitchPending_ = false;
+        const char* cid = kCharIds[std::clamp(hudSnap_.charIdx, 0, kCharCount - 1)];
+        vkDeviceWaitIdle(vk.device);
+        loadToonCharacterMesh(vk, &io_, cid, carMeshes_, false);
+        loadToonCharacterTextures(vk, &io_, cid, tex_);
+        renderer_.refreshTextures(vk, tex_, world_);
+    }
     if (texRefreshPending_) {
         vk.texCodecPref = std::clamp(hudSnap_.texCodecPref, 0, 4);
         vkDeviceWaitIdle(vk.device);
