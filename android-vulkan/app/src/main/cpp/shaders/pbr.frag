@@ -532,8 +532,9 @@ void main() {
         // ---- PHASE B BIOMES: Blooming Golden Mustard Fields, Terraced Paddy Fields & Sandy Beach ----
         float flatGround = smoothstep(0.82, 0.94, slope) * smoothstep(2.8, 7.5, h) * smoothstep(56.0, 32.0, h);
         // 1) Blooming Golden Mustard Flower Fields (sunlit eastern & northern valley meadows!)
-        float mustardZone = smoothstep(10.0, 55.0, vWPos.x) * smoothstep(280.0, 220.0, vWPos.x)
-                          * smoothstep(-210.0, -160.0, vWPos.z) * smoothstep(130.0, 80.0, vWPos.z);
+        vec2 orgW = vWPos.xz + vec2(sin(vWPos.z * 0.015) * 48.0, cos(vWPos.x * 0.015) * 48.0);
+        float mustardZone = smoothstep(10.0, 68.0, orgW.x) * smoothstep(290.0, 215.0, orgW.x)
+                          * smoothstep(-215.0, -155.0, orgW.y) * smoothstep(140.0, 75.0, orgW.y);
         float mustardPatch = smoothstep(0.32, 0.62, macro * 0.65 + meadowVar * 0.35);
         float mustardMask = flatGround * mustardZone * mustardPatch * (1.0 - rockMask);
         if (mustardMask > 0.01) {
@@ -545,8 +546,8 @@ void main() {
         }
 
         // 2) Water-Logged Green Terraced Paddy Fields (western valley & river flats!)
-        float paddyZone = smoothstep(-245.0, -195.0, vWPos.x) * smoothstep(35.0, -15.0, vWPos.x)
-                        * smoothstep(-150.0, -95.0, vWPos.z) * smoothstep(195.0, 145.0, vWPos.z);
+        float paddyZone = smoothstep(-255.0, -190.0, orgW.x) * smoothstep(38.0, -22.0, orgW.x)
+                        * smoothstep(-160.0, -95.0, orgW.y) * smoothstep(200.0, 138.0, orgW.y);
         float paddyMask = flatGround * paddyZone * (1.0 - rockMask) * (1.0 - mustardMask);
         float paddyWet = 0.0;
         if (paddyMask > 0.01) {

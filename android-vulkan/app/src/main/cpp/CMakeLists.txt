@@ -19,6 +19,7 @@ set(ENGINE_SOURCES
     engine/assets/ModelImporter.cpp
     engine/scene/Track.cpp
     engine/scene/AlpineTrain.cpp
+    engine/scene/SubRoutes.cpp
     engine/scene/Forest.cpp
     engine/scene/VehicleMeshes.cpp
     engine/scene/JetMeshes.cpp

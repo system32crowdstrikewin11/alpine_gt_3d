@@ -1,5 +1,6 @@
 #include "Track.h"
 #include "AlpineTrain.h"
+#include "SubRoutes.h"
 #include "../platform/Platform.h"
 #include <cstring>
 #include "GeomBuilder.h"
@@ -82,6 +83,7 @@ TrackData buildTrackData() {
         sp.isAirport = (sp.frac >= 0.355f && sp.frac <= 0.440f);
         sp.isCity = (sp.frac >= 0.560f && sp.frac <= 0.715f);
     }
+    buildSubRoutes(td);
     return td;
 }
 
@@ -163,7 +165,7 @@ TrackSample TrackData::sampleAtS(float s) const {
     return sp;
 }
 
-float TrackData::getTerrainHeight(float x, float z, const TrackQuery* nearestPre) const {
+float TrackData::getTerrainHeightBase(float x, float z, const TrackQuery* nearestPre) const {
     float rad = std::hypot(x, z);
     float h = 10.0f + fbm2D(x*0.0024f + 5.1f, z*0.0024f - 2.3f, 5) * 44.0f
                     + (fbm2D(x*0.0075f - 1.7f, z*0.0075f + 4.4f, 3) - 0.5f) * 14.0f;
@@ -249,6 +251,22 @@ float TrackData::getTerrainHeight(float x, float z, const TrackQuery* nearestPre
     return h;
 }
 
+float TrackData::getTerrainHeight(float x, float z, const TrackQuery* nearestPre) const {
+    float h = getTerrainHeightBase(x, z, nearestPre);
+    if (!subRoutes) return h;
+    SubRouteHit sr = querySubRoute(x, z);
+    if (!sr.valid || sr.dist > sr.halfW + 15.0f) return h;
+    // Always preserve the main inner highway seamlessly at intersections!
+    TrackQuery q = nearestPre ? *nearestPre : queryNearest(x, z);
+    if (q.dist < kRoadHalfW + 3.0f) return h;
+    float mainFade = clampf((q.dist - (kRoadHalfW + 3.0f)) / 9.0f, 0.0f, 1.0f);
+    float roadW = (sr.dist <= sr.halfW + 1.4f)
+        ? 1.0f
+        : (1.0f - clampf((sr.dist - (sr.halfW + 1.4f)) / 13.6f, 0.0f, 1.0f));
+    roadW = roadW * roadW * (3.0f - 2.0f * roadW) * mainFade;
+    return h + (sr.y - h) * roadW;
+}
+
 const ShowcaseSpot kShowcaseSpots[kShowcaseCount] = {
     {"START",     12.0f},
     {"PLAZA",    255.0f},
@@ -312,6 +330,7 @@ void WorldMeshes::destroy(VkContext& vk) {
     vk.destroyMesh(riverMesh);
     vk.destroyMesh(gateMesh); vk.destroyMesh(propsMesh);
     vk.destroyMesh(trainTrackMesh); vk.destroyMesh(trainLocoMesh); vk.destroyMesh(trainCoachMesh); vk.destroyMesh(trainGlowMesh);
+    vk.destroyMesh(subRoadsMesh); vk.destroyMesh(subDirtMesh);
 }
 
 WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track, const PlatformIO* io) {
@@ -1041,6 +1060,7 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track, const Platfo
     wm.riverMesh = vk.uploadMesh(rivG.data, false);
     wm.gateMesh = vk.uploadMesh(gateG.data, false);
     buildAlpineTrainMeshes(vk, track, wm);
+    buildSubRouteMeshes(vk, track, wm);
     return wm;
 }
 

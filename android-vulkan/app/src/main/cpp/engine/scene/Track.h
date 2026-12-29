@@ -2,6 +2,7 @@
 #include "../vk/VkContext.h"
 #include <vector>
 #include <string>
+#include <memory>
 
 namespace apex {
 
@@ -56,6 +57,15 @@ struct Checkpoint {
     float yaw = 0;
 };
 
+struct SubRouteHit {
+    bool valid = false;
+    float dist = 1e9f;
+    float y = 0.0f;
+    float halfW = 5.6f;
+    bool isDirt = false;
+};
+struct SubRouteNetwork;
+
 struct TrackData {
     std::vector<TrackSample> samples;
     float totalLen = 1.0f;
@@ -63,7 +73,11 @@ struct TrackData {
     TrackQuery queryNearest(float x, float z) const;
     TrackQuery queryTrackInterpolated(float x, float z) const;
     TrackSample sampleAtS(float s) const;
+    std::shared_ptr<SubRouteNetwork> subRoutes;
+    float getTerrainHeightBase(float x, float z, const TrackQuery* nearestPre = nullptr) const;
     float getTerrainHeight(float x, float z, const TrackQuery* nearestPre = nullptr) const;
+    SubRouteHit querySubRoute(float x, float z) const;
+    bool isNearSubRoute(float x, float z, float extraMargin = 3.0f) const;
     const char* getLandmarkName(float frac) const;
 };
 
@@ -118,6 +132,7 @@ struct WorldMeshes {
     GpuMesh gateMesh;
     GpuMesh propsMesh; // Real 3D buildings (house_1, stone_atelier, russian_apt)
     GpuMesh trainTrackMesh, trainLocoMesh, trainCoachMesh, trainGlowMesh;
+    GpuMesh subRoadsMesh, subDirtMesh;
     std::vector<WorldBoxProxy> extraProxies; // City towers, Airport terminal/hangar/airliners for CS-RT!
     std::vector<Checkpoint> checkpoints;
 

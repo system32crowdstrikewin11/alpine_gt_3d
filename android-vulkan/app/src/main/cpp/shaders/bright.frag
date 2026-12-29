@@ -1,5 +1,5 @@
 #version 450
-precision mediump float;
+precision highp float;
 precision mediump int;
 layout(set = 1, binding = 0) uniform sampler2D uTex;
 layout(location = 0) in highp vec2 vUv;

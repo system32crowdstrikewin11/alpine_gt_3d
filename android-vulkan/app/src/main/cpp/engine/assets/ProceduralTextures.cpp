@@ -1073,9 +1073,11 @@ GpuImage buildSatelliteMap(VkContext& vk, const TrackData& track) {
                     // Shore sand rim around lake/river
                     // Blooming Mustard Fields (gold), Terraced Paddy Fields (vibrant emerald) & Sandy Beach on Satellite Map!
                     if (slope < 0.16f && h > 3.0f && h < 52.0f) {
-                        if (wx > 20.0f && wx < 260.0f && wz > -195.0f && wz < 115.0f) {
+                        float ox = wx + std::sin(wz * 0.015f) * 48.0f;
+                        float oz = wz + std::cos(wx * 0.015f) * 48.0f;
+                        if (ox > 20.0f && ox < 270.0f && oz > -195.0f && oz < 120.0f) {
                             col = Vec3::lerp(col, {0.82f, 0.68f, 0.12f}, 0.78f); // mustardSat
-                        } else if (wx > -230.0f && wx < 20.0f && wz > -135.0f && wz < 180.0f) {
+                        } else if (ox > -235.0f && ox < 20.0f && oz > -140.0f && oz < 180.0f) {
                             float stepShade = 0.85f + 0.15f * std::sin(h * 2.4f);
                             col = Vec3::lerp(col, {0.16f * stepShade, 0.48f * stepShade, 0.14f * stepShade}, 0.82f);
                         }
@@ -1092,6 +1094,15 @@ GpuImage buildSatelliteMap(VkContext& vk, const TrackData& track) {
                     col = Vec3{0.34f, 0.36f, 0.40f};
                 }
 
+                // Draw all 11 Open-World Sub-Routes (Outer Ring, Valley Cross-Roads & Mountain Spurs) on Satellite Map!
+                {
+                    SubRouteHit sr = track.querySubRoute(wx, wz);
+                    if (sr.valid && sr.dist < sr.halfW + 3.2f) {
+                        col = sr.isDirt ? Vec3{0.48f, 0.36f, 0.24f} : Vec3{0.23f, 0.25f, 0.29f};
+                        if (!sr.isDirt && sr.dist < 1.3f) col = Vec3{0.84f, 0.68f, 0.24f};
+                        shade = 1.0f;
+                    }
+                }
                 // Crisp GTA V highway road ribbon + centerline!
                 if (q.dist < kRoadHalfW + 2.5f) {
                     if (q.sample.isJungle) {

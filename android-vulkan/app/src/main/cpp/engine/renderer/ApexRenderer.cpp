@@ -1373,9 +1373,11 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
     }
 
     pushPbr(id, 0, 0.02f, 0.92f); bindAndDrawMesh(cmd, world.roadMesh);
+    if (world.subRoadsMesh.indexCount > 0) bindAndDrawMesh(cmd, world.subRoadsMesh);
 
     if (!isCube && !isRefl) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, &dsPbrJungle_, 0, nullptr);
     pushPbr(id, 0, 0.0f, 0.88f); bindAndDrawMesh(cmd, world.jungleRoadMesh);
+    if (world.subDirtMesh.indexCount > 0) bindAndDrawMesh(cmd, world.subDirtMesh);
 
     if (!isCube && !isRefl) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 1, 1, &dsPbrAirport_, 0, nullptr);
     pushPbr(id, 0, 0.02f, 0.84f); bindAndDrawMesh(cmd, world.airportRunwayMesh);
@@ -1982,10 +1984,12 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     shPc.uEmissiveCC.w = (wth.roadWetness > 0.1f) ? 0.78f : 0.10f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.roadMesh);
+    if (world.subRoadsMesh.indexCount > 0) bindAndDrawMesh(cmd, world.subRoadsMesh);
     bindAndDrawMesh(cmd, world.airportRunwayMesh);
     shPc.uEmissiveCC.w = (wth.roadWetness > 0.1f) ? 0.35f : 0.0f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.jungleRoadMesh);
+    if (world.subDirtMesh.indexCount > 0) bindAndDrawMesh(cmd, world.subDirtMesh);
     shPc.uEmissiveCC.w = 0.0f;
     vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &shPc);
     bindAndDrawMesh(cmd, world.concMesh);
@@ -2059,8 +2063,8 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         vkCmdEndRenderPass(cmd);
     }
 
-    // ---- PASS 3b: HALF-RES PLANAR WATER REFLECTION (2-frame amortized for 2x water FPS!) ----
-    if (needPlanar && ((frameCount_ & 1u) == 0u || frameCount_ < 3u || cubeDirty_)) {
+    // ---- PASS 3b: HALF-RES PLANAR WATER REFLECTION (always sync-safe for Mali AFBC!) ----
+    if (needPlanar) {
         beginRp(rpRefl_, fbRefl_, reflW_, reflH_, {tod.fogColor, 1.0f}, true, true);
         recordDrawWorld(cmd, dsUboRefl_[vk.frameIdx], vk.frameIdx, world, forest, cm, jm, customCar, fit, car, rs, traffic, matCar, reflFrustum, false, true, false, remotePeers);
         vkCmdEndRenderPass(cmd);

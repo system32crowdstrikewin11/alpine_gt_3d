@@ -1,5 +1,5 @@
 #version 450
-precision mediump float;
+precision highp float;
 precision mediump int;
 layout(push_constant) uniform BlurPush {
     vec4 dirAndPad;
