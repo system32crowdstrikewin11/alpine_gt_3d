@@ -24,7 +24,7 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     car_.debris.reserve(96);
     world_ = buildWorldMeshes(vk, track_);
     forest_ = buildForestAndProps(vk, track_);
-    carMeshes_ = buildVehicleMeshes(vk);
+    carMeshes_ = buildVehicleMeshes(vk, &io_);
     jetMeshes_ = buildJetMeshes(vk);
     traffic_ = createTrafficFleet(track_);
     resetCarToStart(car_, track_);
@@ -1135,7 +1135,7 @@ void ApexApp::stepSimOnly(float dt, const VehicleInput& in) {
     float hl = customCar_ ? customCar_->halfL : 2.28f;
     float ox = customCar_ ? fit_.offsetX : 0.0f;
     float oz = customCar_ ? fit_.offsetZ : 0.0f;
-    float wr = customCar_ ? customCar_->wheelRadius : 0.355f;
+    float wr = customCar_ ? customCar_->wheelRadius : carMeshes_.wheelRadius;
     const auto& wp = kWeatherPresets[std::clamp(hudSnap_.weatherIdx, 0, 4)];
     float wGrip = wp.gripMul;
     if (jet_.active) {

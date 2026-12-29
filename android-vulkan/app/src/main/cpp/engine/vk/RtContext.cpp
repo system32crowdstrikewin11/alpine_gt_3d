@@ -217,10 +217,12 @@ bool RtContext::init(VkContext& vk,
     VkAccelerationStructureBuildSizesInfoKHR tSizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
     fnGetSizes_(vk.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &tBgi, &maxInstances_, &tSizes);
 
-    matBuf_ = vk.createBuffer(
-        sizeof(RtMaterialEntry) * maxInstances_,
-        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+    for (int i = 0; i < VkContext::kMaxFramesInFlight; ++i) {
+        matBuf_[i] = vk.createBuffer(
+            sizeof(RtMaterialEntry) * maxInstances_,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+    }
 
     VkShaderStageFlags rtStages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     VkDescriptorSetLayoutBinding bindings[11]{};
@@ -272,7 +274,7 @@ bool RtContext::init(VkContext& vk,
         VkWriteDescriptorSetAccelerationStructureKHR asWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
         asWrite.accelerationStructureCount = 1;
         asWrite.pAccelerationStructures = &tlas_[i];
-        VkDescriptorBufferInfo matBi{matBuf_.buffer, 0, sizeof(RtMaterialEntry) * maxInstances_};
+        VkDescriptorBufferInfo matBi{matBuf_[i].buffer, 0, sizeof(RtMaterialEntry) * maxInstances_};
         VkDescriptorBufferInfo vBi{vertsBuf_.buffer, 0, vertsBuf_.size};
         VkDescriptorBufferInfo iBi{idxBuf_.buffer, 0, idxBuf_.size};
         VkDescriptorImageInfo imgInfos[7]{};
@@ -594,7 +596,7 @@ void RtContext::updateTLAS(VkCommandBuffer cmd, VkContext& vk, uint32_t frameIdx
 
     uint32_t instCount = (uint32_t)instScratch_.size();
     std::memcpy(instBuf_[fi].mapped, instScratch_.data(), sizeof(VkAccelerationStructureInstanceKHR) * instCount);
-    std::memcpy(matBuf_.mapped, matScratch_.data(), sizeof(RtMaterialEntry) * instCount);
+    std::memcpy(matBuf_[fi].mapped, matScratch_.data(), sizeof(RtMaterialEntry) * instCount);
 
     VkAccelerationStructureGeometryInstancesDataKHR instData{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR};
     instData.arrayOfPointers = VK_FALSE;
@@ -635,7 +637,7 @@ void RtContext::destroy(VkContext& vk) {
         vk.destroyBuffer(instBuf_[i]);
         vk.destroyBuffer(scratchBuf_[i]);
     }
-    vk.destroyBuffer(matBuf_);
+    for (int i = 0; i < VkContext::kMaxFramesInFlight; ++i) vk.destroyBuffer(matBuf_[i]);
     vk.destroyBuffer(vertsBuf_);
     vk.destroyBuffer(idxBuf_);
     vk.destroyBuffer(proxyBuf_);

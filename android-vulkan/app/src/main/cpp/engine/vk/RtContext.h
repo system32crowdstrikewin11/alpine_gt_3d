@@ -97,7 +97,7 @@ private:
     BlasObj blasTraffic_;
     BlasObj blasPineTrunk_, blasPineCrown_, blasBroadCrown_, blasPalmCrown_, blasBoulder_;
 
-    GpuBuffer matBuf_;
+    GpuBuffer matBuf_[VkContext::kMaxFramesInFlight];
     GpuBuffer vertsBuf_;
     GpuBuffer idxBuf_;
     GpuBuffer proxyBuf_;

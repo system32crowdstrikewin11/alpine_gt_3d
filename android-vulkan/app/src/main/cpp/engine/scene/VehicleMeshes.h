@@ -4,6 +4,8 @@
 
 namespace apex {
 
+struct PlatformIO;
+
 struct WheelOffset {
     float x, y, z;
     bool front;
@@ -28,6 +30,8 @@ struct CarMeshes {
     GpuMesh railDebris;
     std::vector<WheelOffset> wheelOffsets;
     std::vector<float> exhaustXs;
+    bool isBuiltInApxCar = false;
+    float wheelRadius = 0.355f;
 
     void releaseCpuData() {
         body.releaseCpuData(); glass.releaseCpuData(); trim.releaseCpuData(); tfBody.releaseCpuData();
@@ -38,6 +42,6 @@ struct CarMeshes {
 
 extern const CarPaint kCarPaints[6];
 
-CarMeshes buildVehicleMeshes(VkContext& vk);
+CarMeshes buildVehicleMeshes(VkContext& vk, const PlatformIO* io = nullptr);
 
 } // namespace apex

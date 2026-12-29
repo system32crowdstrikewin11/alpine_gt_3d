@@ -1,14 +1,78 @@
 #include "VehicleMeshes.h"
 #include "GeomBuilder.h"
+#include "../platform/Platform.h"
 #include <cmath>
+#include <cstring>
 #include <algorithm>
 #include <vector>
 
 namespace apex {
 
-// Exact WebGL2 CAR_PAINTS palette (alpine_gt_3d_v2.html:1122-1129)
+static bool loadBuiltinApxCar(VkContext& vk, const PlatformIO* io, CarMeshes& cm) {
+    if (!io) return false;
+    std::vector<uint8_t> bytes;
+    if (!io->readBinaryAsset("models/su7_ultra.apxcar", bytes) &&
+        !io->readBinaryAsset("src/main/assets/models/su7_ultra.apxcar", bytes)) {
+        return false;
+    }
+    if (bytes.size() < 128 || std::memcmp(bytes.data(), "APXC", 4) != 0) return false;
+    uint32_t ver = 0, numB = 0;
+    std::memcpy(&ver, bytes.data() + 4, 4);
+    std::memcpy(&numB, bytes.data() + 8, 4);
+    if (ver != 1 || numB != 9) return false;
+
+    float dims4[4]{}, wOff[20]{}, exXs[4]{};
+    std::memcpy(dims4, bytes.data() + 16, 16);
+    std::memcpy(wOff,  bytes.data() + 32, 80);
+    std::memcpy(exXs,  bytes.data() + 112, 16);
+
+    const bool kc = vk.rtSupported;
+    GpuMesh* dsts[9] = {&cm.body, &cm.glass, &cm.trim, &cm.chrome, &cm.head, &cm.tail, &cm.tire, &cm.rim, &cm.brake};
+    bool keepCpu[9]  = {kc, kc, kc, false, false, false, false, false, false};
+
+    size_t off = 128;
+    uint32_t totTris = 0;
+    for (uint32_t bi = 0; bi < 9; ++bi) {
+        if (off + 8 > bytes.size()) return false;
+        uint32_t vc = 0, ic = 0;
+        std::memcpy(&vc, bytes.data() + off, 4);
+        std::memcpy(&ic, bytes.data() + off + 4, 4);
+        off += 8;
+        size_t vBytes = (size_t)vc * 28;
+        size_t iBytes = (size_t)ic * 4;
+        if (off + vBytes + iBytes > bytes.size()) return false;
+        if (vc > 0 && ic >= 3) {
+            MeshData md;
+            md.verts.resize(vc);
+            for (uint32_t i = 0; i < vc; ++i) {
+                const uint8_t* p = bytes.data() + off + (size_t)i * 28;
+                float f[6];
+                std::memcpy(f, p, 24);
+                md.verts[i] = {f[0], f[1], f[2], f[3], f[4], f[5], 0.0f, 0.0f,
+                               p[24] / 255.0f, p[25] / 255.0f, p[26] / 255.0f};
+            }
+            md.indices.resize(ic);
+            std::memcpy(md.indices.data(), bytes.data() + off + vBytes, iBytes);
+            *dsts[bi] = vk.uploadMesh(md, keepCpu[bi]);
+            totTris += ic / 3;
+        }
+        off += vBytes + iBytes;
+    }
+    if (cm.body.indexCount < 3) return false;
+    cm.wheelOffsets.clear();
+    for (int i = 0; i < 4; ++i) {
+        cm.wheelOffsets.push_back({wOff[i*5+0], wOff[i*5+1], wOff[i*5+2], wOff[i*5+3] > 0.5f, wOff[i*5+4]});
+    }
+    cm.exhaustXs.assign(exXs, exXs + 4);
+    cm.wheelRadius = clampf(dims4[0], 0.25f, 0.50f);
+    cm.isBuiltInApxCar = true;
+    APEX_LOGI("Loaded built-in Xiaomi SU7 Ultra (%u tris, wheelR=%.3fm)", totTris, cm.wheelRadius);
+    return true;
+}
+
+// Slot 0 defaults to SU7 Ultra Lightning Yellow
 const CarPaint kCarPaints[6] = {
-    {"SOLARIS RED",   {0.620f, 0.020f, 0.018f}, {0.950f, 0.180f, 0.080f}, 0.42f, 0.24f},
+    {"SU7 YELLOW",    {0.890f, 0.610f, 0.038f}, {1.000f, 0.860f, 0.240f}, 0.44f, 0.18f},
     {"ALPINE SILVER", {0.560f, 0.600f, 0.660f}, {0.900f, 0.940f, 0.980f}, 0.82f, 0.20f},
     {"MONACO BLUE",   {0.025f, 0.140f, 0.560f}, {0.160f, 0.520f, 0.940f}, 0.52f, 0.22f},
     {"EMERALD",       {0.015f, 0.260f, 0.120f}, {0.080f, 0.580f, 0.320f}, 0.48f, 0.23f},
@@ -155,8 +219,9 @@ static void addFlameCone(GeomBuilder& G, float rBase, float rTip, float len, int
 }
 
 // Verbatim port of alpine_gt_3d_v2.html buildSupercarMeshes (lines 3897-4179)
-CarMeshes buildVehicleMeshes(VkContext& vk) {
+CarMeshes buildVehicleMeshes(VkContext& vk, const PlatformIO* io) {
     CarMeshes cm;
+    const bool loadedApx = loadBuiltinApxCar(vk, io, cm);
     GeomBuilder bodyG, glassG, trimG, chromeG, headG, tailG;
 
     auto catmull = [](float p0, float p1, float p2, float p3, float t) {
@@ -415,7 +480,7 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
     }
 
     // Quad cylindrical 16-sided rolled-edge titanium exhaust pipes with heat-blued outer rim!
-    cm.exhaustXs = {-0.60f, -0.44f, 0.44f, 0.60f};
+    if (!loadedApx) cm.exhaustXs = {-0.60f, -0.44f, 0.44f, 0.60f};
     for (float ex : cm.exhaustXs) {
         const int seg = 16;
         uint32_t qb = (uint32_t)chromeG.data.verts.size();
@@ -488,12 +553,14 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
     addColorBox(brakeG, W * 0.16f, 0.10f, -0.14f, 0.095f, 0.14f, 0.11f, {0.96f, 0.56f, 0.06f});
     addColorBox(brakeG, W * 0.16f, 0.17f, -0.07f, 0.090f, 0.07f, 0.09f, {0.96f, 0.56f, 0.06f});
 
-    cm.wheelOffsets = {
-        {-0.95f, R_OUT,  1.36f, true,  -1.0f},
-        { 0.95f, R_OUT,  1.36f, true,   1.0f},
-        {-0.97f, R_OUT, -1.34f, false, -1.0f},
-        { 0.97f, R_OUT, -1.34f, false,  1.0f},
-    };
+    if (!loadedApx) {
+        cm.wheelOffsets = {
+            {-0.95f, R_OUT,  1.36f, true,  -1.0f},
+            { 0.95f, R_OUT,  1.36f, true,   1.0f},
+            {-0.97f, R_OUT, -1.34f, false, -1.0f},
+            { 0.97f, R_OUT, -1.34f, false,  1.0f},
+        };
+    }
 
     // High-poly sculpted AI traffic sedan + canopy
     GeomBuilder tfBodyG, tfGlassG;
@@ -645,15 +712,17 @@ CarMeshes buildVehicleMeshes(VkContext& vk) {
     addColorBox(debrisG, -0.02f, -0.25f, 0.0f, 0.08f, 0.45f, 0.08f, {0.42f, 0.44f, 0.48f});
 
     const bool kc = vk.rtSupported;
-    cm.body = vk.uploadMesh(bodyG.data, kc);
-    cm.glass = vk.uploadMesh(glassG.data, kc);
-    cm.trim = vk.uploadMesh(trimG.data, kc);
-    cm.chrome = vk.uploadMesh(chromeG.data, false);
-    cm.head = vk.uploadMesh(headG.data, false);
-    cm.tail = vk.uploadMesh(tailG.data, false);
-    cm.tire = vk.uploadMesh(tireG.data, false);
-    cm.rim = vk.uploadMesh(rimG.data, false);
-    cm.brake = vk.uploadMesh(brakeG.data, false);
+    if (!loadedApx) {
+        cm.body = vk.uploadMesh(bodyG.data, kc);
+        cm.glass = vk.uploadMesh(glassG.data, kc);
+        cm.trim = vk.uploadMesh(trimG.data, kc);
+        cm.chrome = vk.uploadMesh(chromeG.data, false);
+        cm.head = vk.uploadMesh(headG.data, false);
+        cm.tail = vk.uploadMesh(tailG.data, false);
+        cm.tire = vk.uploadMesh(tireG.data, false);
+        cm.rim = vk.uploadMesh(rimG.data, false);
+        cm.brake = vk.uploadMesh(brakeG.data, false);
+    }
     cm.tfBody = vk.uploadMesh(tfBodyG.data, kc);
     cm.tfGlass = vk.uploadMesh(tfGlassG.data, false);
     cm.flameOuter = vk.uploadMesh(foG.data, false);

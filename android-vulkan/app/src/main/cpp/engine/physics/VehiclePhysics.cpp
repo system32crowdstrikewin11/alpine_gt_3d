@@ -313,11 +313,12 @@ static TrackSample substep(CarState& car, std::vector<SmokePuff>& smoke,
     car.x += car.vx * dt;
     car.z += car.vz * dt;
     car.slip = clampf(std::fabs(vR) / 9.5f, 0.0f, 1.0f);
-    car.drifting = car.slip > 0.26f && speedAbs > 8.0f;
-    car.lockedBrakes = (in.brk > 0.60f && vF > 6.5f) || (in.handbrake && speedAbs > 8.5f);
-    float slipDeg = (speedAbs > 5.0f) ? (std::atan2(vR, std::max(std::fabs(vF), 2.2f)) * (180.0f / kPi)) : 0.0f;
+    float slipDeg = (speedAbs > 6.0f) ? (std::atan2(vR, std::max(std::fabs(vF), 2.8f)) * (180.0f / kPi)) : 0.0f;
     car.driftAngle = expLerp(car.driftAngle, slipDeg, 12.0f, dt);
-    if (std::fabs(car.driftAngle) > 10.0f && speedAbs > 7.5f && !car.inWater) {
+    car.drifting = (car.slip > 0.38f && std::fabs(car.driftAngle) > 15.0f && speedAbs > 10.0f)
+                || (in.handbrake && car.slip > 0.26f && speedAbs > 9.0f);
+    car.lockedBrakes = (in.handbrake && speedAbs > 10.0f) || (in.brk > 0.90f && vF > 22.0f && car.slip > 0.18f);
+    if (std::fabs(car.driftAngle) > 14.0f && car.slip > 0.30f && speedAbs > 9.5f && !car.inWater) {
         car.driftHold = 1.85f;
         car.driftScore += std::fabs(car.driftAngle) * speedAbs * 0.45f * dt;
         car.driftMult = std::min(5, 1 + (int)(car.driftScore / 6500.0f));

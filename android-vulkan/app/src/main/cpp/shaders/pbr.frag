@@ -391,9 +391,10 @@ void main() {
 
     if (matMode == 0) {
         vec4 tCol = texture(uAlbedoTex, vUv);
-        albedo = tCol.rgb * vCol;
+        // Decode sRGB real asphalt/concrete photos into linear HDR space for rich dark contrast
+        albedo = (tCol.rgb * tCol.rgb) * vCol;
         float rm = texture(uRoughTex, vUv).r;
-        rough = clamp(rm * pc.uFlakeRough.w * 0.90, 0.22, 0.96);
+        rough = clamp(rm * pc.uFlakeRough.w * 0.94, 0.36, 0.96);
         vec3 nSample = texture(uNormalTex, vUv).xyz * 2.0 - 1.0;
         vec3 dPdx = dFdx(vWPos), dPdy = dFdy(vWPos);
         vec2 dUdx = dFdx(vUv), dUdy = dFdy(vUv);
@@ -453,22 +454,24 @@ void main() {
         // Exact Web PBR_FS alpine terrain splatting!
         float slope = clamp(N.y, 0.0, 1.0);
         float h = vWPos.y;
-        vec2 uvGrass = vWPos.xz * 0.065;
+        // Anti-tiled rotated multi-scale sampling + true sRGB->linear decode for real terrain photos!
+        vec2 uvG1 = vWPos.xz * 0.052;
+        vec2 uvG2 = (mat2(0.80, -0.60, 0.60, 0.80) * vWPos.xz) * 0.019 + vec2(3.1, 7.4);
         vec4 nMacro = texture(uNoiseTex, vWPos.xz * 0.0018);
         float macro = nMacro.r;
-        vec3 gTex1 = texture(uTerrainTex, uvGrass).rgb;
-        vec3 gTex2 = texture(uTerrainTex, uvGrass * 0.27 + vec2(3.1, 7.4)).rgb;
-        vec3 grassCol = mix(gTex1, gTex2, 0.45) * mix(vec3(0.46, 0.68, 0.26), vec3(0.76, 0.80, 0.34), macro);
+        vec3 gTex1 = pow(max(texture(uTerrainTex, uvG1).rgb, vec3(1e-6)), vec3(2.2));
+        vec3 gTex2 = pow(max(texture(uTerrainTex, uvG2).rgb, vec3(1e-6)), vec3(2.2));
+        vec3 grassCol = mix(gTex1, gTex2, 0.48) * mix(vec3(0.82, 0.90, 0.76), vec3(1.04, 0.96, 0.78), macro);
 
         float meadowVar = texture(uNoiseTex, vWPos.xz * 0.0085).g;
-        grassCol *= mix(0.84, 1.14, meadowVar);
+        grassCol *= mix(0.76, 1.16, meadowVar);
 
         vec3 blend = pow(abs(N), vec3(4.0));
         blend /= max(blend.x + blend.y + blend.z, 1e-4);
-        vec3 rx = texture(uRockTex, vWPos.zy * 0.032).rgb;
-        vec3 ry = texture(uRockTex, vWPos.xz * 0.032).rgb;
-        vec3 rz = texture(uRockTex, vWPos.xy * 0.032).rgb;
-        vec3 rockCol = (rx * blend.x + ry * blend.y + rz * blend.z) * vec3(0.78, 0.77, 0.74);
+        vec3 rx = pow(max(texture(uRockTex, vWPos.zy * 0.038).rgb, vec3(1e-6)), vec3(2.2));
+        vec3 ry = pow(max(texture(uRockTex, vWPos.xz * 0.038).rgb, vec3(1e-6)), vec3(2.2));
+        vec3 rz = pow(max(texture(uRockTex, vWPos.xy * 0.038).rgb, vec3(1e-6)), vec3(2.2));
+        vec3 rockCol = (rx * blend.x + ry * blend.y + rz * blend.z) * vec3(0.92, 0.90, 0.86);
         rockCol *= (0.93 + 0.07 * sin(vWPos.y * 0.22 + nMacro.a * 2.4));
 
         float rockMask = smoothstep(0.82, 0.54, slope);
@@ -588,7 +591,7 @@ void main() {
         vec3 flakeCoord = vWPos * 260.0;
         float flake1 = hash21(floor(flakeCoord.xz + flakeCoord.y * 1.37));
         float flake2 = hash21(floor(flakeCoord.xy * 1.13 - flakeCoord.z));
-        float glint = pow(max(flake1 * flake2, 0.0), 1.65) * mix(1.0, 0.0, smoothstep(5.0, 20.0, distCam));
+        float glint = pow(max(flake1 * flake2, 1e-6), 1.65) * mix(1.0, 0.0, smoothstep(5.0, 20.0, distCam));
         if (distCam < 12.0) {
             vec2 peel = texture(uNoiseTex, vWPos.xz * 2.8 + vWPos.y * 2.8).rg * 2.0 - 1.0;
             float wetDrops = (g.uWeatherParams.x > 0.15) ? g.uWeatherParams.x : 0.0;
@@ -799,19 +802,13 @@ void main() {
             shadow = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, shadowTexel);
 #endif
         }
-        // Dappled overhanging forest canopy sunlight/shadow gobo across mountain roads & car clearcoat!
-        if (isCubePass < 0.5 && (matMode == 0 || matMode == 1 || matMode == 2) && vWPos.y > waterY + 3.0) {
-            bool inCityZone = (vWPos.x < -270.0 && vWPos.x > -530.0 && vWPos.z > -430.0 && vWPos.z < 40.0);
-            if (!inCityZone) {
-                float sunVisC = smoothstep(0.06, 0.20, sunDir.y);
-                vec2 canP = vWPos.xz - sunDir.xz * (9.5 / max(sunDir.y, 0.24));
-                float groveMask = smoothstep(0.36, 0.62, texture(uNoiseTex, canP * 0.0026).r);
-                float leafA = texture(uNoiseTex, canP * 0.032 + vec2(time * 0.0025, 0.0)).g;
-                float leafB = texture(uNoiseTex, canP * 0.088 - vec2(0.0, time * 0.0035)).b;
-                float dappled = smoothstep(0.36, 0.66, leafA * 0.62 + leafB * 0.38);
-                float canopyOcc = groveMask * dappled * sunVisC * (1.0 - smoothstep(150.0, 320.0, distCam));
-                shadow *= mix(1.0, 0.32, canopyOcc);
-            }
+        // Subtle canopy dapple ONLY on non-RT path so RT soft shadows stay 100% artifact-free
+        if (rtActive < 0.5 && isCubePass < 0.5 && matMode == 0 && vWPos.y > waterY + 3.0) {
+            float sunVisC = smoothstep(0.08, 0.22, sunDir.y);
+            vec2 canP = vWPos.xz - sunDir.xz * (9.0 / max(sunDir.y, 0.25));
+            float groveMask = smoothstep(0.42, 0.68, texture(uNoiseTex, canP * 0.0026).r);
+            float leaf = texture(uNoiseTex, canP * 0.042).g;
+            shadow *= mix(1.0, 0.45, groveMask * smoothstep(0.42, 0.72, leaf) * sunVisC * (1.0 - smoothstep(120.0, 260.0, distCam)));
         }
     }
 
@@ -985,5 +982,6 @@ void main() {
     if (isCubePass < 0.5) {
         color = applyAerialFog(color, vWPos, camPos, sunDir, sunColor, fogColor, fogDens);
     }
-    fragColor = vec4(max(color, 0.0), 1.0);
+    if (any(isnan(color)) || any(isinf(color))) color = fogColor;
+    fragColor = vec4(clamp(color, 0.0, 32.0), 1.0);
 }

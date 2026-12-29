@@ -43,12 +43,12 @@ void main() {
         float billow = clamp(0.55 + w1 * 0.34 + (w2 - 0.5) * 0.28, 0.0, 1.0);
         float r = sqrt(r2);
         float puff = smoothstep(1.0, 0.14, r + (0.50 - billow) * 0.44);
-        float a = clamp(puff * vColor.a * 1.32, 0.0, 0.90);
+        float a = clamp(puff * vColor.a * 0.95, 0.0, 0.72);
         if (a < 0.005) discard;
-        // Volumetric top-lit / bottom-shadowed smoke gradient
-        float lit = clamp((0.5 - p.y * 0.48) * 0.65 + billow * 0.45, 0.0, 1.0);
-        vec3 darkBelly = vColor.rgb * vec3(0.24, 0.26, 0.30);
-        vec3 litTop    = vColor.rgb * vec3(1.04, 1.03, 1.00);
+        // Realistic light-grey sunlit tire smoke with subtle soft underside shading
+        float lit = clamp((0.5 - p.y * 0.42) * 0.60 + billow * 0.45, 0.0, 1.0);
+        vec3 darkBelly = vColor.rgb * vec3(0.62, 0.65, 0.70);
+        vec3 litTop    = vColor.rgb * vec3(1.02, 1.01, 0.99);
         vec3 smokeCol  = mix(darkBelly, litTop, lit);
         fragColor = vec4(smokeCol * a, a);
     }

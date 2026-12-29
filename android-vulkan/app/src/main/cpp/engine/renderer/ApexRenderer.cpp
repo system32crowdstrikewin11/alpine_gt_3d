@@ -1250,7 +1250,11 @@ void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const
 
     for (const auto& wo : cm.wheelOffsets) {
         float st = wo.front ? car.steer * 0.55f : 0.0f;
-        Mat4 mw = Mat4::mul(matCar, Mat4::fromPosYawPitchRoll(wo.x, wo.y, wo.z, st, car.wheelSpin, 0.0f, wo.side, 1, 1));
+        Mat4 mw = cm.isBuiltInApxCar
+            ? Mat4::mul(matCar, Mat4::fromPosYawPitchRoll(wo.x, wo.y, wo.z,
+                  st + (wo.side < 0.0f ? kPi : 0.0f),
+                  wo.side < 0.0f ? -car.wheelSpin : car.wheelSpin, 0.0f, 1.0f, 1.0f, 1.0f))
+            : Mat4::mul(matCar, Mat4::fromPosYawPitchRoll(wo.x, wo.y, wo.z, st, car.wheelSpin, 0.0f, wo.side, 1, 1));
         push(mw, 3, {0.16f,0.16f,0.17f}, 0.05f, {0,0,0}, 0.84f, {0,0,0}, 0.0f); bindAndDrawMesh(cmd, cm.tire);
         push(mw, 3, {0.80f,0.82f,0.86f}, 0.96f, {0,0,0}, 0.16f, {0,0,0}, gbufOrShadow ? 0.82f : 0.4f); bindAndDrawMesh(cmd, cm.rim);
         if (!gbufOrShadow) {
@@ -1609,7 +1613,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
 
     // Lay persistent rubber tire skid marks behind both rear tires during drifts, lockup brakes & wheelspin
     if (rs.racing && !car.inWater && !(rs.jet && rs.jet->active) && !(rs.player && rs.player->active)) {
-        bool layingSkid = (car.slip > 0.20f && car.speed > 20.0f) || car.lockedBrakes || (car.boosting && car.speed < 55.0f);
+        bool layingSkid = (car.drifting && car.slip > 0.34f && car.speed > 22.0f) || car.lockedBrakes;
         if (layingSkid) {
             float hw = customCar ? customCar->halfW * 0.82f : 0.88f;
             float rZ = customCar ? -customCar->halfL * 0.60f : -1.34f;
@@ -1653,9 +1657,9 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
             for (const auto& sp : smoke) {
                 if (sp.age > ageGate || spawnScratch_.size() >= kMaxGpuSpawns) continue;
                 float gKind = (sp.kind == 1) ? 1.0f : ((sp.kind == 5) ? 2.0f : 0.0f);
-                float baseA = (sp.kind == 1) ? 0.52f : ((sp.kind == 2) ? 0.26f : ((sp.kind == 3) ? 0.76f : ((sp.kind == 5) ? 1.0f : 0.70f)));
-                float s0 = (sp.kind == 5) ? (sp.size * 1.1f) : (sp.size * 0.95f);
-                float s1 = (sp.kind == 5) ? (sp.size * 0.35f) : (sp.size * 2.85f);
+                float baseA = (sp.kind == 1) ? 0.48f : ((sp.kind == 2) ? 0.24f : ((sp.kind == 3) ? 0.54f : ((sp.kind == 5) ? 1.0f : 0.46f)));
+                float s0 = (sp.kind == 5) ? (sp.size * 1.1f) : (sp.size * 0.68f);
+                float s1 = (sp.kind == 5) ? (sp.size * 0.35f) : (sp.size * 1.85f);
                 spawnScratch_.push_back({
                     {sp.x, sp.y, sp.z, 0.0f},
                     {sp.vx, sp.vy, sp.vz, std::max(sp.life, 0.20f)},
@@ -1664,31 +1668,29 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
                 });
             }
         }
-        // Extra dense GPU drift tire smoke plumes directly from rear tires (zero CPU particle cost!)
+        // Controlled GPU drift tire smoke only during real high-angle drifts (every 2nd frame)
         if (rs.racing && !car.inWater && rs.smokeDensity > 0.05f &&
-            (car.drifting || car.slip > 0.22f || car.lockedBrakes) &&
+            car.drifting && car.slip > 0.38f && (frameCount_ % 2u == 0u) &&
             !(rs.jet && rs.jet->active) && !(rs.player && rs.player->active)) {
             float hw = customCar ? customCar->halfW * 0.84f : 0.89f;
             float rZ = customCar ? -customCar->halfL * 0.62f : -1.36f;
             float bx = car.x + cy * offX + sy * offZ;
             float bz = car.z - sy * offX + cy * offZ;
-            int puffsPerWheel = (car.slip > 0.42f || car.lockedBrakes) ? 3 : 2;
-            float dScale = clampf(rs.smokeDensity, 0.4f, 1.8f);
+            float dScale = clampf(rs.smokeDensity, 0.4f, 1.5f);
             for (float s : {-hw, hw}) {
-                for (int k = 0; k < puffsPerWheel && spawnScratch_.size() < kMaxGpuSpawns; ++k) {
-                    float jx = (rndP() - 0.5f) * 0.52f;
-                    float jz = (rndP() - 0.5f) * 0.52f;
-                    float px = bx + sy * rZ + cy * s + jx;
-                    float pz = bz + cy * rZ - sy * s + jz;
-                    float py = car.y + 0.24f + rndP() * 0.22f;
-                    Vec3 vel{-sy * (1.2f + rndP() * 1.8f) + (rndP() - 0.5f) * 1.8f,
-                             0.75f + rndP() * 0.95f,
-                             -cy * (1.2f + rndP() * 1.8f) + (rndP() - 0.5f) * 1.8f};
-                    float s0 = (0.78f + rndP() * 0.45f) * dScale;
-                    float s1 = (2.65f + rndP() * 1.35f) * dScale;
-                    float a  = clampf((0.46f + car.slip * 0.36f) * dScale, 0.35f, 0.84f);
-                    spawnScratch_.push_back({{px, py, pz, 0.0f}, {vel.x, vel.y, vel.z, 1.35f + rndP() * 0.85f}, {0.93f, 0.94f, 0.96f, 0.0f}, {s0, s1, a, rndP()}});
-                }
+                if (spawnScratch_.size() >= kMaxGpuSpawns) break;
+                float jx = (rndP() - 0.5f) * 0.28f;
+                float jz = (rndP() - 0.5f) * 0.28f;
+                float px = bx + sy * rZ + cy * s + jx;
+                float pz = bz + cy * rZ - sy * s + jz;
+                float py = car.y + 0.20f + rndP() * 0.14f;
+                Vec3 vel{-sy * (1.0f + rndP() * 1.4f) + (rndP() - 0.5f) * 1.2f,
+                         0.65f + rndP() * 0.65f,
+                         -cy * (1.0f + rndP() * 1.4f) + (rndP() - 0.5f) * 1.2f};
+                float s0 = (0.48f + rndP() * 0.28f) * dScale;
+                float s1 = (1.55f + rndP() * 0.85f) * dScale;
+                float a  = clampf((0.32f + car.slip * 0.26f) * dScale, 0.25f, 0.62f);
+                spawnScratch_.push_back({{px, py, pz, 0.0f}, {vel.x, vel.y, vel.z, 0.95f + rndP() * 0.55f}, {0.94f, 0.95f, 0.97f, 0.0f}, {s0, s1, a, rndP()}});
             }
         }
         // Fighter Jet GPU afterburner plasma trails & wingtip condensation contrails!

@@ -263,7 +263,7 @@ vec3 shadeHit(int instId, int primId, vec2 bary, mat4x3 o2w, mat4x3 w2o, vec3 hi
     vec3 col = albedo * amb + direct + mix(vec3(1.0), albedo, metal) * sunCol * sunInt * spec * 0.45 + emissive;
     if (metal > 0.35 || flags >= 2.5) {
         vec3 R2 = reflect(rayDir, N);
-        float f = mix(0.04, 1.0, pow(max(1.0 - max(dot(N, V), 0.0), 0.0), 4.0));
+        float f = mix(0.04, 1.0, pow(max(1.0 - max(dot(N, V), 0.0), 1e-6), 4.0));
         col += F0 * sampleSkyEnv(R2, rough, sunDir, sunCol, sunInt) * (0.35 + 0.65 * f);
     }
     return col;
@@ -374,7 +374,7 @@ void main() {
         reflCol = applyAerialFog(reflCol, hitPos, origin, sunDir, sunCol, fogCol, fogDens);
     }
 
-    // Store premultiplied radiance so bilinear filtering & edge denoise never introduce black border halos!
+    if (any(isnan(reflCol)) || any(isinf(reflCol))) reflCol = sampleSkyEnv(R, roughApprox, sunDir, sunCol, sunInt);
     vec3 clamped = clamp(reflCol, 0.0, 4.0);
     imageStore(uOutImg, px, vec4(clamped * hitConf, hitConf));
 }
