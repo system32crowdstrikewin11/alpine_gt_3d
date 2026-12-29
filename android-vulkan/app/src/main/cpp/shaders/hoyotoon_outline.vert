@@ -85,10 +85,7 @@ vec3 evalBonePos(int b, vec3 p, float phase, float amp, float t) {
     } else if (b == 12) {
         // Pupil / Eye Blink (gently closes during blink pulse without bulging forward!)
         p.y += hipBob + pc.uFlakeRough.y * 0.35;
-        float blink = clamp(pc.uBaseMetal.y, 0.0, 1.0);
-        if (blink > 0.01) {
-            p.z -= blink * 0.0022; // tucks pupil slightly behind upper lid while closing!
-        }
+        // Blink eyelid sweep is handled cleanly in hoyotoon.frag without Z-fighting
     } else {
         // Pelvis/Skirt (0), Torso/Chest (1), Head (2)
         p.y += hipBob;
