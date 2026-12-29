@@ -160,6 +160,10 @@ void TextureSet::destroy(VkContext& vk) {
     vk.destroyImage(lightmapTex);
     vk.destroyImage(noise256); vk.destroyImage(flatNrm); vk.destroyImage(white);
     vk.destroyImage(fontAtlas);
+    vk.destroyImage(toonBodyDiff); vk.destroyImage(toonBodyLm); vk.destroyImage(toonBodyRamp);
+    vk.destroyImage(toonHairDiff); vk.destroyImage(toonHairLm); vk.destroyImage(toonHairRamp);
+    vk.destroyImage(toonFaceDiff); vk.destroyImage(toonFaceSdf); vk.destroyImage(toonMetalMap);
+    vk.destroyImage(leafCardTex);
 }
 
 TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8) {
@@ -666,6 +670,27 @@ TextureSet buildProceduralTextures(VkContext& vk, bool prefer8x8) {
     }
 
     ts.fontAtlas = buildFontAtlas(vk);
+
+    auto loadToon = [&](const char* rel, bool compressRgb, bool mips, uint8_t defR, uint8_t defG, uint8_t defB, uint8_t defA) {
+        std::vector<uint8_t> buf; uint32_t w = 0, h = 0;
+        if (loadRealTextureAsset(io, rel, buf, w, h)) {
+            realMapsLoaded++;
+            if (compressRgb) return vk.uploadTextureAutoCompressed(buf.data(), w, h, false, false, mips, 4);
+            return vk.uploadTextureRGBA8(buf.data(), w, h, false, mips);
+        }
+        uint8_t fb[4] = {defR, defG, defB, defA};
+        return vk.uploadTextureRGBA8(fb, 1, 1, false, false);
+    };
+    ts.toonBodyDiff = loadToon("citlali/body_diff.jpg", true,  true,  230, 220, 240, 255);
+    ts.toonBodyLm   = loadToon("citlali/body_lm.png",   false, true,  128, 255,  64, 255);
+    ts.toonBodyRamp = loadToon("citlali/body_ramp.png", false, false, 180, 170, 200, 255);
+    ts.toonHairDiff = loadToon("citlali/hair_diff.jpg", true,  true,  240, 200, 225, 255);
+    ts.toonHairLm   = loadToon("citlali/hair_lm.png",   false, true,  128, 255,  96, 255);
+    ts.toonHairRamp = loadToon("citlali/hair_ramp.png", false, false, 190, 175, 205, 255);
+    ts.toonFaceDiff = loadToon("citlali/face_diff.jpg", true,  true,  255, 230, 215, 255);
+    ts.toonFaceSdf  = loadToon("citlali/face_sdf.png",  false, false, 128, 128, 128, 255);
+    ts.toonMetalMap = loadToon("citlali/metal_map.jpg", true,  true,  200, 205, 220, 255);
+    ts.leafCardTex  = loadToon("leaf_card.png",         false, true,   90, 145,  60, 255);
     return ts;
 }
 

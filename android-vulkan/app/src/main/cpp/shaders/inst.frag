@@ -63,6 +63,7 @@ layout(set = 1, binding = 4) uniform sampler2D uSSAOMap;
 layout(set = 1, binding = 5) uniform sampler2D uNoiseTex;
 layout(set = 1, binding = 6) uniform sampler3D uVoxelTex;
 layout(set = 1, binding = 7) uniform sampler2D uBakedLightmap;
+layout(set = 1, binding = 8) uniform sampler2D uLeafTex;
 
 #ifdef USE_RAY_QUERY
 layout(set = 2, binding = 0) uniform accelerationStructureEXT uTLAS;
@@ -166,7 +167,7 @@ void main() {
     if (isGrass == 1) {
         vec3 rootCol = vec3(0.06, 0.13, 0.04);
         vec3 tipCol  = mix(vec3(0.22, 0.44, 0.10), vec3(0.46, 0.54, 0.15), vTint);
-        baseCol = mix(rootCol, tipCol, vGrassH) * (0.84 + 0.34 * vTint);
+        baseCol = pow(max(mix(rootCol, tipCol, vGrassH), vec3(1e-6)), vec3(1.40)) * (0.84 + 0.30 * vTint);
         if (vGrassH > 0.72) {
             if (vTint > 0.94) baseCol = mix(baseCol, vec3(0.98, 0.90, 0.36), 0.80);      // golden buttercups
             else if (vTint > 0.89) baseCol = mix(baseCol, vec3(0.95, 0.96, 0.98), 0.76); // white alpine daisies
@@ -176,7 +177,7 @@ void main() {
         N = normalize(mix(vec3(0.0, 1.0, 0.0), N, 0.45));
     } else {
         if (useAlphaTex == 1) {
-            baseCol *= texture(uBarkTex, vUv).rgb * 1.15;
+            baseCol *= pow(max(texture(uBarkTex, vUv).rgb, vec3(1e-6)), vec3(1.75)) * 1.05;
             vec3 ns = texture(uBarkNrmTex, vUv).xyz * 2.0 - 1.0;
             vec3 dPdx = dFdx(vWPos), dPdy = dFdy(vWPos);
             vec2 dUdx = dFdx(vUv), dUdy = dFdy(vUv);
@@ -194,8 +195,12 @@ void main() {
             vec3 rBump = vec3(0.0, nrx.y, nrx.x) * blend.x + vec3(nry.x, 0.0, nry.y) * blend.y + vec3(nrz.x, nrz.y, 0.0) * blend.z;
             float rFade = mix(0.9, 0.18, smoothstep(25.0, 140.0, distCam));
             N = normalize(N + rBump * rFade * 0.72);
+        } else if (useAlphaTex == 3) {
+            vec4 lf = texture(uLeafTex, vUv);
+            if (lf.a < 0.36) discard;
+            baseCol = pow(max(lf.rgb, vec3(1e-6)), vec3(2.1)) * vCol * mix(vec3(0.76, 0.94, 0.72), vec3(1.06, 0.94, 0.64), vTint);
         } else {
-            baseCol *= mix(vec3(0.84, 0.99, 0.86), vec3(1.16, 1.05, 0.76), vTint);
+            baseCol = pow(max(baseCol, vec3(1e-6)), vec3(1.55)) * mix(vec3(0.68, 0.88, 0.66), vec3(0.95, 0.90, 0.62), vTint);
         }
         if (g.uInvScreenFlags.w > 0.5 && isCubePass < 0.5) {
             ao = mix(1.0, texture(uSSAOMap, gl_FragCoord.xy * g.uInvScreenFlags.xy).r, 0.65);

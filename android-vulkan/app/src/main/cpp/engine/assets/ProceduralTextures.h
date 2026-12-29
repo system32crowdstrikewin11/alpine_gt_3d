@@ -18,6 +18,10 @@ struct TextureSet {
     GpuImage noise256;
     GpuImage flatNrm, white;
     GpuImage fontAtlas; // 16x6 ASCII 32..127
+    GpuImage toonBodyDiff, toonBodyLm, toonBodyRamp;
+    GpuImage toonHairDiff, toonHairLm, toonHairRamp;
+    GpuImage toonFaceDiff, toonFaceSdf, toonMetalMap;
+    GpuImage leafCardTex;
 
     void destroy(VkContext& vk);
 };

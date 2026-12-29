@@ -96,7 +96,7 @@ void main() {
         vec3 p = ro + rd * dist;
         float hDens = exp(-max(p.y - 6.0, 0.0) * 0.020);
         float mist = 0.56 + 0.44 * texture(uNoiseTex, p.xz * 0.0034 + vec2(time * 0.014, -time * 0.008)).g;
-        float dens = hDens * mist * 0.0108 * wFogBoost;
+        float dens = hDens * mist * 0.0062 * wFogBoost;
 
         // 1) Shadow-aware 3D crepuscular sun shafts (carved by viaduct, trees, buildings, car!)
         vec4 lp = g.uLightVP * vec4(p, 1.0);
@@ -163,7 +163,7 @@ void main() {
             // Stronger against occluded silhouettes/mountains, gentle on pure open sky so clouds stay crisp!
             float fgMask = mix(1.0, 0.28, smoothstep(0.9985, 0.9998, d));
             vec3 rayCol = mix(g.uSunColorExp.rgb, g.uCloudLitVol.rgb, 0.25);
-            accum += rayCol * illum * facingSun * goldenBoost * fgMask * sunVis * 0.28 * wFogBoost;
+            accum += rayCol * illum * facingSun * goldenBoost * fgMask * sunVis * 0.13 * wFogBoost;
         }
     }
 
@@ -175,5 +175,5 @@ void main() {
         float dEx = length(ro + rd * tC - ex);
         accum += mix(vec3(0.24, 0.76, 1.0), vec3(1.0, 0.42, 0.14), clamp(dEx * 0.18, 0.0, 1.0)) * exp(-dEx * 0.55) * bo * 0.22;
     }
-    fragColor = vec4(clamp(accum * max(g.uCloudLitVol.w, 0.45), 0.0, 1.05), 1.0);
+    fragColor = vec4(clamp(accum * clamp(g.uCloudLitVol.w, 0.18, 0.55), 0.0, 0.52), 1.0);
 }

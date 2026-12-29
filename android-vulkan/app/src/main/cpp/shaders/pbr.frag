@@ -392,7 +392,7 @@ void main() {
     if (matMode == 0) {
         vec4 tCol = texture(uAlbedoTex, vUv);
         // Decode sRGB real asphalt/concrete photos into linear HDR space for rich dark contrast
-        albedo = (tCol.rgb * tCol.rgb) * vCol;
+        albedo = pow(max(tCol.rgb, vec3(1e-6)), vec3(1.55)) * 1.18 * vCol;
         float rm = texture(uRoughTex, vUv).r;
         rough = clamp(rm * pc.uFlakeRough.w * 0.94, 0.36, 0.96);
         vec3 nSample = texture(uNormalTex, vUv).xyz * 2.0 - 1.0;

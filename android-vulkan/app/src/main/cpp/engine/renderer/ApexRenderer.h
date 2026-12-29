@@ -188,8 +188,9 @@ private:
     void recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const CarMeshes& cm, const AdaptedCar* customCar,
                        const FitOptions& fit, const CarState& car, const RenderState& rs,
                        int paintIdx, const Mat4& matCar, bool gbufOrShadow);
-    void recordDrawDriver(VkCommandBuffer cmd, VkPipelineLayout pl, const CarMeshes& cm,
-                          const PlayerState& plState, bool gbufOrShadow);
+    void recordDrawDriver(VkCommandBuffer cmd, VkPipelineLayout pl, VkDescriptorSet uboSet,
+                          const CarMeshes& cm, const PlayerState& plState,
+                          const RenderState& rs, bool gbufOrShadow, bool allowToon = true);
     void recordDrawJet(VkCommandBuffer cmd, VkPipelineLayout pl, const JetMeshes& jm,
                        const JetState& jet, bool gbufOrShadow);
     void recordDrawForestCulled(VkCommandBuffer cmd, const ForestMeshes& forest,
@@ -266,6 +267,7 @@ private:
     VkDescriptorSetLayout dslUbo_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslPbrTex_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslInstTex_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dslToon_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslPost1_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslPost2_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dslPost3_ = VK_NULL_HANDLE;
@@ -279,17 +281,17 @@ private:
     VkPipelineLayout plPbr_ = VK_NULL_HANDLE, plInst_ = VK_NULL_HANDLE;
     VkPipelineLayout plPbrRt_ = VK_NULL_HANDLE, plInstRt_ = VK_NULL_HANDLE;
     VkPipelineLayout plPost1_ = VK_NULL_HANDLE, plPost2_ = VK_NULL_HANDLE, plPost3_ = VK_NULL_HANDLE, plPost4_ = VK_NULL_HANDLE;
-    VkPipelineLayout plShadow_ = VK_NULL_HANDLE, plGbuf_ = VK_NULL_HANDLE, plFx_ = VK_NULL_HANDLE, plUI_ = VK_NULL_HANDLE;
+    VkPipelineLayout plShadow_ = VK_NULL_HANDLE, plGbuf_ = VK_NULL_HANDLE, plFx_ = VK_NULL_HANDLE, plUI_ = VK_NULL_HANDLE, plToon_ = VK_NULL_HANDLE;
     VkPipelineLayout plRtComp_ = VK_NULL_HANDLE, plRtCompHw_ = VK_NULL_HANDLE, plPtTrace_ = VK_NULL_HANDLE, plDenoise_ = VK_NULL_HANDLE;
     VkPipelineLayout plVxInject_ = VK_NULL_HANDLE, plVxDiff_ = VK_NULL_HANDLE;
 
-    GpuBuffer uboMainBuf_, uboReflBuf_, uboCubeBuf_[6];
-    VkDescriptorSet dsUboMain_ = VK_NULL_HANDLE, dsUboRefl_ = VK_NULL_HANDLE, dsUboCube_[6]{};
+    GpuBuffer uboMainBuf_[VkContext::kMaxFramesInFlight], uboReflBuf_[VkContext::kMaxFramesInFlight], uboCubeBuf_[6];
+    VkDescriptorSet dsUboMain_[VkContext::kMaxFramesInFlight]{}, dsUboRefl_[VkContext::kMaxFramesInFlight]{}, dsUboCube_[6]{};
 
     VkDescriptorSet dsPbrRoad_ = VK_NULL_HANDLE, dsPbrConc_ = VK_NULL_HANDLE, dsPbrRail_ = VK_NULL_HANDLE;
     VkDescriptorSet dsPbrCity_ = VK_NULL_HANDLE, dsPbrJungle_ = VK_NULL_HANDLE, dsPbrAirport_ = VK_NULL_HANDLE;
     VkDescriptorSet dsPbrWhite_ = VK_NULL_HANDLE, dsPbrTrim_ = VK_NULL_HANDLE, dsPbrReflSafe_ = VK_NULL_HANDLE, dsPbrCubeSafe_ = VK_NULL_HANDLE;
-    VkDescriptorSet dsInst_ = VK_NULL_HANDLE;
+    VkDescriptorSet dsInst_ = VK_NULL_HANDLE, dsToon_ = VK_NULL_HANDLE;
     VkDescriptorSet dsSky_ = VK_NULL_HANDLE, dsSsao_ = VK_NULL_HANDLE;
     VkDescriptorSet dsBlurH_ = VK_NULL_HANDLE, dsBlurV_ = VK_NULL_HANDLE;
     VkDescriptorSet dsSsr_ = VK_NULL_HANDLE, dsSsrComp_ = VK_NULL_HANDLE;
@@ -319,7 +321,7 @@ private:
     VkPipeline pipeFxAlpha_ = VK_NULL_HANDLE, pipeFxAdd_ = VK_NULL_HANDLE;
     VkPipeline pipeBright_ = VK_NULL_HANDLE, pipeGauss_ = VK_NULL_HANDLE;
     VkPipeline pipeComp_ = VK_NULL_HANDLE, pipeCompFg_ = VK_NULL_HANDLE, pipeBlitSwap_ = VK_NULL_HANDLE;
-    VkPipeline pipeUI_ = VK_NULL_HANDLE;
+    VkPipeline pipeUI_ = VK_NULL_HANDLE, pipeToon_ = VK_NULL_HANDLE, pipeToonOutline_ = VK_NULL_HANDLE;
 
     // Compute Pipelines
     VkPipeline pipeRtReflHw_ = VK_NULL_HANDLE;

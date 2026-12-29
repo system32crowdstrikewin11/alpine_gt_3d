@@ -54,31 +54,23 @@ float ignHash(vec2 p) {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
-float sampleNoise3D(vec3 p) {
-    vec3 i = floor(p);
-    vec3 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    vec2 uv = (i.xz + vec2(37.0, 17.0) * i.y + f.xz) * (1.0 / 256.0);
-    vec2 rg = texture(uNoiseTex, uv).rg;
-    return mix(rg.r, rg.g, f.y);
-}
-
-// Towering billowy cumulus slab (250m..680m) with flat bases and sculpted anvil/billow tops
+// True multi-altitude 3D cumulus slab (250m..680m) sampling tileable uNoiseTex at proper world frequency!
 float cloudDensity(vec3 p, float time, float cov) {
     float h = clamp((p.y - 250.0) / 430.0, 0.0, 1.0);
-    float baseGrad = smoothstep(0.0, 0.16, h);
-    float topGrad = smoothstep(1.0, 0.42, h);
-    float prof = baseGrad * topGrad;
+    float prof = smoothstep(0.0, 0.18, h) * smoothstep(1.0, 0.38, h);
     if (prof < 0.01) return 0.0;
-    vec3 drift = vec3(time * 0.012, 0.0, time * 0.0065);
-    vec3 q = p * 0.00135 + drift;
-    float base = sampleNoise3D(q);
-    float billow = sampleNoise3D(q * 2.35 + vec3(1.7, 0.4, 2.3));
-    float wisp = sampleNoise3D(q * 4.9 + vec3(3.1, 1.2, 0.8));
-    // Carve cumulus towers: higher coverage fills valleys, wispy edges erode outer fringes
-    float shape = base * 0.64 + billow * 0.25 + wisp * 0.11;
-    float threshold = mix(0.60, 0.34, clamp(cov, 0.0, 1.0)) + h * 0.14;
-    return max(0.0, (shape - threshold) * 2.75) * prof;
+    vec2 wind = vec2(time * 10.0, time * 4.5);
+    vec2 q = p.xz + wind;
+    float ys = h * 3.0;
+    float y0 = floor(ys);
+    float yf = ys - y0;
+    vec4 s0 = texture(uNoiseTex, q * 0.00046 + vec2(y0 * 0.17, y0 * 0.11));
+    vec4 s1 = texture(uNoiseTex, q * 0.00046 + vec2((y0 + 1.0) * 0.17, (y0 + 1.0) * 0.11));
+    float base   = mix(s0.r, s1.r, yf);
+    float billow = mix(s0.g * 0.65 + s0.b * 0.35, s1.g * 0.65 + s1.b * 0.35, yf);
+    float shape  = base * 0.72 + billow * 0.28;
+    float threshold = mix(0.62, 0.35, clamp(cov, 0.0, 1.0)) + h * 0.09;
+    return clamp((shape - threshold) * 3.8, 0.0, 1.0) * prof;
 }
 
 float hgPhase(float mu, float gval) {

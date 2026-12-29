@@ -81,12 +81,32 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
             }
         }
     };
-    addLobe(bcG,  0.0f, 6.2f,  0.0f, 2.35f, 1.95f, 2.35f, {0.075f,0.18f,0.06f}, {0.26f,0.40f,0.11f}, 0.22f);
-    addLobe(bcG,  1.5f, 5.5f,  0.9f, 1.65f, 1.45f, 1.55f, {0.068f,0.16f,0.055f},{0.23f,0.36f,0.10f}, 0.22f);
-    addLobe(bcG, -1.4f, 5.4f, -0.8f, 1.60f, 1.38f, 1.52f, {0.065f,0.15f,0.05f}, {0.22f,0.34f,0.09f}, 0.22f);
-    addLobe(bcG,  0.8f, 5.8f, -1.3f, 1.45f, 1.30f, 1.45f, {0.072f,0.17f,0.058f},{0.25f,0.38f,0.10f}, 0.22f);
-    addLobe(bcG, -1.1f, 5.7f,  1.2f, 1.52f, 1.32f, 1.40f, {0.080f,0.19f,0.065f},{0.28f,0.42f,0.12f}, 0.22f);
-    addLobe(bcG,  0.1f, 7.6f,  0.2f, 1.55f, 1.35f, 1.50f, {0.10f,0.22f,0.075f}, {0.32f,0.46f,0.13f}, 0.22f);
+    {
+        uint32_t lRng = 77123u;
+        auto addLeafCard = [&](Vec3 center, float yaw, float tilt, float sz, Vec3 col) {
+            float cy = std::cos(yaw), sy = std::sin(yaw);
+            float ct = std::cos(tilt), st = std::sin(tilt);
+            Vec3 right{cy, 0.0f, -sy};
+            Vec3 up{sy * st, ct, cy * st};
+            Vec3 outN = Vec3{center.x * 0.45f, (center.y - 4.2f) * 0.55f + 0.8f, center.z * 0.45f}.normalized();
+            uint32_t b = (uint32_t)bcG.data.verts.size();
+            bcG.addVert(center - right * sz - up * sz, outN, {0.0f, 1.0f}, col * 0.78f);
+            bcG.addVert(center + right * sz - up * sz, outN, {1.0f, 1.0f}, col * 0.84f);
+            bcG.addVert(center + right * sz + up * sz, outN, {1.0f, 0.0f}, col * 1.12f);
+            bcG.addVert(center - right * sz + up * sz, outN, {0.0f, 0.0f}, col * 1.06f);
+            bcG.addQuad(b, b+1, b+2, b+3);
+        };
+        for (int ci = 0; ci < 28; ++ci) {
+            float a = (float)ci * 2.39996f;
+            float r = 0.55f + 2.35f * std::sqrt((float)ci / 28.0f);
+            float y = 4.6f + seededRand(lRng) * 3.8f - r * 0.32f;
+            Vec3 c{std::cos(a) * r, y, std::sin(a) * r};
+            float sz = 1.15f + seededRand(lRng) * 0.85f;
+            Vec3 col = Vec3::lerp({0.58f, 0.72f, 0.50f}, {0.95f, 0.96f, 0.78f}, clampf((y - 4.2f) / 4.2f, 0.0f, 1.0f));
+            addLeafCard(c, a + seededRand(lRng) * 1.2f, 0.35f + seededRand(lRng) * 0.85f, sz, col);
+            addLeafCard(c, a + 1.57f, -0.35f - seededRand(lRng) * 0.65f, sz * 0.92f, col * 0.92f);
+        }
+    }
 
     // 3) Roadside shrubs & sculpted alpine boulders
     GeomBuilder shG, bdG;
@@ -306,7 +326,7 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
                     g.addQuad(i0, i0+lon+1, i0+lon+2, i0+1);
                 }
         };
-        addLowLobe(bcLod1, 0.0f, 6.2f, 0.0f, 2.85f, 2.25f, 2.85f, {0.075f,0.18f,0.06f}, {0.27f,0.41f,0.11f});
+        addLowLobe(bcLod1, 0.0f, 6.2f, 0.0f, 2.85f, 2.25f, 2.85f, {0.58f,0.72f,0.50f}, {0.92f,0.96f,0.76f});
     }
 
     // 5b) Low-poly LOD1 Palm & Boulder + 4-triangle cross-card LOD2 Impostors for distant pines/broadleaves (>340m)!
@@ -375,7 +395,7 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track) {
             }
         };
         addCrossTriCard(pineLod2G, 3.25f, 0.6f, 14.5f, {0.062f, 0.145f, 0.056f}, {0.142f, 0.295f, 0.098f});
-        addCrossQuadCard(broadLod2G, 3.05f, 3.4f, 8.6f, {0.088f, 0.195f, 0.068f}, {0.275f, 0.415f, 0.118f});
+        addCrossQuadCard(broadLod2G, 3.05f, 3.4f, 8.6f, {0.58f, 0.72f, 0.50f}, {0.92f, 0.96f, 0.76f});
     }
 
     // 6) Spatial 8x8 chunk bucketing so camera frustum culling skips off-screen chunks with ZERO per-frame CPU uploads!

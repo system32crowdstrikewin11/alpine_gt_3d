@@ -1,0 +1,133 @@
+#version 450
+layout(set = 0, binding = 0, std140) uniform GlobalUBO {
+    mat4 uViewProj;
+    mat4 uInvVP;
+    mat4 uView;
+    mat4 uProj;
+    mat4 uInvProj;
+    mat4 uLightVP;
+    mat4 uReflVP;
+    vec4 uCamPosTime;
+    vec4 uSunDirInt;
+    vec4 uSunColorExp;
+    vec4 uZenithCov;
+    vec4 uHorizonStar;
+    vec4 uGroundLamp;
+    vec4 uSkyAmbBoost;
+    vec4 uFogColorDens;
+} g;
+
+layout(push_constant) uniform DrawPush {
+    mat4 uModel;
+    vec4 uBaseMetal;  // xyz = charForwardXZ, w = outlineScale
+    vec4 uFlakeRough; // xyz = charRightXZ,   w = unused
+    vec4 uEmissiveCC; // rgb = rimTint, w = rimStrength
+    ivec4 uFlags;     // x = partId (0=Body, 1=Hair, 2=Face)
+} pc;
+
+// [0]BodyDiff [1]BodyLM [2]BodyRamp [3]HairDiff [4]HairLM [5]HairRamp [6]FaceDiff [7]FaceSDF [8]MetalMap
+layout(set = 1, binding = 0) uniform sampler2D uToonTex[9];
+layout(set = 1, binding = 1) uniform sampler2D uShadowMap;
+
+layout(location = 0) in vec3 vWPos;
+layout(location = 1) in vec3 vWNorm;
+layout(location = 2) in vec2 vUv;
+layout(location = 3) in vec3 vCol;
+
+layout(location = 0) out vec4 fragColor;
+
+float sampleSoftShadow(vec3 wPos, vec3 N) {
+    vec4 lp = g.uLightVP * vec4(wPos + N * 0.06, 1.0);
+    vec3 p = lp.xyz / max(lp.w, 1e-4);
+    p.xy = p.xy * 0.5 + 0.5;
+    if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z < 0.0 || p.z > 1.0) return 1.0;
+    float d = texture(uShadowMap, p.xy).r;
+    return (p.z - 0.0012 > d) ? 0.55 : 1.0;
+}
+
+float rampRowV(float matIdAlpha, float nightT) {
+    float row = 4.0;
+    if (matIdAlpha < 0.15)      row = 0.0;
+    else if (matIdAlpha < 0.40) row = 1.0;
+    else if (matIdAlpha < 0.65) row = 2.0;
+    else if (matIdAlpha < 0.85) row = 3.0;
+    else                        row = 4.0;
+    float baseRow = (nightT > 0.5) ? (5.0 + row) : row;
+    return clamp((baseRow + 0.5) / 10.0, 0.05, 0.95);
+}
+
+void main() {
+    int partId = pc.uFlags.x;
+    vec3 N = normalize(vWNorm);
+    vec3 V = normalize(g.uCamPosTime.xyz - vWPos);
+    vec3 L = normalize(g.uSunDirInt.xyz);
+    vec3 H = normalize(V + L);
+    float NdotV = max(dot(N, V), 0.001);
+    float NdotH = max(dot(N, H), 0.0);
+    float nightT = smoothstep(0.18, 0.03, L.y);
+
+    vec3 sunCol = mix(vec3(1.0), g.uSunColorExp.rgb, 0.45);
+    float envLum = clamp(mix(0.95, 0.48, nightT) * g.uSkyAmbBoost.w, 0.35, 1.25);
+
+    vec3 outCol = vec3(1.0);
+
+    if (partId == 2) {
+        // Genshin Face SDF Shadowing
+        vec3 alb = pow(max(texture(uToonTex[6], vUv).rgb, vec3(1e-6)), vec3(2.2));
+        vec2 fwd = normalize(pc.uBaseMetal.xz + vec2(0.0, 1e-5));
+        vec2 rgt = normalize(pc.uFlakeRough.xz + vec2(1e-5, 0.0));
+        vec2 lxz = normalize(L.xz + vec2(1e-5));
+        float fDot = dot(fwd, lxz);
+        float rDot = dot(rgt, lxz);
+        vec2 sdfUv = (rDot > 0.0) ? vec2(1.0 - vUv.x, vUv.y) : vUv;
+        float sdf = texture(uToonTex[7], sdfUv).r;
+        float thresh = 1.0 - clamp(fDot * 0.5 + 0.5, 0.0, 1.0);
+        float faceLit = smoothstep(thresh - 0.045, thresh + 0.045, sdf);
+        vec3 warmSkinShade = mix(vec3(0.84, 0.68, 0.72), vec3(0.62, 0.64, 0.82), nightT);
+        outCol = alb * mix(warmSkinShade, vec3(1.06, 1.03, 1.00), faceLit) * sunCol * envLum;
+    } else {
+        // Genshin Body (0) & Hair (1) Ramp LUT + Metal MatCap + Hair Angel-Ring
+        vec4 diffS = (partId == 0) ? texture(uToonTex[0], vUv) : texture(uToonTex[3], vUv);
+        vec4 lm    = (partId == 0) ? texture(uToonTex[1], vUv) : texture(uToonTex[4], vUv);
+        vec3 alb   = pow(max(diffS.rgb, vec3(1e-6)), vec3(2.2));
+
+        float halfL = dot(N, L) * 0.5 + 0.5;
+        float bakedAO = smoothstep(0.04, 0.52, lm.g);
+        float sh = sampleSoftShadow(vWPos, N);
+        float rampU = clamp(halfL * mix(0.45, 1.0, bakedAO) * sh, 0.02, 0.98);
+        float rampV = rampRowV(lm.a, nightT);
+        vec3 rampCol = (partId == 0) ? texture(uToonTex[2], vec2(rampU, rampV)).rgb
+                                     : texture(uToonTex[5], vec2(rampU, rampV)).rgb;
+        rampCol = pow(max(rampCol, vec3(1e-6)), vec3(2.2));
+        float litMask = smoothstep(0.44, 0.54, rampU);
+        outCol = alb * mix(rampCol * 0.92, vec3(1.04), litMask) * sunCol * envLum;
+
+        if (lm.r > 0.85) {
+            vec3 viewN = normalize(mat3(g.uView) * N);
+            vec2 matUv = clamp(viewN.xy * 0.48 + 0.5, vec2(0.02), vec2(0.98));
+            vec3 mc = pow(max(texture(uToonTex[8], matUv).rgb, vec3(1e-6)), vec3(2.0));
+            outCol = mix(outCol, alb * mc * 2.15 * sunCol * envLum, smoothstep(0.85, 0.95, lm.r));
+        } else {
+            float specPow = mix(6.0, 48.0, lm.r);
+            float specStep = smoothstep(0.55, 0.72, pow(max(NdotH, 1e-6), specPow));
+            outCol += alb * sunCol * specStep * lm.b * 0.65 * litMask * envLum;
+        }
+
+        if (partId == 1) {
+            vec3 viewN = normalize(mat3(g.uView) * N);
+            float ring = smoothstep(0.76, 0.92, 1.0 - abs(viewN.y - 0.28)) * lm.b * litMask;
+            outCol += mix(alb, vec3(1.0), 0.55) * ring * 0.48 * envLum;
+        }
+    }
+
+    float rim = smoothstep(0.58, 0.86, 1.0 - NdotV) * clamp(dot(N, L) * 0.5 + 0.65, 0.25, 1.0);
+    vec3 rimCol = mix(g.uHorizonStar.rgb, vec3(0.82, 0.92, 1.0), 0.45);
+    outCol += rimCol * rim * 0.34 * envLum;
+
+    float dCam = length(vWPos - g.uCamPosTime.xyz);
+    float fogF = clamp(1.0 - exp(-dCam * g.uFogColorDens.w * 0.65), 0.0, 0.75);
+    outCol = mix(outCol, g.uFogColorDens.rgb, fogF);
+
+    if (any(isnan(outCol)) || any(isinf(outCol))) outCol = vec3(0.8);
+    fragColor = vec4(clamp(outCol, 0.0, 12.0), 1.0);
+}

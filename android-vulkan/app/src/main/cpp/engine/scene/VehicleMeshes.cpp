@@ -88,6 +88,7 @@ void CarMeshes::destroy(VkContext& vk) {
     vk.destroyMesh(flameOuter); vk.destroyMesh(flameInner); vk.destroyMesh(cone);
     vk.destroyMesh(smokeQuad); vk.destroyMesh(fwdArrow);
     vk.destroyMesh(driverBody); vk.destroyMesh(driverHelmet); vk.destroyMesh(driverVisor); vk.destroyMesh(driverLimb);
+    vk.destroyMesh(citlaliBody); vk.destroyMesh(citlaliHair); vk.destroyMesh(citlaliFace);
     vk.destroyMesh(railDebris);
 }
 
@@ -735,6 +736,48 @@ CarMeshes buildVehicleMeshes(VkContext& vk, const PlatformIO* io) {
     cm.driverVisor = vk.uploadMesh(dVisorG.data, kc);
     cm.driverLimb = vk.uploadMesh(dLimbG.data, kc);
     cm.railDebris = vk.uploadMesh(debrisG.data, false);
+
+    if (io) {
+        std::vector<uint8_t> cb;
+        if ((io->readBinaryAsset("models/citlali.apxchar", cb) ||
+             io->readBinaryAsset("src/main/assets/models/citlali.apxchar", cb)) &&
+            cb.size() >= 16 && std::memcmp(cb.data(), "APXH", 4) == 0) {
+            uint32_t ver = 0, numP = 0;
+            std::memcpy(&ver, cb.data() + 4, 4);
+            std::memcpy(&numP, cb.data() + 8, 4);
+            if (ver == 1 && numP == 3) {
+                GpuMesh* dst[3] = {&cm.citlaliBody, &cm.citlaliHair, &cm.citlaliFace};
+                size_t off = 16; uint32_t tot = 0; bool ok = true;
+                for (int pi = 0; pi < 3; ++pi) {
+                    if (off + 8 > cb.size()) { ok = false; break; }
+                    uint32_t vc = 0, ic = 0;
+                    std::memcpy(&vc, cb.data() + off, 4);
+                    std::memcpy(&ic, cb.data() + off + 4, 4);
+                    off += 8;
+                    size_t vb = (size_t)vc * 36, ib = (size_t)ic * 4;
+                    if (off + vb + ib > cb.size()) { ok = false; break; }
+                    if (vc > 0 && ic >= 3) {
+                        MeshData md; md.verts.resize(vc);
+                        for (uint32_t i = 0; i < vc; ++i) {
+                            const uint8_t* p = cb.data() + off + (size_t)i * 36;
+                            float f[8]; std::memcpy(f, p, 32);
+                            md.verts[i] = {f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7],
+                                           p[32]/255.0f, p[33]/255.0f, p[34]/255.0f};
+                        }
+                        md.indices.resize(ic);
+                        std::memcpy(md.indices.data(), cb.data() + off + vb, ib);
+                        *dst[pi] = vk.uploadMesh(md, false);
+                        tot += ic / 3;
+                    }
+                    off += vb + ib;
+                }
+                if (ok && cm.citlaliBody.indexCount >= 3) {
+                    cm.hasCitlali = true;
+                    APEX_LOGI("Loaded Citlali HoyoToon character (%u tris)", tot);
+                }
+            }
+        }
+    }
     return cm;
 }
 
