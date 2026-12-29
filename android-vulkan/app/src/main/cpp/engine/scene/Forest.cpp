@@ -14,7 +14,7 @@ static float seededRand(uint32_t& s) {
 }
 
 // Scalloped drooping evergreen branch whorl with deep rich inner-crown AO (matches WebGL2 forest richness!)
-static void addPineTier(GeomBuilder& g, float y0, float h, float rBot, int seg, float rotOff, const Vec3& cIn, const Vec3& cTip) {
+[[maybe_unused]] static void addPineTier(GeomBuilder& g, float y0, float h, float rBot, int seg, float rotOff, const Vec3& cIn, const Vec3& cTip) {
     uint32_t tipIdx = g.addVert({0, y0 + h, 0}, {0, 1, 0}, {0.5f, 1.0f}, cTip * 1.12f);
     uint32_t baseIdx = (uint32_t)g.data.verts.size();
     for (int i = 0; i <= seg; ++i) {
@@ -329,7 +329,6 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track, const Pl
     ptLod1.addCyl(0, -0.4f, 0, 0.42f, 0.12f, 12.6f, 5, {0.65f,0.50f,0.36f}, {0.50f,0.38f,0.28f}, false, true);
     // Leafy LOD1 evergreen cluster cards (no cones even in mid-distance!)
     {
-        uint32_t p1Rng = 41321u;
         for (int ti = 0; ti < 10; ++ti) {
             float hf = (float)ti / 9.0f;
             float y = 3.0f + hf * 10.2f;
@@ -405,7 +404,7 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track, const Pl
             }
 
         // Cross-card tree impostor helper (two orthogonal double-sided vertical silhouettes with soft upward foliage normals)
-        auto addCrossTriCard = [&](GeomBuilder& g, float halfW, float baseY, float topY, const Vec3& cBot, const Vec3& cTop) {
+        [[maybe_unused]] auto addCrossTriCard = [&](GeomBuilder& g, float halfW, float baseY, float topY, const Vec3& cBot, const Vec3& cTop) {
             for (int p = 0; p < 2; ++p) {
                 Vec3 ax = (p == 0) ? Vec3{1, 0, 0} : Vec3{0, 0, 1};
                 Vec3 n  = (p == 0) ? Vec3{0, 0, 1} : Vec3{1, 0, 0};

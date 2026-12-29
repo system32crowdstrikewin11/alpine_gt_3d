@@ -16,6 +16,17 @@ static std::string escJson(const std::string& s) {
     return o;
 }
 
+template <typename Fn>
+static Fn resolveInstFn(const VkContext& vk, const char* name) {
+    if (vk.customGipa && vk.instance) {
+        if (auto p = vk.customGipa(vk.instance, name)) return reinterpret_cast<Fn>(p);
+    }
+    if (vk.instance) {
+        if (auto p = vkGetInstanceProcAddr(vk.instance, name)) return reinterpret_cast<Fn>(p);
+    }
+    return nullptr;
+}
+
 std::string VkContext::driverCapSummary() const {
     if (!physicalDevice) return "NO VULKAN DEVICE";
     VkPhysicalDeviceProperties props{};
@@ -38,27 +49,54 @@ std::string VkContext::driverCapSummary() const {
 
 std::string VkContext::exportVulkanProfileJson() const {
     if (!physicalDevice) return "{}";
-    VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+
+    auto fnProps2 = resolveInstFn<PFN_vkGetPhysicalDeviceProperties2>(*this, "vkGetPhysicalDeviceProperties2");
+    if (!fnProps2) fnProps2 = resolveInstFn<PFN_vkGetPhysicalDeviceProperties2>(*this, "vkGetPhysicalDeviceProperties2KHR");
+    auto fnFeats2 = resolveInstFn<PFN_vkGetPhysicalDeviceFeatures2>(*this, "vkGetPhysicalDeviceFeatures2");
+    if (!fnFeats2) fnFeats2 = resolveInstFn<PFN_vkGetPhysicalDeviceFeatures2>(*this, "vkGetPhysicalDeviceFeatures2KHR");
+
+    VkPhysicalDeviceProperties p{};
+    vkGetPhysicalDeviceProperties(physicalDevice, &p);
+    const uint32_t apiMaj = VK_VERSION_MAJOR(p.apiVersion);
+    const uint32_t apiMin = VK_VERSION_MINOR(p.apiVersion);
+    const bool has12 = (apiMaj > 1) || (apiMin >= 2);
+    const bool has13 = (apiMaj > 1) || (apiMin >= 3);
+
+    std::string drvName = p.deviceName;
+    std::string drvInfo;
 #ifdef VK_VERSION_1_2
     VkPhysicalDeviceDriverProperties drvP{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-    if (VK_VERSION_MINOR(apiVersionUsed) >= 2 || VK_VERSION_MAJOR(apiVersionUsed) > 1) p2.pNext = &drvP;
+    if (fnProps2 && has12) {
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &drvP;
+        fnProps2(physicalDevice, &p2);
+        if (drvP.driverName[0]) drvName = drvP.driverName;
+        if (drvP.driverInfo[0]) drvInfo = drvP.driverInfo;
+    }
 #endif
-    vkGetPhysicalDeviceProperties2(physicalDevice, &p2);
-    const auto& p = p2.properties;
 
-    VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    VkPhysicalDeviceFeatures f{};
 #ifdef VK_VERSION_1_2
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-    if (VK_VERSION_MINOR(p.apiVersion) >= 2) f2.pNext = &f12;
 #endif
 #ifdef VK_VERSION_1_3
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-    if (VK_VERSION_MINOR(p.apiVersion) >= 3) {
-        f12.pNext = &f13;
-    }
 #endif
-    vkGetPhysicalDeviceFeatures2(physicalDevice, &f2);
-    const auto& f = f2.features;
+    if (fnFeats2) {
+        VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+#ifdef VK_VERSION_1_2
+        if (has12) {
+            f2.pNext = &f12;
+#ifdef VK_VERSION_1_3
+            if (has13) f12.pNext = &f13;
+#endif
+        }
+#endif
+        fnFeats2(physicalDevice, &f2);
+        f = f2.features;
+    } else {
+        vkGetPhysicalDeviceFeatures(physicalDevice, &f);
+    }
 
     uint32_t extCnt = 0;
     vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &extCnt, nullptr);
@@ -72,8 +110,7 @@ std::string VkContext::exportVulkanProfileJson() const {
 
     auto bstr = [](VkBool32 v) { return v ? "true" : "false"; };
     char apiBuf[32];
-    std::snprintf(apiBuf, sizeof(apiBuf), "%u.%u.%u",
-                  VK_VERSION_MAJOR(p.apiVersion), VK_VERSION_MINOR(p.apiVersion), VK_VERSION_PATCH(p.apiVersion));
+    std::snprintf(apiBuf, sizeof(apiBuf), "%u.%u.%u", apiMaj, apiMin, VK_VERSION_PATCH(p.apiVersion));
 
     std::ostringstream ss;
     ss << "{\n"
@@ -101,7 +138,7 @@ std::string VkContext::exportVulkanProfileJson() const {
        << "          \"fragmentStoresAndAtomics\": " << bstr(f.fragmentStoresAndAtomics) << "\n"
        << "        }";
 #ifdef VK_VERSION_1_2
-    if (VK_VERSION_MINOR(p.apiVersion) >= 2) {
+    if (fnFeats2 && has12) {
         ss << ",\n        \"VkPhysicalDeviceVulkan12Features\": {\n"
            << "          \"shaderFloat16\": " << bstr(f12.shaderFloat16) << ",\n"
            << "          \"descriptorIndexing\": " << bstr(f12.descriptorIndexing) << ",\n"
@@ -114,7 +151,7 @@ std::string VkContext::exportVulkanProfileJson() const {
     }
 #endif
 #ifdef VK_VERSION_1_3
-    if (VK_VERSION_MINOR(p.apiVersion) >= 3) {
+    if (fnFeats2 && has13) {
         ss << ",\n        \"VkPhysicalDeviceVulkan13Features\": {\n"
            << "          \"dynamicRendering\": " << bstr(f13.dynamicRendering) << ",\n"
            << "          \"synchronization2\": " << bstr(f13.synchronization2) << ",\n"
@@ -131,18 +168,8 @@ std::string VkContext::exportVulkanProfileJson() const {
        << "        }\n"
        << "      },\n"
        << "      \"properties\": {\n"
-       << "        \"driverName\": \""
-#ifdef VK_VERSION_1_2
-       << escJson(drvP.driverName)
-#else
-       << escJson(p.deviceName)
-#endif
-       << "\",\n"
-       << "        \"driverInfo\": \""
-#ifdef VK_VERSION_1_2
-       << escJson(drvP.driverInfo)
-#endif
-       << "\",\n"
+       << "        \"driverName\": \"" << escJson(drvName) << "\",\n"
+       << "        \"driverInfo\": \"" << escJson(drvInfo) << "\",\n"
        << "        \"limits\": {\n"
        << "          \"maxPushConstantsSize\": " << p.limits.maxPushConstantsSize << ",\n"
        << "          \"maxDescriptorSetSampledImages\": " << p.limits.maxDescriptorSetSampledImages << ",\n"
@@ -151,6 +178,12 @@ std::string VkContext::exportVulkanProfileJson() const {
        << "          \"maxImageDimension2D\": " << p.limits.maxImageDimension2D << "\n"
        << "        }\n"
        << "      },\n"
+       << "      \"queueFamiliesProperties\": [\n";
+    for (size_t i = 0; i < qps.size(); ++i) {
+        ss << "        { \"queueFlags\": " << qps[i].queueFlags << ", \"queueCount\": " << qps[i].queueCount << " }"
+           << (i + 1 < qps.size() ? ",\n" : "\n");
+    }
+    ss << "      ],\n"
        << "      \"extensions\": {\n";
     for (size_t i = 0; i < exts.size(); ++i) {
         ss << "        \"" << escJson(exts[i].extensionName) << "\": " << exts[i].specVersion
