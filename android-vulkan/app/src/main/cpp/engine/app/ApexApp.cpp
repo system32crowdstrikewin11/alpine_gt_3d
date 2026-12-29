@@ -1,3 +1,4 @@
+#include "../scene/AlpineTrain.h"
 #include "ApexApp.h"
 #include "../core/ThreadPool.h"
 #include "../vk/CustomDriverLoader.h"
@@ -424,7 +425,6 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
             hudSnap_.radarX = (player_.active ? player_.x : (car_.x));
             hudSnap_.radarZ = (player_.active ? player_.z : (car_.z));
             hudSnap_.radarYaw = std::atan2(camTarget_.x - camPos_.x, camTarget_.z - camPos_.z);
-            { static float _trT = 0.0f; _trT += 0.0166f; auto _tr = evaluateAlpineTrain(track_, _trT); hudSnap_.trainX = _tr.headPos.x; hudSnap_.trainZ = _tr.headPos.z; }
             hudSnap_.navScrVis = false;
             if (hudSnap_.navIdx >= 0 && hudSnap_.navIdx < kShowcaseCount) {
                 float dstS = kShowcaseSpots[hudSnap_.navIdx].sPos;
@@ -1823,6 +1823,10 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
     rs.timeTrial = hudSnap_.timeTrial;
     rs.racing = (hudSnap_.gameState == 1);
     rs.timeSec = timeSec_;
+    rs.train = evaluateAlpineTrain(track_, rs.timeSec);
+    rs.hasTrain = true;
+    hudSnap_.trainX = rs.train.headPos.x;
+    hudSnap_.trainZ = rs.train.headPos.z;
     rs.camFov = camFov_;
     rs.camPos = camPos_;
     rs.camTarget = camTarget_;

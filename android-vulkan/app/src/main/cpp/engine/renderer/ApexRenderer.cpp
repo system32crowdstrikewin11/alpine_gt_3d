@@ -1404,7 +1404,9 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
     if (world.trainTrackMesh.indexCount > 0) {
         pushPbr(id, 0, 0.24f, 0.72f);
         bindAndDrawMesh(cmd, world.trainTrackMesh);
-        AlpineTrainState tr = evaluateAlpineTrain(track, rs.timeSec);
+    }
+    if (rs.hasTrain && world.trainLocoMesh.indexCount > 0) {
+        const AlpineTrainState& tr = rs.train;
         pushPbr(tr.cars[0].model, 0, 0.42f, 0.28f);
         bindAndDrawMesh(cmd, world.trainLocoMesh);
         for (int ti = 1; ti < AlpineTrainState::kCarCount; ++ti) {
@@ -1911,9 +1913,9 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         drawActiveRail(cmd, world);
         bindAndDrawMesh(cmd, world.lampPostMesh);
         if (world.propsMesh.indexCount > 0) bindAndDrawMesh(cmd, world.propsMesh);
-        if (world.trainTrackMesh.indexCount > 0) {
-            bindAndDrawMesh(cmd, world.trainTrackMesh);
-            AlpineTrainState tr = evaluateAlpineTrain(track, rs.timeSec);
+        if (world.trainTrackMesh.indexCount > 0) bindAndDrawMesh(cmd, world.trainTrackMesh);
+        if (rs.hasTrain && world.trainLocoMesh.indexCount > 0) {
+            const AlpineTrainState& tr = rs.train;
             DrawPush tpc = shPc;
             tpc.uModel = tr.cars[0].model;
             vkCmdPushConstants(cmd, plShadow_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &tpc);

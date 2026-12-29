@@ -6,6 +6,7 @@
 #include "../assets/ProceduralTextures.h"
 #include "../assets/ModelImporter.h"
 #include "../scene/Track.h"
+#include "../scene/AlpineTrain.h"
 #include "../scene/Forest.h"
 #include "../scene/VehicleMeshes.h"
 #include "../scene/JetMeshes.h"
@@ -89,6 +90,8 @@ struct RenderState {
     float camFov = 54.0f * kDeg2Rad;
     Vec3 camPos{0, 16, 495};
     Vec3 camTarget{0, 15, 505};
+    AlpineTrainState train{};
+    bool hasTrain = false;
 };
 
 struct alignas(16) GpuParticle {
