@@ -45,7 +45,11 @@ if(ANDROID)
         ${ANDROID_NDK}/sources/android/native_app_glue
     )
 
-    add_library(apexpass SHARED
+    if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+    add_subdirectory(third_party/liblinkernsbypass)
+endif()
+
+add_library(apexpass SHARED
         ${ENGINE_SOURCES}
         engine/platform/android_main.cpp
     )
@@ -71,4 +75,9 @@ else()
     target_link_options(apex_headless PRIVATE -Wl,--gc-sections)
     target_include_directories(apex_headless PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(apex_headless Vulkan::Vulkan pthread dl m)
+endif()
+
+if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+    target_link_libraries(apexpass linkernsbypass)
+    target_compile_definitions(apexpass PRIVATE APEX_HAS_LINKERNSBYPASS=1)
 endif()
