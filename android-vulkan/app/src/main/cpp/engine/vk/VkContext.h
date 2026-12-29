@@ -219,6 +219,8 @@ public:
     void savePipelineCache(const std::string& path) const;
     const char* texFormatLabel() const;
     const char* texCodecPrefLabel() const;
+    std::string driverCapSummary() const;
+    std::string exportVulkanProfileJson() const;
 
     uint32_t findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags props) const;
     GpuBuffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags props, bool hostMap = false);

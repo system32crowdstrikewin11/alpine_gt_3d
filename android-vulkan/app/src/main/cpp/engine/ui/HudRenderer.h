@@ -34,8 +34,10 @@ enum class UIAction {
     ToggleOnFoot, ToggleFirstPerson,
     OpenPhotoMode, ExitPhotoMode, PhotoSnapPng, PhotoStartPt, PhotoCyclePtSamples, PhotoToggleHideUi,
     // v1.9.0 actions
-    ToggleJetMode, ToggleJetGear, CycleTexCodec, CycleCharacter
+    ToggleJetMode, ToggleJetGear, CycleTexCodec, CycleCharacter, CycleTraffic, ExportVkInfo
 };
+
+struct UIJoyRect { float cx = 0, cy = 0, rad = 0; bool active = false; };
 
 struct UIHitRect {
     float x, y, w, h;
@@ -165,6 +167,10 @@ struct HudSnapshot {
     bool customDriverActive = false;
     std::vector<DriverEntryView> installedDrivers;
     bool leftPressed = false, rightPressed = false, brkPressed = false, nosPressed = false, gasPressed = false;
+    float joyX = 0.0f, joyY = 0.0f;
+    float sfxVol = 1.0f, bgmVol = 1.0f;
+    int trafficLevel = 2; // 0=OFF, 1=LOW(6), 2=MED(12), 3=HIGH(24)
+    std::string vkCapsLine = "VULKAN READY";
     bool touchVisible = true;
     // Zero-server LAN / P2P / Wi-Fi Direct state
     int netMode = 0; // 0=OFF, 1=LAN_H, 2=LAN_C, 3=P2P_H, 4=P2P_C
@@ -187,6 +193,7 @@ public:
     const std::vector<UIHitRect>& hitRects() const { return hits_; }
     const std::vector<UIHitRect>& touchRects() const { return touchHits_; }
     const std::vector<UISliderState>& sliders() const { return sliders_; }
+    const UIJoyRect& joyRect() const { return joyRect_; }
     void upload(VkContext& vk);
     GpuBuffer vertexBuf;
     uint32_t maxVerts = 24000;
@@ -198,6 +205,7 @@ private:
     std::vector<UIHitRect> hits_;
     std::vector<UIHitRect> touchHits_;
     std::vector<UISliderState> sliders_;
+    UIJoyRect joyRect_{};
 
     void pushRect(float x, float y, float w, float h, Vec4 col, float rad = 10.0f, float border = 1.0f, float bAlpha = 0.22f);
     void pushButton(float x, float y, float w, float h, const char* label, bool active, UIAction act, int param = 0, Vec4 activeTint = {0.96f,0.62f,0.04f,0.88f});

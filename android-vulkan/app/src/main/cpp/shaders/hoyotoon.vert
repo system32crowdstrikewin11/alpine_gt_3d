@@ -60,22 +60,22 @@ vec3 evalBonePos(int b, vec3 p, float phase, float amp, float t) {
 
     if (b == 3 || b == 4) {
         float th = sampleC(kAnimThigh, uL) * amp;
-        if (b == 4) p = rotXAround(p, vec3(-0.085, 0.44, 0.0), -max(0.0, sampleC(kAnimKnee, uL)) * amp);
+        if (b == 4) p = rotXAround(p, vec3(-0.085, 0.44, 0.0),  max(0.0, sampleC(kAnimKnee, uL)) * amp);
         p = rotXAround(p, vec3(-0.085, 0.86, 0.0), th);
         p.y += hipBob;
     } else if (b == 5 || b == 6) {
         float th = sampleC(kAnimThigh, uR) * amp;
-        if (b == 6) p = rotXAround(p, vec3(0.085, 0.44, 0.0), -max(0.0, sampleC(kAnimKnee, uR)) * amp);
+        if (b == 6) p = rotXAround(p, vec3(0.085, 0.44, 0.0),  max(0.0, sampleC(kAnimKnee, uR)) * amp);
         p = rotXAround(p, vec3(0.085, 0.86, 0.0), th);
         p.y += hipBob;
     } else if (b == 7 || b == 8) {
         float aa = sampleC(kAnimArm, uL) * amp;
-        if (b == 8) p = rotXAround(p, vec3(-0.145, 1.07, 0.0), max(0.0, sampleC(kAnimElbow, uL)) * amp);
+        if (b == 8) p = rotXAround(p, vec3(-0.145, 1.07, 0.0), -max(0.0, sampleC(kAnimElbow, uL)) * amp);
         p = rotXAround(p, vec3(-0.145, 1.32, 0.0), aa);
         p.y += hipBob;
     } else if (b == 9 || b == 10) {
         float aa = sampleC(kAnimArm, uR) * amp;
-        if (b == 10) p = rotXAround(p, vec3(0.145, 1.07, 0.0), max(0.0, sampleC(kAnimElbow, uR)) * amp);
+        if (b == 10) p = rotXAround(p, vec3(0.145, 1.07, 0.0), -max(0.0, sampleC(kAnimElbow, uR)) * amp);
         p = rotXAround(p, vec3(0.145, 1.32, 0.0), aa);
         p.y += hipBob;
     } else if (b == 11) {

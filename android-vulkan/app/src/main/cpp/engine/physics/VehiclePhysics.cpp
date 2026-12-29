@@ -36,18 +36,22 @@ static float hashRand(float seed) {
     return s - std::floor(s);
 }
 
-std::vector<TrafficCar> createTrafficFleet(const TrackData& track) {
+std::vector<TrafficCar> createTrafficFleet(const TrackData& track, int count) {
     const Vec3 cols[] = {
         {0.82f,0.84f,0.88f}, {0.18f,0.22f,0.32f}, {0.65f,0.16f,0.16f},
         {0.14f,0.38f,0.52f}, {0.72f,0.68f,0.58f}, {0.20f,0.24f,0.22f}
     };
     std::vector<TrafficCar> out;
-    for (int i = 0; i < 12; ++i) {
+    int n = std::clamp(count, 0, 28);
+    if (n == 0) return out;
+    out.reserve(n);
+    for (int i = 0; i < n; ++i) {
         TrafficCar tc;
-        tc.s = ((float)i / 12.0f) * track.totalLen;
+        tc.s = ((float)i / (float)n) * track.totalLen;
         bool oncoming = (i % 2 == 1);
-        tc.laneOffset = oncoming ? -4.2f : 4.2f;
-        tc.speed = (oncoming ? -1.0f : 1.0f) * (16.0f + (i % 4) * 3.2f);
+        bool fastLane = ((i / 2) % 2 == 1);
+        tc.laneOffset = oncoming ? (fastLane ? -2.0f : -5.2f) : (fastLane ? 2.0f : 5.2f);
+        tc.speed = (oncoming ? -1.0f : 1.0f) * (15.5f + (i % 5) * 3.1f + (fastLane ? 4.5f : 0.0f));
         tc.color = cols[i % 6];
         auto sp = track.sampleAtS(tc.s);
         tc.pos = sp.pos + sp.right * tc.laneOffset;
@@ -123,16 +127,38 @@ void stepOnFootPhysics(PlayerState& pl, const CarState& car, const TrackData& tr
                        float dt, float smokeDensity) {
     if (!pl.active) return;
     dt = std::min(dt, 0.05f);
-    // Turn left/right with A/D (or touch left/right) and walk forward/back with W/S (gas/brk)
-    float turn = (in.left - in.right) * 2.15f;
-    pl.yaw += turn * dt;
-    float fwdX = std::sin(pl.yaw), fwdZ = std::cos(pl.yaw);
-    float moveIn = in.gas - in.brk;
-    pl.sprinting = in.boost && std::fabs(moveIn) > 0.05f;
-    float moveSpd = pl.sprinting ? 10.5f : 5.4f;
-    if (pl.inWater) moveSpd *= 0.65f;
-    float tgtVx = fwdX * moveIn * moveSpd;
-    float tgtVz = fwdZ * moveIn * moveSpd;
+    // Smooth 360-degree camera-relative Virtual Joystick OR classic WASD fallback!
+    float joyMag = std::hypot(in.joyX, in.joyY);
+    float tgtVx = 0.0f, tgtVz = 0.0f;
+    if (joyMag > 0.08f) {
+        float mag = clampf(joyMag, 0.0f, 1.0f);
+        float cFwdX = std::sin(in.camYaw), cFwdZ = std::cos(in.camYaw);
+        float cRgtX = -cFwdZ, cRgtZ = cFwdX; // screen right for right-handed lookAt
+        // joyY < 0 is stick pushed UP (forward)
+        float wx = cFwdX * (-in.joyY) + cRgtX * in.joyX;
+        float wz = cFwdZ * (-in.joyY) + cRgtZ * in.joyX;
+        float wl = std::hypot(wx, wz);
+        if (wl > 1e-4f) {
+            wx /= wl; wz /= wl;
+            float desiredYaw = std::atan2(wx, wz);
+            pl.yaw += wrapAngle(desiredYaw - pl.yaw) * (1.0f - std::exp(-12.0f * dt));
+            pl.sprinting = in.boost || (mag > 0.92f && in.boost);
+            float moveSpd = (pl.sprinting ? 9.8f : 4.8f) * mag;
+            if (pl.inWater) moveSpd *= 0.65f;
+            tgtVx = wx * moveSpd;
+            tgtVz = wz * moveSpd;
+        }
+    } else {
+        float turn = (in.left - in.right) * 2.15f;
+        pl.yaw += turn * dt;
+        float fwdX = std::sin(pl.yaw), fwdZ = std::cos(pl.yaw);
+        float moveIn = in.gas - in.brk;
+        pl.sprinting = in.boost && std::fabs(moveIn) > 0.05f;
+        float moveSpd = pl.sprinting ? 9.8f : 4.8f;
+        if (pl.inWater) moveSpd *= 0.65f;
+        tgtVx = fwdX * moveIn * moveSpd;
+        tgtVz = fwdZ * moveIn * moveSpd;
+    }
     pl.vx = expLerp(pl.vx, tgtVx, 10.0f, dt);
     pl.vz = expLerp(pl.vz, tgtVz, 10.0f, dt);
     pl.x = clampf(pl.x + pl.vx * dt, -980.0f, 980.0f);

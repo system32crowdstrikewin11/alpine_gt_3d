@@ -66,6 +66,7 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     if (!hudSnap_.halfResAoRefl || hudSnap_.potatoMode) {
         upscalerDirty_ = true;
     }
+    hudSnap_.vkCapsLine = vk.driverCapSummary();
     syncDriversToHud(&vk);
     syncVrrHint(&vk);
     if (enableAudio) audio_.init();
@@ -563,6 +564,18 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
                 showToast("REBUILDING TEX: " + hudSnap_.texCodecPrefLabel + "...");
             }
             break;
+        case UIAction::CycleTraffic: {
+            hudSnap_.trafficLevel = (hudSnap_.trafficLevel + 1) % 4;
+            static const int kTrfCounts[4] = {0, 6, 12, 24};
+            static const char* kTrfNames[4] = {"TRAFFIC: NONE", "TRAFFIC: LOW (6)", "TRAFFIC: MED (12)", "TRAFFIC: HIGH (24)"};
+            traffic_ = createTrafficFleet(track_, kTrfCounts[hudSnap_.trafficLevel]);
+            showToast(kTrfNames[hudSnap_.trafficLevel]);
+            break;
+        }
+        case UIAction::ExportVkInfo:
+            exportVkPending_ = true;
+            showToast("EXPORTING VULKAN PROFILE JSON...");
+            break;
         case UIAction::CycleCharacter:
             hudSnap_.charIdx = (hudSnap_.charIdx + 1) % kCharCount;
             charSwitchPending_ = true;
@@ -952,6 +965,19 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
 }
 
 void ApexApp::onPointerDown(int32_t pid, float x, float y) {
+    if (hud_.joyRect().active && joyPointerId_ < 0) {
+        const auto& jr = hud_.joyRect();
+        float dx = x - jr.cx, dy = y - jr.cy;
+        if (std::hypot(dx, dy) <= jr.rad * 1.35f) {
+            joyPointerId_ = pid;
+            float inv = 1.0f / std::max(jr.rad, 1.0f);
+            float lx = dx * inv, ly = dy * inv;
+            float l = std::hypot(lx, ly);
+            if (l > 1.0f) { lx /= l; ly /= l; }
+            hudSnap_.joyX = lx; hudSnap_.joyY = ly;
+            return;
+        }
+    }
     for (const auto& tr : hud_.touchRects()) {
         if (x >= tr.x && x <= tr.x + tr.w && y >= tr.y && y <= tr.y + tr.h) {
             activeTouchBtns_[pid] = tr.param;
@@ -985,6 +1011,15 @@ void ApexApp::onPointerDown(int32_t pid, float x, float y) {
 }
 
 void ApexApp::onPointerMove(int32_t pid, float x, float y) {
+    if (pid == joyPointerId_ && hud_.joyRect().active) {
+        const auto& jr = hud_.joyRect();
+        float inv = 1.0f / std::max(jr.rad, 1.0f);
+        float lx = (x - jr.cx) * inv, ly = (y - jr.cy) * inv;
+        float l = std::hypot(lx, ly);
+        if (l > 1.0f) { lx /= l; ly /= l; }
+        hudSnap_.joyX = lx; hudSnap_.joyY = ly;
+        return;
+    }
     auto sit = activeSliders_.find(pid);
     if (sit != activeSliders_.end() && sit->second) {
         auto* sl = sit->second;
@@ -1025,6 +1060,11 @@ void ApexApp::onPointerMove(int32_t pid, float x, float y) {
 }
 
 void ApexApp::onPointerUp(int32_t pid, float /*x*/, float /*y*/) {
+    if (pid == joyPointerId_) {
+        joyPointerId_ = -1;
+        hudSnap_.joyX = 0.0f; hudSnap_.joyY = 0.0f;
+        return;
+    }
     activeTouchBtns_.erase(pid);
     activeSliders_.erase(pid);
     if (pid == pinchPointerId_) { pinchPointerId_ = -1; pinchLastDist_ = 0.0f; }
@@ -1566,6 +1606,15 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
         }
     }
     if (pendingRebuild_ && rawModel_) rebuildCustomCar(vk);
+    if (exportVkPending_) {
+        exportVkPending_ = false;
+        std::string js = vk.exportVulkanProfileJson();
+        std::string outPath = io_.filesDir + "/vulkan_gpuinfo.json";
+        io_.writeTextFile(outPath, js);
+        io_.copyText(js);
+        hudSnap_.vkCapsLine = vk.driverCapSummary();
+        showToast("VK JSON COPIED & SAVED", 3.0f);
+    }
     if (charSwitchPending_) {
         charSwitchPending_ = false;
         const char* cid = kCharIds[std::clamp(hudSnap_.charIdx, 0, kCharCount - 1)];
@@ -1631,6 +1680,9 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
         in.right = (keyD_ || hudSnap_.rightPressed) ? 1.0f : 0.0f;
         in.handbrake = keySpace_;
         in.boost = (keyShift_ || hudSnap_.nosPressed);
+        in.joyX = hudSnap_.joyX; in.joyY = hudSnap_.joyY;
+        in.camYaw = std::atan2(camTarget_.x - camPos_.x, camTarget_.z - camPos_.z);
+        audio_.setVolumes(hudSnap_.sfxVol, hudSnap_.bgmVol);
         stepSimOnly(dt, in);
         const auto& wp = kWeatherPresets[std::clamp(hudSnap_.weatherIdx, 0, 4)];
         float rainAmb = wp.rainMode == 2 ? 1.0f : (wp.rainMode == 1 ? 0.58f : 0.0f);

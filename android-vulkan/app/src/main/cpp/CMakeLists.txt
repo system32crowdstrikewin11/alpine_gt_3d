@@ -10,6 +10,7 @@ set(ENGINE_SOURCES
     engine/platform/Platform.cpp
     engine/vk/CustomDriverLoader.cpp
     engine/vk/VkContext.cpp
+    engine/vk/VkCapabilitiesExport.cpp
     engine/vk/RtContext.cpp
     engine/assets/ProceduralTextures.cpp
     engine/assets/AstcEncoder.cpp

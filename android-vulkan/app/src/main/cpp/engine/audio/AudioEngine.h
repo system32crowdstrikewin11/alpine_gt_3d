@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <algorithm>
 
 namespace apex {
 
@@ -17,6 +18,7 @@ public:
     bool toggleBgmMute();
     bool isSfxMuted() const { return sfxMuted_.load(); }
     bool isBgmMuted() const { return bgmMuted_.load(); }
+    void setVolumes(float sfxVol, float bgmVol) { sfxVol_.store(std::clamp(sfxVol, 0.0f, 1.5f)); bgmVol_.store(std::clamp(bgmVol, 0.0f, 1.5f)); }
 
     void renderPCM(float* outStereo, int32_t numFrames);
 
@@ -33,6 +35,8 @@ private:
     std::atomic<bool> paused_{false};
     std::atomic<bool> sfxMuted_{false};
     std::atomic<bool> bgmMuted_{false};
+    std::atomic<float> sfxVol_{1.0f};
+    std::atomic<float> bgmVol_{1.0f};
     std::atomic<float> chimeFreq_{0.0f};
     std::atomic<float> chimeRemain_{0.0f};
 

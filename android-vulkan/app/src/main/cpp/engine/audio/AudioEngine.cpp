@@ -79,6 +79,8 @@ void AudioEngine::renderPCM(float* out, int32_t numFrames) {
     bool paused = paused_.load();
     bool sfxOff = sfxMuted_.load();
     bool bgmOff = bgmMuted_.load();
+    float sfxGain = sfxVol_.load();
+    float bgmGain = bgmVol_.load();
     bool racing = racing_.load();
     float rpm = rpm_.load();
     float th = throttle_.load();
@@ -169,7 +171,8 @@ void AudioEngine::renderPCM(float* out, int32_t numFrames) {
             }
         }
 
-        if (!bgmOff) {
+        sL *= sfxGain; sR *= sfxGain;
+        if (!bgmOff && bgmGain > 0.001f) {
             double beat = bgmTime_ * (112.0 / 60.0);
             int bar = ((int)(beat / 4.0)) % 4;
             int step = ((int)(beat * 2.0)) % 4;
@@ -182,8 +185,8 @@ void AudioEngine::renderPCM(float* out, int32_t numFrames) {
             float arpF = arpHz[bar][step];
             float arp = std::sin((float)(bgmTime_ * arpF * 6.2831853)) * (float)std::exp(-sFrac * 4.5);
             float bgm = (kick * 0.14f + bass * sidechain * 0.085f) + arp * 0.045f;
-            sL += bgm + arp * 0.025f;
-            sR += bgm - arp * 0.015f;
+            sL += (bgm + arp * 0.025f) * bgmGain;
+            sR += (bgm - arp * 0.015f) * bgmGain;
             bgmTime_ += invSr;
         }
 

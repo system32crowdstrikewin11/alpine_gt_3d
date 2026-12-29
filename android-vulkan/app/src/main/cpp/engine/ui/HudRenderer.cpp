@@ -131,6 +131,7 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
     hits_.clear();
     touchHits_.clear();
     sliders_.clear();
+    joyRect_ = {};
 
     // Resolution-independent virtual UI scaling: ~1.2x on 1280x720 desktop, ~2.08x on 2400x1080 phones!
     uiScale_ = clampf(std::min(realW / 1060.0f, realH / 520.0f), 1.0f, 2.5f);
@@ -426,7 +427,7 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         }
 
         // Bottom-left Minimap (cleanly lifted above large touch controls!)
-        float liftY = hs.touchVisible ? 98.0f : 16.0f;
+        float liftY = hs.touchVisible ? (hs.onFoot ? 148.0f : 98.0f) : 16.0f;
         float mmSz = 110.0f, mmX = 16.0f, mmY = H - mmSz - liftY - 22.0f;
         pushRect(mmX, mmY, mmSz, mmSz + 22.0f, glass, 14.0f, 1.1f, 0.24f);
         float minX=1e9f,maxX=-1e9f,minZ=1e9f,maxZ=-1e9f;
@@ -514,19 +515,32 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
                 pushText(bx, by + (bh - 9.0f * tSc) * 0.5f, tSc, lbl, {1,1,1,0.99f}, true, width);
                 touchHits_.push_back({bx * s, by * s, width * s, bh * s, UIAction::None, code});
             };
-            tcBtn(16.0f, 92.0f, "<", hs.leftPressed, 1, {0.06f,0.08f,0.13f,0.66f});
-            tcBtn(120.0f, 92.0f, ">", hs.rightPressed, 2, {0.06f,0.08f,0.13f,0.66f});
-            if (hs.jetActive) {
+            if (hs.onFoot) {
+                // Proper 360-degree Virtual Thumbstick on bottom-left!
+                float jR = 56.0f, jCx = 82.0f, jCy = H - 72.0f;
+                pushRect(jCx - jR, jCy - jR, jR * 2.0f, jR * 2.0f, {0.04f, 0.06f, 0.11f, 0.62f}, jR, 1.8f, 0.45f);
+                pushRect(jCx - 16.0f, jCy - 16.0f, 32.0f, 32.0f, {1.0f, 1.0f, 1.0f, 0.08f}, 16.0f, 0.8f, 0.20f);
+                float kR = 23.0f;
+                float kx = jCx + clampf(hs.joyX, -1.0f, 1.0f) * (jR - kR + 4.0f);
+                float ky = jCy + clampf(hs.joyY, -1.0f, 1.0f) * (jR - kR + 4.0f);
+                bool jAct = std::hypot(hs.joyX, hs.joyY) > 0.06f;
+                pushRect(kx - kR, ky - kR, kR * 2.0f, kR * 2.0f,
+                         jAct ? Vec4{0.96f, 0.62f, 0.04f, 0.90f} : Vec4{0.85f, 0.90f, 0.98f, 0.46f},
+                         kR, 1.6f, jAct ? 0.95f : 0.55f);
+                joyRect_ = {jCx * s, jCy * s, jR * s, true};
+                tcBtn(W - 216.0f, 92.0f, "JMP", hs.brkPressed, 3, {0.14f,0.34f,0.22f,0.74f});
+                tcBtn(W - 114.0f, 98.0f, "RUN", hs.nosPressed, 4, {0.06f,0.26f,0.46f,0.76f});
+            } else if (hs.jetActive) {
+                tcBtn(16.0f, 92.0f, "<", hs.leftPressed, 1, {0.06f,0.08f,0.13f,0.66f});
+                tcBtn(120.0f, 92.0f, ">", hs.rightPressed, 2, {0.06f,0.08f,0.13f,0.66f});
                 tcBtn(224.0f, 76.0f, "UP", hs.upPressed, 7, {0.08f,0.22f,0.34f,0.70f});
                 tcBtn(308.0f, 76.0f, "DN", hs.dnPressed, 6, {0.08f,0.22f,0.34f,0.70f});
                 tcBtn(W - 306.0f, 84.0f, "BRK", hs.brkPressed, 3, {0.38f,0.08f,0.12f,0.68f});
                 tcBtn(W - 212.0f, 84.0f, "AB", hs.nosPressed, 4, {0.52f,0.18f,0.04f,0.74f});
                 tcBtn(W - 118.0f, 102.0f, "THR", hs.gasPressed, 5, {0.06f,0.34f,0.48f,0.76f});
-            } else if (hs.onFoot) {
-                tcBtn(W - 306.0f, 84.0f, "JMP", hs.brkPressed, 3, {0.14f,0.34f,0.22f,0.72f});
-                tcBtn(W - 212.0f, 84.0f, "RUN", hs.nosPressed, 4, {0.06f,0.24f,0.42f,0.68f});
-                tcBtn(W - 118.0f, 102.0f, "WALK", hs.gasPressed, 5, {0.72f,0.42f,0.04f,0.74f});
             } else {
+                tcBtn(16.0f, 92.0f, "<", hs.leftPressed, 1, {0.06f,0.08f,0.13f,0.66f});
+                tcBtn(120.0f, 92.0f, ">", hs.rightPressed, 2, {0.06f,0.08f,0.13f,0.66f});
                 tcBtn(W - 306.0f, 84.0f, "BRK", hs.brkPressed, 3, {0.38f,0.08f,0.12f,0.68f});
                 tcBtn(W - 212.0f, 84.0f, "NOS", hs.nosPressed, 4, {0.06f,0.24f,0.42f,0.68f});
                 tcBtn(W - 118.0f, 102.0f, "GAS", hs.gasPressed, 5, {0.72f,0.42f,0.04f,0.74f});
@@ -664,39 +678,43 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
             pushButton(dx + 38 + bw6*4, y, bw6, 23, hs.aoOn ? "AO:1" : "AO:0", hs.aoOn && !hs.potatoMode, UIAction::ToggleAO, 0, amber);
             pushButton(dx + 44 + bw6*5, y, bw6, 23, hs.cloudsOn ? "CLD:1" : "CLD:0", hs.cloudsOn && !hs.potatoMode, UIAction::ToggleClouds, 0, cyan);
             y += 27.0f;
-            const char* barrLong[] = {"BARR: BREAK", "BARR: SOLID", "BARR: OFF"};
-            float bw3 = (dw - 40.0f) / 3.0f;
-            pushButton(dx + 14, y, bw3, 24, barrLong[std::clamp(hs.barrierMode, 0, 2)], hs.barrierMode != 1, UIAction::CycleBarrierMode, 0, amber);
-            pushButton(dx + 20 + bw3, y, bw3 * 0.72f, 24, "FIX BARS", hs.brokenBarriers > 0, UIAction::ResetBarriers, 0, cyan);
-            std::snprintf(buf, sizeof(buf), "TEX:%s", hs.texCodecPrefLabel.c_str());
-            pushButton(dx + 26 + bw3 * 1.72f, y, dw - 28 - bw3 * 1.72f - 12.0f, 24, buf, hs.texCodecPref != 4, UIAction::CycleTexCodec, 0, emerald);
-            y += 30.0f;
+            const char* barrLong[] = {"BAR:BRK", "BAR:SLD", "BAR:OFF"};
+            const char* trfLong[]  = {"TRF:OFF", "TRF:LOW", "TRF:MED", "TRF:HI"};
+            float bw4 = (dw - 46.0f) * 0.25f;
+            pushButton(dx + 14, y, bw4, 24, barrLong[std::clamp(hs.barrierMode, 0, 2)], hs.barrierMode != 1, UIAction::CycleBarrierMode, 0, amber);
+            pushButton(dx + 20 + bw4, y, bw4, 24, trfLong[std::clamp(hs.trafficLevel, 0, 3)], hs.trafficLevel > 0, UIAction::CycleTraffic, 0, cyan);
+            pushButton(dx + 26 + bw4 * 2, y, bw4, 24, "FIX BAR", hs.brokenBarriers > 0, UIAction::ResetBarriers, 0, amber);
+            std::snprintf(buf, sizeof(buf), "T:%s", hs.texCodecPrefLabel.c_str());
+            pushButton(dx + 32 + bw4 * 3, y, bw4, 24, buf, hs.texCodecPref != 4, UIAction::CycleTexCodec, 0, emerald);
+            y += 28.0f;
             float colW = (dw - 42.0f) * 0.5f, x1 = dx + 14, x2 = dx + 28 + colW;
+            std::snprintf(buf, sizeof(buf), "%d%%", (int)std::round(hs.sfxVol * 100.0f));
+            pushSlider(x1, y, colW, "SFX VOLUME", hs.sfxVol, 0.0f, 1.5f, buf, &hs.sfxVol, false);
+            std::snprintf(buf, sizeof(buf), "%d%%", (int)std::round(hs.bgmVol * 100.0f));
+            pushSlider(x2, y, colW, "BGM VOLUME", hs.bgmVol, 0.0f, 1.5f, buf, &hs.bgmVol, false); y += 26.0f;
             std::snprintf(buf, sizeof(buf), "%d%%", (int)std::round(hs.motionBlur * 100.0f));
             pushSlider(x1, y, colW, "MOTION BLUR", hs.motionBlur, 0.0f, 1.0f, buf, &hs.motionBlur, false);
             std::snprintf(buf, sizeof(buf), "%.2fX", hs.clearcoatBoost);
-            pushSlider(x2, y, colW, "CLEARCOAT", hs.clearcoatBoost, 0.0f, 1.8f, buf, &hs.clearcoatBoost, false); y += 29.0f;
+            pushSlider(x2, y, colW, "CLEARCOAT", hs.clearcoatBoost, 0.0f, 1.8f, buf, &hs.clearcoatBoost, false); y += 26.0f;
             std::snprintf(buf, sizeof(buf), "%.2fX", hs.waterDetail);
             pushSlider(x1, y, colW, "WATER DETAIL", hs.waterDetail, 0.0f, 1.5f, buf, &hs.waterDetail, false);
             std::snprintf(buf, sizeof(buf), "%d%%", (int)std::round(hs.drawDistScale * 100.0f));
-            pushSlider(x2, y, colW, "DRAW DIST", hs.drawDistScale, 0.35f, 1.5f, buf, &hs.drawDistScale, false); y += 29.0f;
+            pushSlider(x2, y, colW, "DRAW DIST", hs.drawDistScale, 0.35f, 1.5f, buf, &hs.drawDistScale, false); y += 26.0f;
             std::snprintf(buf, sizeof(buf), "%d%%", (int)std::round(hs.grassDensity * 100.0f));
             pushSlider(x1, y, colW, "GRASS DENS", hs.grassDensity, 0.0f, 1.0f, buf, &hs.grassDensity, false);
-            std::snprintf(buf, sizeof(buf), "%d%%", (int)std::round(hs.smokeDensity * 100.0f));
-            pushSlider(x2, y, colW, "SMOKE/SPRAY", hs.smokeDensity, 0.0f, 1.8f, buf, &hs.smokeDensity, false); y += 29.0f;
-            std::snprintf(buf, sizeof(buf), "%.2fX", hs.bloomStrength);
-            pushSlider(x1, y, colW, "BLOOM STR", hs.bloomStrength, 0.0f, 1.8f, buf, &hs.bloomStrength, false);
             std::snprintf(buf, sizeof(buf), "%.2fX", hs.exposureMul);
-            pushSlider(x2, y, colW, "EXPOSURE", hs.exposureMul, 0.5f, 1.8f, buf, &hs.exposureMul, false); y += 30.0f;
-            pushButton(dx + 14, y, dw - 28, 23, "RESET GRAPHICS DEFAULTS", false, UIAction::ResetGfxDefaults);
-            y += 28.0f;
+            pushSlider(x2, y, colW, "EXPOSURE", hs.exposureMul, 0.5f, 1.8f, buf, &hs.exposureMul, false); y += 27.0f;
+            pushButton(dx + 14, y, dw - 28, 22, "RESET GRAPHICS DEFAULTS", false, UIAction::ResetGfxDefaults);
+            y += 26.0f;
 
-            // ---- Universal AdrenoTools / Custom Vulkan Driver Loader (Turnip, PanVK-Kbase, Xclipse RADV, etc.) ----
-            pushRect(dx + 14, y, dw - 28, 124.0f, {0.06f, 0.10f, 0.16f, 0.86f}, 10.0f, 1.1f, 0.30f);
-            pushText(dx + 22, y + 7, 1.05f, "CUSTOM VULKAN DRIVER (ANY GPU .ZIP)", cyan);
-            pushText(dx + 22, y + 21, 0.94f, hs.activeDriverStatus.c_str(), hs.customDriverActive ? Vec4{0.48f,1.0f,0.78f,1.0f} : cream);
-            pushButton(dx + 22, y + 36, (dw - 56) * 0.62f, 25, "IMPORT DRIVER.ZIP", false, UIAction::PickDriver, 0, emerald);
-            pushButton(dx + 28 + (dw - 56) * 0.62f, y + 36, (dw - 56) * 0.38f, 25, "SYSTEM VK", !hs.customDriverActive, UIAction::UseSystemDriver);
+            // ---- Universal Vulkan Driver Loader + Live Capabilities & JSON Exporter ----
+            pushRect(dx + 14, y, dw - 28, 126.0f, {0.06f, 0.10f, 0.16f, 0.86f}, 10.0f, 1.1f, 0.30f);
+            pushText(dx + 22, y + 6, 0.96f, hs.vkCapsLine.c_str(), cyan);
+            pushText(dx + 22, y + 19, 0.90f, hs.activeDriverStatus.c_str(), hs.customDriverActive ? Vec4{0.48f,1.0f,0.78f,1.0f} : cream);
+            float dBw = (dw - 62.0f) / 3.0f;
+            pushButton(dx + 22, y + 34, dBw, 24, "IMPORT .ZIP", false, UIAction::PickDriver, 0, emerald);
+            pushButton(dx + 28 + dBw, y + 34, dBw, 24, "EXPORT JSON", false, UIAction::ExportVkInfo, 0, cyan);
+            pushButton(dx + 34 + dBw * 2, y + 34, dBw, 24, "SYSTEM VK", !hs.customDriverActive, UIAction::UseSystemDriver);
             float dyList = y + 66.0f;
             if (hs.installedDrivers.empty()) {
                 pushText(dx + 22, dyList + 8, 0.92f, "NO CUSTOM DRIVERS (TURNIP/PANVK/RADV)", {0.68f, 0.76f, 0.86f, 0.82f});

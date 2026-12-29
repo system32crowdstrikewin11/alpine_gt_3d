@@ -43,6 +43,8 @@ struct RailDebris {
 struct VehicleInput {
     float gas = 0, brk = 0, left = 0, right = 0;
     bool handbrake = false, boost = false;
+    float joyX = 0.0f, joyY = 0.0f;
+    float camYaw = 0.0f;
 };
 
 struct PlayerState {
@@ -114,7 +116,7 @@ extern const TuningParams kPresetHyper;
 extern const TuningParams kPresetRally;
 extern const TuningParams kPresetCruiser;
 
-std::vector<TrafficCar> createTrafficFleet(const TrackData& track);
+std::vector<TrafficCar> createTrafficFleet(const TrackData& track, int count = 12);
 void resetCarToStart(CarState& car, const TrackData& track);
 void respawnCarOnTrack(CarState& car, const TrackData& track);
 void resetBarriers(CarState& car);

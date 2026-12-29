@@ -155,6 +155,8 @@ private:
     float orbitLastX_ = 0, orbitLastY_ = 0;
     int32_t pinchPointerId_ = -1;
     float pinchLastX_ = 0, pinchLastY_ = 0, pinchLastDist_ = 0.0f;
+    int32_t joyPointerId_ = -1;
+    bool exportVkPending_ = false;
     bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keySpace_ = false, keyShift_ = false;
     bool keyUp_ = false, keyDn_ = false, gearTogglePending_ = false;
 
