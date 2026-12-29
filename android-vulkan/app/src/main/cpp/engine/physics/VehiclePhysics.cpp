@@ -7,7 +7,7 @@
 namespace apex {
 
 
-static std::string computeOpenWorldLandmark(const TrackData& track, float x, float y, float z) {
+static const char* computeOpenWorldLandmark(const TrackData& track, float x, float y, float z) {
     TrackQuery lq = track.queryNearest(x, z);
     if (lq.dist > kRoadHalfW + 24.0f) {
         SubRouteHit lsr = track.querySubRoute(x, z);
@@ -862,9 +862,7 @@ void stepVehiclePhysics(CarState& car, std::vector<TrafficCar>& traffic, std::ve
         float fracG = clampf((absKmh - prevTop) / std::max(curTop - prevTop, 1.0f), 0.0f, 1.0f);
         float targetRpm = car.speed < 1.5f ? 900.0f : (2400.0f + fracG * 5800.0f + (wantBoost ? 450.0f : 0.0f));
         car.rpm = expLerp(car.rpm, targetRpm, 11.0f, totDt);
-    car.landmark = computeOpenWorldLandmark(track, car.x, car.y, car.z); else {
-        car.landmark = computeOpenWorldLandmark(track, car.x, car.y, car.z);
-    }
+    car.landmark = computeOpenWorldLandmark(track, car.x, car.y, car.z);
     }
 }
 
