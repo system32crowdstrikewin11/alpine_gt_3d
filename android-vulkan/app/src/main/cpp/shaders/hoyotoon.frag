@@ -73,7 +73,22 @@ void main() {
 
     if (partId == 2) {
         // Genshin Face SDF Shadowing
-        vec3 alb = pow(max(texture(uToonTex[6], vUv).rgb, vec3(1e-6)), vec3(2.2));
+        vec4 faceS = texture(uToonTex[6], vUv);
+        if (faceS.a < 0.25) discard;
+        vec3 alb = pow(max(faceS.rgb, vec3(1e-6)), vec3(2.2));
+        // Natural blink sweep on pupil vertices (bone 12 encoded in vCol.r > 0.72)
+        float isPupil = step(0.72, vCol.r);
+        float blink = clamp(pc.uBaseMetal.y, 0.0, 1.0);
+        if (isPupil > 0.5) {
+            // Soft upper-lid anime eye shadow + subtle crisp catchlight glint (eliminates dead staring look!)
+            float lidShade = smoothstep(0.05, 0.55, vWNorm.y);
+            alb *= mix(vec3(1.0), vec3(0.78, 0.76, 0.84), lidShade * 0.55);
+            // Smooth warm-skin eyelid sweep during periodic blink!
+            vec3 lidSkin = vec3(0.94, 0.78, 0.72);
+            vec3 lashInk = vec3(0.10, 0.08, 0.12);
+            float shut = smoothstep(0.15, 0.85, blink);
+            alb = mix(alb, mix(lidSkin, lashInk, smoothstep(0.78, 0.96, blink) * 0.65), shut);
+        }
         vec2 fwd = normalize(pc.uBaseMetal.xz + vec2(0.0, 1e-5));
         vec2 rgt = normalize(pc.uFlakeRough.xz + vec2(1e-5, 0.0));
         vec2 lxz = normalize(L.xz + vec2(1e-5));

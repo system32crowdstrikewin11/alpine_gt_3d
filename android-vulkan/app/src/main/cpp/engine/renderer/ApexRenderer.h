@@ -7,6 +7,7 @@
 #include "../assets/ModelImporter.h"
 #include "../scene/Track.h"
 #include "../scene/AlpineTrain.h"
+#include "../physics/SpringClothPhysics.h"
 #include "../scene/Forest.h"
 #include "../scene/VehicleMeshes.h"
 #include "../scene/JetMeshes.h"
@@ -92,6 +93,7 @@ struct RenderState {
     Vec3 camTarget{0, 15, 505};
     AlpineTrainState train{};
     bool hasTrain = false;
+    CharSpringOutput charSpring{};
 };
 
 struct alignas(16) GpuParticle {

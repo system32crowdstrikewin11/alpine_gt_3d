@@ -574,10 +574,6 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
             pushRect(gX + 16.0f, gY + 116.0f, 158.0f * clampf(hs.jetThrottle, 0.0f, 1.0f), 10.0f,
                      hs.jetAfterburner ? Vec4{1.0f,0.46f,0.14f,0.98f} : Vec4{0.22f,0.82f,1.0f,0.96f}, 5.0f, 0, 0);
         } else if (hs.onFoot) {
-            pushText(gX, gY + 34.0f, 2.2f, "EXPLORE", {0.48f, 1.0f, 0.78f, 1.0f}, true, gW);
-            pushText(gX, gY + 66.0f, 1.25f, hs.firstPerson ? "FIRST PERSON" : "THIRD PERSON", cream, true, gW);
-            pushText(gX, gY + 94.0f, 1.05f, "TAP CAR OR E", {0.82f, 0.88f, 0.96f, 0.90f}, true, gW);
-            pushText(gX, gY + 112.0f, 1.00f, "TO ENTER GT", {0.72f, 0.78f, 0.88f, 0.84f}, true, gW);
         } else {
             pushArc(gX + gW * 0.5f, gY + 69.0f, 59.0f, 0.14f, 1.0f, {1,1,1,0.14f});
             float rpmFrac = clampf(car.rpm / 8800.0f, 0.0f, 1.0f);

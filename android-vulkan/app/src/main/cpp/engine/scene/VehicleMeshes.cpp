@@ -158,6 +158,7 @@ void CarMeshes::destroy(VkContext& vk) {
     vk.destroyMesh(chrome); vk.destroyMesh(head); vk.destroyMesh(tail);
     vk.destroyMesh(tire); vk.destroyMesh(rim); vk.destroyMesh(brake);
     vk.destroyMesh(tfBody); vk.destroyMesh(tfGlass);
+    for (int i = 0; i < 6; ++i) vk.destroyMesh(trafficVariants[i]);
     vk.destroyMesh(flameOuter); vk.destroyMesh(flameInner); vk.destroyMesh(cone);
     vk.destroyMesh(smokeQuad); vk.destroyMesh(fwdArrow);
     vk.destroyMesh(driverBody); vk.destroyMesh(driverHelmet); vk.destroyMesh(driverVisor); vk.destroyMesh(driverLimb);
@@ -810,6 +811,41 @@ CarMeshes buildVehicleMeshes(VkContext& vk, const PlatformIO* io) {
     cm.driverLimb = vk.uploadMesh(dLimbG.data, kc);
     cm.railDebris = vk.uploadMesh(debrisG.data, false);
 
+    // Load 6 everyday CC0 NPC traffic cars (Coupe, Hatch, Taxi, Wagon, Pickup Truck, Camper Van!)
+    if (io) {
+        std::vector<uint8_t> trb;
+        if ((io->readBinaryAsset("models/traffic_pack.apxtrf", trb) ||
+             io->readBinaryAsset("src/main/assets/models/traffic_pack.apxtrf", trb)) &&
+            trb.size() >= 16 && std::memcmp(trb.data(), "APXT", 4) == 0) {
+            uint32_t ver = 0, cnt = 0;
+            std::memcpy(&ver, trb.data() + 4, 4);
+            std::memcpy(&cnt, trb.data() + 8, 4);
+            size_t off = 16;
+            uint32_t n = std::min(cnt, 6u);
+            for (uint32_t vi = 0; vi < n; ++vi) {
+                if (off + 8 > trb.size()) break;
+                uint32_t vc = 0, ic = 0;
+                std::memcpy(&vc, trb.data() + off, 4);
+                std::memcpy(&ic, trb.data() + off + 4, 4);
+                off += 8;
+                size_t vb = (size_t)vc * 28, ib = (size_t)ic * 4;
+                if (off + vb + ib > trb.size()) break;
+                if (vc > 0 && ic >= 3) {
+                    MeshData md; md.verts.resize(vc);
+                    for (uint32_t i = 0; i < vc; ++i) {
+                        const uint8_t* p = trb.data() + off + (size_t)i * 28;
+                        float f[6]; std::memcpy(f, p, 24);
+                        md.verts[i] = {f[0],f[1],f[2],f[3],f[4],f[5], 0.0f,0.0f, p[24]/255.0f,p[25]/255.0f,p[26]/255.0f};
+                    }
+                    md.indices.resize(ic);
+                    std::memcpy(md.indices.data(), trb.data() + off + vb, ib);
+                    cm.trafficVariants[cm.trafficVariantCount++] = vk.uploadMesh(md, false);
+                }
+                off += vb + ib;
+            }
+            if (cm.trafficVariantCount > 0) APEX_LOGI("Loaded %d everyday NPC traffic car models!", cm.trafficVariantCount);
+        }
+    }
     loadToonCharacterMesh(vk, io, "citlali", cm, vk.rtSupported);
     return cm;
 }

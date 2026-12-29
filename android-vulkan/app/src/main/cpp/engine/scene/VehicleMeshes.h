@@ -24,6 +24,8 @@ struct CarMeshes {
     GpuMesh body, glass, trim, chrome, head, tail;
     GpuMesh tire, rim, brake;
     GpuMesh tfBody, tfGlass;
+    GpuMesh trafficVariants[6];
+    int trafficVariantCount = 0;
     GpuMesh flameOuter, flameInner, cone;
     GpuMesh smokeQuad, fwdArrow;
     GpuMesh driverBody, driverHelmet, driverVisor, driverLimb;

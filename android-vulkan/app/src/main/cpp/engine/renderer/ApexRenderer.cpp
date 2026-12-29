@@ -1151,8 +1151,10 @@ void ApexRenderer::recordDrawDriver(VkCommandBuffer cmd, VkPipelineLayout pl, Vk
             float walkAmp = plState.moving ? (plState.sprinting ? 1.05f : 0.72f) : 0.0f;
             auto drawToonPart = [&](const GpuMesh& mesh, int partId, bool outline) {
                 if (mesh.indexCount == 0) return;
-                DrawPush pc{root, {fwd.x, fwd.y, fwd.z, 1.0f}, {rgt.x, rgt.y, rgt.z, plState.walkPhase},
-                            {1.0f, 1.0f, 1.0f, walkAmp}, {partId, outline ? 1 : 0, 0, 0}};
+                DrawPush pc{root, {fwd.x, rs.charSpring.blinkAmt, fwd.z, 1.0f},
+                            {rgt.x, rs.charSpring.bodyBounceY, rgt.z, plState.walkPhase},
+                            {rs.charSpring.hairSwayX, rs.charSpring.hairSwayZ, rs.charSpring.skirtSwayZ, walkAmp},
+                            {partId, outline ? 1 : 0, 0, 0}};
                 vkCmdPushConstants(cmd, plToon_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
                 bindAndDrawMesh(cmd, mesh);
             };
@@ -1161,7 +1163,6 @@ void ApexRenderer::recordDrawDriver(VkCommandBuffer cmd, VkPipelineLayout pl, Vk
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plToon_, 1, 1, &dsToon_, 0, nullptr);
             drawToonPart(cm.citlaliBody, 0, true);
             drawToonPart(cm.citlaliHair, 1, true);
-            drawToonPart(cm.citlaliFace, 2, true);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeToon_);
             drawToonPart(cm.citlaliBody, 0, false);
             drawToonPart(cm.citlaliHair, 1, false);
@@ -1509,7 +1510,7 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
         Mat4 mt = Mat4::fromPosYawPitchRoll(tc.pos.x, tc.pos.y, tc.pos.z, tc.yaw, -tc.pitch, 0, 0.95f, 0.98f, 0.95f);
         DrawPush pc{mt, {tc.color, 0.65f}, {tc.color + Vec3{0.12f,0.12f,0.12f}, 0.22f}, {0,0,0,0.92f}, {2,0,0,0}};
         vkCmdPushConstants(cmd, plPbr, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
-        bindAndDrawMesh(cmd, cm.tfBody);
+        bindAndDrawMesh(cmd, cm.trafficVariantCount > 0 ? cm.trafficVariants[0] : cm.tfBody);
         pc.uBaseMetal = {0.05f,0.07f,0.10f,0.25f}; pc.uFlakeRough = {0,0,0,0.04f}; pc.uEmissiveCC = {0,0,0,1.0f}; pc.uFlags[0] = 3;
         vkCmdPushConstants(cmd, plPbr, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &pc);
         bindAndDrawMesh(cmd, cm.tfGlass);
@@ -2019,7 +2020,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         Mat4 mt = Mat4::fromPosYawPitchRoll(tc.pos.x, tc.pos.y, tc.pos.z, tc.yaw, -tc.pitch, 0, 0.95f, 0.98f, 0.95f);
         DrawPush tPc{mt, {1,1,1,0}, {0,0,0,1}, {0,0,0,0.84f}, {0,0,0,0}};
         vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &tPc);
-        bindAndDrawMesh(cmd, cm.tfBody);
+        bindAndDrawMesh(cmd, cm.trafficVariantCount > 0 ? cm.trafficVariants[0] : cm.tfBody);
         tPc.uEmissiveCC.w = 0.95f;
         vkCmdPushConstants(cmd, plGbuf_, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof(DrawPush), &tPc);
         bindAndDrawMesh(cmd, cm.tfGlass);

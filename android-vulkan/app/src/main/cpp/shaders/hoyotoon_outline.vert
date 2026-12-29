@@ -77,18 +77,44 @@ vec3 evalBonePos(int b, vec3 p, float phase, float amp, float t) {
         p = rotXAround(p, vec3(0.145, 1.32, 0.0), aa);
         p.y += hipBob;
     } else if (b == 11) {
-        p.y += hipBob;
-        p.x += sin(phase) * 0.022 * amp * smoothstep(1.35, 0.45, p.y);
-        p.z -= abs(sin(phase)) * 0.028 * amp * smoothstep(1.35, 0.45, p.y);
+        // Real 120Hz XPBD Spring-Bone Long Hair / Ribbon Physics!
+        float tipW = smoothstep(1.42, 0.48, p.y);
+        p.y += hipBob + pc.uFlakeRough.y * 0.65;
+        p.x += pc.uEmissiveCC.x * tipW;
+        p.z += pc.uEmissiveCC.y * tipW;
+    } else if (b == 12) {
+        // Pupil / Eye Blink (gently closes during blink pulse without bulging forward!)
+        p.y += hipBob + pc.uFlakeRough.y * 0.35;
+        float blink = clamp(pc.uBaseMetal.y, 0.0, 1.0);
+        if (blink > 0.01) {
+            p.z -= blink * 0.0022; // tucks pupil slightly behind upper lid while closing!
+        }
     } else {
+        // Pelvis/Skirt (0), Torso/Chest (1), Head (2)
         p.y += hipBob;
+        if (b == 1) {
+            // Subtle critically-damped torso/bust inertia (+/- 9mm clamped)
+            p.y += pc.uFlakeRough.y;
+        } else if (b == 0 && p.y < 0.86) {
+            // Skirt / Coat Hem XPBD Spring Flow + Thigh-Capsule Pushout (zero leg clipping!)
+            float hemW = smoothstep(0.86, 0.28, p.y);
+            p.x += pc.uEmissiveCC.x * 0.38 * hemW;
+            p.z += pc.uEmissiveCC.z * hemW;
+            if (amp > 0.01) {
+                float uSide = (p.x < 0.0) ? uL : uR;
+                float legFwd = max(0.0, sampleC(kAnimThigh, uSide)) * amp;
+                // Push front skirt hem cleanly outward over advancing thigh
+                if (p.z > 0.0) p.z += legFwd * 0.14 * hemW;
+                else p.z -= max(0.0, -sampleC(kAnimThigh, uSide)) * amp * 0.10 * hemW;
+            }
+        }
     }
     return p;
 }
 
 vec3 applySkinnedAnim(vec3 p, vec3 colWeights, float phase, float amp, float t) {
-    int b0 = clamp(int(floor(colWeights.r * 255.0 / 16.0 + 0.5)), 0, 11);
-    int b1 = clamp(int(floor(colWeights.g * 255.0 / 16.0 + 0.5)), 0, 11);
+    int b0 = clamp(int(floor(colWeights.r * 255.0 / 16.0 + 0.5)), 0, 12);
+    int b1 = clamp(int(floor(colWeights.g * 255.0 / 16.0 + 0.5)), 0, 12);
     float w0 = clamp(colWeights.b, 0.0, 1.0);
     vec3 p0 = evalBonePos(b0, p, phase, amp, t);
     if (w0 >= 0.98 || b0 == b1) return p0;

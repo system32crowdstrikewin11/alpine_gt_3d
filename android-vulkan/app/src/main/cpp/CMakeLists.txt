@@ -23,6 +23,7 @@ set(ENGINE_SOURCES
     engine/scene/VehicleMeshes.cpp
     engine/scene/JetMeshes.cpp
     engine/physics/VehiclePhysics.cpp
+    engine/physics/SpringClothPhysics.cpp
     engine/physics/JetPhysics.cpp
     engine/net/NetSession.cpp
     engine/audio/AudioEngine.cpp

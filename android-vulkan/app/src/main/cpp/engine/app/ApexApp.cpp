@@ -21,6 +21,8 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     tex_ = buildProceduralTextures(vk, hudSnap_.potatoMode, &io_);
     track_ = buildTrackData();
     tex_.lightmapTex = bakeWorldLightmap(vk, track_, hudSnap_.potatoMode);
+    (vk).destroyImage(tex_.satMap);
+    tex_.satMap = buildSatelliteMap(vk, track_);
     smoke_.reserve(384);
     car_.debris.reserve(96);
     world_ = buildWorldMeshes(vk, track_, &io_);

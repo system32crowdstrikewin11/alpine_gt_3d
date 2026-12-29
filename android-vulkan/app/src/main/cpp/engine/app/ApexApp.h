@@ -8,6 +8,7 @@
 #include "../scene/VehicleMeshes.h"
 #include "../scene/JetMeshes.h"
 #include "../physics/VehiclePhysics.h"
+#include "../physics/SpringClothPhysics.h"
 #include "../physics/JetPhysics.h"
 #include "../audio/AudioEngine.h"
 #include "../ui/HudRenderer.h"
@@ -157,6 +158,7 @@ private:
     float pinchLastX_ = 0, pinchLastY_ = 0, pinchLastDist_ = 0.0f;
     int32_t joyPointerId_ = -1;
     bool exportVkPending_ = false;
+    SpringClothSolver charSpring_;
     bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keySpace_ = false, keyShift_ = false;
     bool keyUp_ = false, keyDn_ = false, gearTogglePending_ = false;
 
