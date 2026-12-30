@@ -1560,7 +1560,6 @@ uint64_t ApexApp::renderHeldFrame(VkContext& vk, float /*rawDt*/, uint32_t swapI
 }
 
 void ApexApp::flushPendingPhoto(VkContext& vk, bool waitFence) {
-    const auto _cpuT0 = std::chrono::steady_clock::now();
     if (!photoCopyInFlight_) return;
     if (waitFence && photoCopySlot_ < VkContext::kMaxFramesInFlight && vk.inFlightFences[photoCopySlot_]) {
         VkResult wr = vkWaitForFences(vk.device, 1, &vk.inFlightFences[photoCopySlot_], VK_TRUE, 5000000000ull);
@@ -1623,6 +1622,7 @@ void ApexApp::flushPendingPhoto(VkContext& vk, bool waitFence) {
 }
 
 uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx) {
+    const auto _cpuT0 = std::chrono::steady_clock::now();
     if (photoCopyInFlight_) flushPendingPhoto(vk, true);
     float dt = clampf(rawDt, 0.001f, 0.05f);
     if (hudSnap_.drsOn && !hudSnap_.paused && activeSliders_.empty()) {
@@ -1827,6 +1827,7 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
     }
     // PER_FRAME_GPS_AND_GPU_MS: Update live GPU ms profiler + honest open-world GPS every frame!
     hudSnap_.gpuTiming = renderer_.gpuTimingSummary();
+    hudSnap_.cpuMs = cpuFrameMs_;
     hudSnap_.radarX = player_.active ? player_.x : car_.x;
     hudSnap_.radarZ = player_.active ? player_.z : car_.z;
     hudSnap_.radarYaw = std::atan2(camTarget_.x - camPos_.x, camTarget_.z - camPos_.z);

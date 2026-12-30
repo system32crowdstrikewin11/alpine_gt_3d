@@ -157,6 +157,9 @@ private:
     int32_t pinchPointerId_ = -1;
     float pinchLastX_ = 0, pinchLastY_ = 0, pinchLastDist_ = 0.0f;
     int32_t joyPointerId_ = -1;
+    int32_t profPointerId_ = -1;
+    float profDragOffX_ = 0.0f, profDragOffY_ = 0.0f;
+    float cpuFrameMs_ = 0.0f;
     bool exportVkPending_ = false;
     SpringClothSolver charSpring_;
     bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keySpace_ = false, keyShift_ = false;
