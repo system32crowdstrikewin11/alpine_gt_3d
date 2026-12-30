@@ -345,7 +345,7 @@ static GpuMesh buildRacingCabinMesh(VkContext& vk) {
 CarMeshes buildVehicleMeshes(VkContext& vk, const PlatformIO* io) {
     CarMeshes cm;
     const bool loadedApx = loadBuiltinApxCar(vk, io, cm);
-    cm.cabin = buildRacingCabinMesh(vk);
+    if (!loadedApx) cm.cabin = buildRacingCabinMesh(vk); // Real SU7 Ultra already has its own 3D interior!
     GeomBuilder bodyG, glassG, trimG, chromeG, headG, tailG;
 
     auto catmull = [](float p0, float p1, float p2, float p3, float t) {

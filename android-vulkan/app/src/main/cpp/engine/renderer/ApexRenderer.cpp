@@ -1525,7 +1525,7 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
         Vec3 rgt{matCar.m[0], matCar.m[1], matCar.m[2]};
         Vec3 upv{matCar.m[4], matCar.m[5], matCar.m[6]};
         Vec3 fwd{matCar.m[8], matCar.m[9], matCar.m[10]};
-        Vec3 dPos = Vec3{car.x, car.y, car.z} + rgt * (-0.370f) + upv * (-0.431f) + fwd * (-0.473f);
+        Vec3 dPos = Vec3{car.x, car.y, car.z} + rgt * (0.390f) + upv * (-0.551f) + fwd * (0.047f);
         PlayerState seatedPl{};
         seatedPl.active = true;
         seatedPl.x = dPos.x; seatedPl.y = dPos.y; seatedPl.z = dPos.z;

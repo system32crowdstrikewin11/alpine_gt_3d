@@ -1830,6 +1830,8 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
     // PER_FRAME_GPS_AND_GPU_MS: Update live GPU ms profiler + honest open-world GPS every frame!
     hudSnap_.gpuTiming = renderer_.gpuTimingSummary();
     hudSnap_.cpuMs = cpuFrameMs_;
+    hudSnap_.waitMs = waitFrameMs_;
+    hudSnap_.presMs = presFrameMs_;
     hudSnap_.radarX = player_.active ? player_.x : car_.x;
     hudSnap_.radarZ = player_.active ? player_.z : car_.z;
     hudSnap_.radarYaw = std::atan2(camTarget_.x - camPos_.x, camTarget_.z - camPos_.z);
