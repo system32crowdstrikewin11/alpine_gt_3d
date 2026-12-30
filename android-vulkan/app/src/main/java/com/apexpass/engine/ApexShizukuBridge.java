@@ -265,17 +265,17 @@ public final class ApexShizukuBridge {
             int uid = ctx.getApplicationInfo().uid;
             String cmd =
                 "PKG='" + pkg + "'; U='" + uid + "'; " +
-                "pm grant "$PKG" android.permission.INTERNET 2>/dev/null || true; " +
-                "pm grant "$PKG" android.permission.ACCESS_NETWORK_STATE 2>/dev/null || true; " +
-                "pm grant "$PKG" android.permission.ACCESS_WIFI_STATE 2>/dev/null || true; " +
-                "pm grant "$PKG" android.permission.CHANGE_WIFI_STATE 2>/dev/null || true; " +
-                "pm grant "$PKG" android.permission.CHANGE_WIFI_MULTICAST_STATE 2>/dev/null || true; " +
-                "pm grant "$PKG" android.permission.NEARBY_WIFI_DEVICES 2>/dev/null || true; " +
-                "pm grant "$PKG" android.permission.ACCESS_FINE_LOCATION 2>/dev/null || true; " +
-                "cmd netpolicy set uid-policy "$U" 0 2>/dev/null || true; " +
-                "cmd netpolicy remove restrict-background-blacklist "$U" 2>/dev/null || true; " +
-                "cmd netpolicy add restrict-background-whitelist "$U" 2>/dev/null || true; " +
-                "appops set "$PKG" INTERNET allow 2>/dev/null || true; " +
+                "pm grant \"$PKG\" android.permission.INTERNET 2>/dev/null || true; " +
+                "pm grant \"$PKG\" android.permission.ACCESS_NETWORK_STATE 2>/dev/null || true; " +
+                "pm grant \"$PKG\" android.permission.ACCESS_WIFI_STATE 2>/dev/null || true; " +
+                "pm grant \"$PKG\" android.permission.CHANGE_WIFI_STATE 2>/dev/null || true; " +
+                "pm grant \"$PKG\" android.permission.CHANGE_WIFI_MULTICAST_STATE 2>/dev/null || true; " +
+                "pm grant \"$PKG\" android.permission.NEARBY_WIFI_DEVICES 2>/dev/null || true; " +
+                "pm grant \"$PKG\" android.permission.ACCESS_FINE_LOCATION 2>/dev/null || true; " +
+                "cmd netpolicy set uid-policy \"$U\" 0 2>/dev/null || true; " +
+                "cmd netpolicy remove restrict-background-blacklist \"$U\" 2>/dev/null || true; " +
+                "cmd netpolicy add restrict-background-whitelist \"$U\" 2>/dev/null || true; " +
+                "appops set \"$PKG\" INTERNET allow 2>/dev/null || true; " +
                 "echo APEX_SHIZUKU_GRANT_DONE";
             ExecResult res = exec(cmd);
             boolean ok = res.output.contains("APEX_SHIZUKU_GRANT_DONE");
