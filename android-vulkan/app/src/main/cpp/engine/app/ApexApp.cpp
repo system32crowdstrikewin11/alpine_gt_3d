@@ -1,3 +1,4 @@
+#include <chrono>
 #include "../scene/AlpineTrain.h"
 #include "ApexApp.h"
 #include "../core/ThreadPool.h"
@@ -57,6 +58,7 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     hudSnap_.texCodecPref = vk.texCodecPref;
     hudSnap_.texCodecPrefLabel = vk.texCodecPrefLabel();
     hudSnap_.gpuTiming = renderer_.gpuTimingSummary();
+    hudSnap_.cpuMs = cpuFrameMs_;
     hudSnap_.renderW = renderer_.renderW();
     hudSnap_.renderH = renderer_.renderH();
     hudSnap_.aoW = renderer_.aoW();
@@ -630,6 +632,10 @@ void ApexApp::dispatchUIAction(VkContext* vkOpt, UIAction act, int param) {
             showToast(kTrfNames[hudSnap_.trafficLevel]);
             break;
         }
+        case UIAction::ToggleProfiler:
+            hudSnap_.profilerOpen = !hudSnap_.profilerOpen;
+            profPointerId_ = -1;
+            break;
         case UIAction::ToggleFullMap:
             hudSnap_.fullMapOpen = !hudSnap_.fullMapOpen;
             joyPointerId_ = -1;
@@ -1554,6 +1560,7 @@ uint64_t ApexApp::renderHeldFrame(VkContext& vk, float /*rawDt*/, uint32_t swapI
 }
 
 void ApexApp::flushPendingPhoto(VkContext& vk, bool waitFence) {
+    const auto _cpuT0 = std::chrono::steady_clock::now();
     if (!photoCopyInFlight_) return;
     if (waitFence && photoCopySlot_ < VkContext::kMaxFramesInFlight && vk.inFlightFences[photoCopySlot_]) {
         VkResult wr = vkWaitForFences(vk.device, 1, &vk.inFlightFences[photoCopySlot_], VK_TRUE, 5000000000ull);
@@ -1926,6 +1933,7 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
 
     renderer_.renderFrame(vk, swapImgIdx, rs, car_, fit_, customCar_ ? &(*customCar_) : nullptr,
                           traffic_, smoke_, world_, forest_, carMeshes_, jetMeshes_, tex_, hud_, &net_.peers());
+    { float _cMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - _cpuT0).count(); cpuFrameMs_ = cpuFrameMs_ * 0.85f + _cMs * 0.15f; }
     hudSnap_.renderW = renderer_.renderW();
     hudSnap_.renderH = renderer_.renderH();
 

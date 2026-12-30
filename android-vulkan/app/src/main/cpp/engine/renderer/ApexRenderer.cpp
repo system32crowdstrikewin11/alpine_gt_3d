@@ -1299,7 +1299,7 @@ void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const
     const auto& wth = kWeatherPresets[std::clamp(rs.weatherIdx, 0, 4)];
     float hlBoost = 2.1f + std::max(tod.lampPower, wth.rainMode > 0 ? 1.35f : 0.0f) * 1.9f;
     bool hazardPulse = (rs.player && rs.player->active) && (std::sin(rs.timeSec * 6.0f) > 0.1f);
-    float tlBoost = (car.braking || hazardPulse) ? 5.2f : (1.65f + tod.lampPower * 1.35f);
+    float tlBoost = (car.braking || hazardPulse) ? 4.1f : (1.18f + tod.lampPower * 1.05f);
 
     auto push = [&](const Mat4& m, int mode, Vec3 base, float metal, Vec3 flake, float rough, Vec3 em, float cc) {
         DrawPush pc{m, {base, metal}, {flake, rough}, {em, cc}, {mode, 0, 0, 0}};
@@ -1316,10 +1316,10 @@ void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const
                 return;
             }
             if (it.role == 5) push(mm, 5, {1,0.97f,0.9f}, 0, {0,0,0}, 0.1f, {hlBoost, 0.95f*hlBoost, 0.82f*hlBoost}, 0);
-            else if (it.role == 6) push(mm, 5, {1,0.08f,0.06f}, 0, {0,0,0}, 0.1f, {tlBoost, 0.1f*tlBoost, 0.08f*tlBoost}, 0);
-            else if (it.role == 1) push(mm, 3, {0.03f,0.05f,0.08f}, 0.35f, {0,0,0}, 0.03f, {0,0,0}, 1.0f);
+            else if (it.role == 6) push(mm, 5, {0.82f,0.015f,0.012f}, 0, {0,0,0}, 0.16f, {tlBoost, 0.022f*tlBoost, 0.014f*tlBoost}, 0);
+            else if (it.role == 1) push(mm, 3, {0.010f,0.014f,0.020f}, 0.04f, {0,0,0}, 0.045f, {0,0,0}, 0.92f);
             else if (it.role == 3) push(mm, 3, {0.85f,0.87f,0.90f}, 0.96f, {0,0,0}, 0.14f, {0,0,0}, 0.35f);
-            else if (it.role == 2) push(mm, 3, {0.16f,0.17f,0.19f}, 0.25f, {0,0,0}, 0.48f, {0,0,0}, 0.12f);
+            else if (it.role == 2) push(mm, 3, {0.034f,0.037f,0.042f}, 0.08f, {0,0,0}, 0.35f, {0,0,0}, 0.28f);
             else if (fit.useSwatchPaint) push(mm, 2, paint.base, paint.metal, paint.flake, paint.rough, {0,0,0}, 1.0f);
             else push(mm, 2, it.baseColor, clampf(it.metallic,0.3f,0.9f), it.baseColor + Vec3{0.12f,0.12f,0.12f}, clampf(it.roughness,0.14f,0.42f), {0,0,0}, 1.0f);
             bindAndDrawMesh(cmd, it.mesh);
@@ -1336,11 +1336,11 @@ void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const
     }
 
     push(matCar, 2, paint.base, paint.metal, paint.flake, paint.rough, {0,0,0}, gbufOrShadow ? 0.92f : 1.0f); bindAndDrawMesh(cmd, cm.body);
-    push(matCar, 3, {0.03f,0.05f,0.08f}, 0.35f, {0,0,0}, 0.03f, {0,0,0}, gbufOrShadow ? 0.96f : 1.0f); bindAndDrawMesh(cmd, cm.glass);
-    push(matCar, 3, {0.16f,0.17f,0.19f}, 0.35f, {0,0,0}, 0.44f, {0,0,0}, gbufOrShadow ? 0.12f : 0.15f); bindAndDrawMesh(cmd, cm.trim);
+    push(matCar, 3, {0.010f,0.014f,0.020f}, 0.04f, {0,0,0}, 0.045f, {0,0,0}, gbufOrShadow ? 0.90f : 0.92f); bindAndDrawMesh(cmd, cm.glass);
+    push(matCar, 3, {0.034f,0.037f,0.042f}, 0.08f, {0,0,0}, 0.34f, {0,0,0}, gbufOrShadow ? 0.18f : 0.28f); bindAndDrawMesh(cmd, cm.trim);
     push(matCar, 3, {0.85f,0.87f,0.90f}, 1.00f, {0,0,0}, 0.10f, {0,0,0}, gbufOrShadow ? 0.88f : 0.20f); bindAndDrawMesh(cmd, cm.chrome);
     push(matCar, 5, {1.0f,0.97f,0.90f}, 0.0f, {0,0,0}, 0.10f, {hlBoost, 0.95f*hlBoost, 0.82f*hlBoost}, 0.0f); bindAndDrawMesh(cmd, cm.head);
-    push(matCar, 5, {1.0f,0.08f,0.06f}, 0.0f, {0,0,0}, 0.10f, {tlBoost, 0.10f*tlBoost, 0.08f*tlBoost}, 0.0f); bindAndDrawMesh(cmd, cm.tail);
+    push(matCar, 5, {0.82f,0.015f,0.012f}, 0.0f, {0,0,0}, 0.16f, {tlBoost, 0.022f*tlBoost, 0.014f*tlBoost}, 0.0f); bindAndDrawMesh(cmd, cm.tail);
 
     for (const auto& wo : cm.wheelOffsets) {
         float st = wo.front ? car.steer * 0.55f : 0.0f;
@@ -1349,8 +1349,8 @@ void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const
                   st + (wo.side < 0.0f ? kPi : 0.0f),
                   wo.side < 0.0f ? -car.wheelSpin : car.wheelSpin, 0.0f, 1.0f, 1.0f, 1.0f))
             : Mat4::mul(matCar, Mat4::fromPosYawPitchRoll(wo.x, wo.y, wo.z, st, car.wheelSpin, 0.0f, wo.side, 1, 1));
-        push(mw, 3, {0.16f,0.16f,0.17f}, 0.05f, {0,0,0}, 0.84f, {0,0,0}, 0.0f); bindAndDrawMesh(cmd, cm.tire);
-        push(mw, 3, {0.80f,0.82f,0.86f}, 0.96f, {0,0,0}, 0.16f, {0,0,0}, gbufOrShadow ? 0.82f : 0.4f); bindAndDrawMesh(cmd, cm.rim);
+        push(mw, 3, {0.036f,0.038f,0.042f}, 0.00f, {0,0,0}, 0.88f, {0,0,0}, 0.0f); bindAndDrawMesh(cmd, cm.tire);
+        push(mw, 3, {0.095f,0.102f,0.115f}, 0.82f, {0,0,0}, 0.26f, {0,0,0}, gbufOrShadow ? 0.45f : 0.12f); bindAndDrawMesh(cmd, cm.rim);
         if (!gbufOrShadow) {
             push(mw, 3, {0.88f,0.86f,0.82f}, 0.85f, {0,0,0}, 0.32f, {0,0,0}, 0.0f); bindAndDrawMesh(cmd, cm.brake);
         }
@@ -1899,15 +1899,19 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
                 auto ms = [&](int a, int b) -> float {
                     return (qRes[b] >= qRes[a]) ? (float)((double)(qRes[b] - qRes[a]) * (double)tsPeriodNs_ * 1e-6) : 0.0f;
                 };
-                static float sSh = 0, sGb = 0, sRf = 0, sMn = 0, sFx = 0, sPp = 0;
-                sSh = sSh * 0.85f + ms(1, 2) * 0.15f;
-                sGb = sGb * 0.85f + ms(3, 4) * 0.15f;
-                sRf = sRf * 0.85f + ms(4, 5) * 0.15f;
-                sMn = sMn * 0.85f + ms(5, 6) * 0.15f;
-                sFx = sFx * 0.85f + ms(6, 7) * 0.15f;
-                sPp = sPp * 0.85f + ms(7, 8) * 0.15f;
-                std::snprintf(gpuTimingLine_, sizeof(gpuTimingLine_), "GPU ms SH:%.1f GB:%.1f RF:%.1f MN:%.1f FX:%.1f PP:%.1f",
-                              sSh, sGb, sRf, sMn, sFx, sPp);
+                static float sTot = 0, sCb = 0, sSh = 0, sVx = 0, sGb = 0, sRf = 0, sMn = 0, sFx = 0, sPp = 0;
+                sTot = sTot * 0.85f + ms(0, 8) * 0.15f;
+                sCb  = sCb  * 0.85f + ms(0, 1) * 0.15f;
+                sSh  = sSh  * 0.85f + ms(1, 2) * 0.15f;
+                sVx  = sVx  * 0.85f + ms(2, 3) * 0.15f;
+                sGb  = sGb  * 0.85f + ms(3, 4) * 0.15f;
+                sRf  = sRf  * 0.85f + ms(4, 5) * 0.15f;
+                sMn  = sMn  * 0.85f + ms(5, 6) * 0.15f;
+                sFx  = sFx  * 0.85f + ms(6, 7) * 0.15f;
+                sPp  = sPp  * 0.85f + ms(7, 8) * 0.15f;
+                std::snprintf(gpuTimingLine_, sizeof(gpuTimingLine_),
+                              "GPU:%.1f CB:%.1f SH:%.1f VX:%.1f GB:%.1f RF:%.1f MN:%.1f FX:%.1f PP:%.1f",
+                              sTot, sCb, sSh, sVx, sGb, sRf, sMn, sFx, sPp);
             }
         }
         vkCmdResetQueryPool(cmd, tsQueryPool_, tsBase, 16);

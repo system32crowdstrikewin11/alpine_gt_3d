@@ -366,8 +366,8 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
             std::snprintf(buf, sizeof(buf), "%dFPS", (int)std::round(hs.fps));
         }
         ax -= (fpsW + 4.0f);
-        pushRect(ax, 47.0f, fpsW, 28.0f, showFgFps ? Vec4{0.02f,0.10f,0.08f,0.90f} : glass, 8.0f, 1.1f, showFgFps ? 0.55f : 0.24f);
-        pushText(ax, 56.0f, 1.1f, buf, showFgFps ? Vec4{0.48f,1.0f,0.78f,1.0f} : cream, true, fpsW);
+        pushButton(ax, 47.0f, fpsW, 28.0f, buf, hs.profilerOpen, UIAction::ToggleProfiler, 0,
+                   showFgFps ? Vec4{0.20f,0.92f,0.72f,0.95f} : cyan);
         const char* rtS = hs.potatoMode ? "POTATO" : (hs.rtMode == 3 ? "RT:PT" : (hs.rtMode == 1 ? "RT:HW" : (hs.rtMode == 2 ? "RT:CS" : "RT:0")));
         char fgS[16];
         if (hs.fgMult >= 2) std::snprintf(fgS, sizeof(fgS), "FG:%dX", hs.fgMult);
@@ -921,11 +921,15 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
         pushText(tx, ty + 11.0f, 1.4f, hs.toast.c_str(), {0.99f,0.92f,0.62f,hs.toastAlpha}, true, tw);
     }
 
-    // Live Mali-G615 GPU Pass Timing Telemetry (SH/GB/RF/MN/FX/PP ms)
-    if (!hs.gpuTiming.empty() && !hs.fullMapOpen && !hs.photoMode) {
-        float tw = 290.0f;
-        pushRect(W - tw - 12.0f, 66.0f, tw, 17.0f, {0.04f, 0.06f, 0.10f, 0.70f}, 5.0f, 0.8f, 0.25f);
-        pushText(W - tw - 8.0f, 70.0f, 0.82f, hs.gpuTiming.c_str(), {0.58f, 0.96f, 0.82f, 0.95f});
+    // Toggleable & Draggable Live CPU + Mali-G615 GPU Pass Timing Bar (Tap FPS pill to show/hide, drag bar to move!)
+    if (hs.profilerOpen && !hs.gpuTiming.empty() && !hs.fullMapOpen && !hs.photoMode) {
+        float tw = 408.0f, th = 22.0f;
+        float px = (hs.profX >= 0.0f) ? clampf(hs.profX, 6.0f, std::max(6.0f, W - tw - 6.0f)) : (W - tw - 12.0f);
+        float py = (hs.profY >= 0.0f) ? clampf(hs.profY, 6.0f, std::max(6.0f, H - th - 6.0f)) : 82.0f;
+        char pBuf[224];
+        std::snprintf(pBuf, sizeof(pBuf), ":: CPU:%.1f %s", hs.cpuMs, hs.gpuTiming.c_str());
+        pushRect(px, py, tw, th, {0.03f, 0.05f, 0.09f, 0.80f}, 6.0f, 0.9f, 0.32f);
+        pushText(px + 6.0f, py + 6.5f, 0.82f, pBuf, {0.58f, 0.96f, 0.82f, 0.96f});
     }
 
     // ---- FULLSCREEN INTERACTIVE SATELLITE MAP & GPS NAVIGATION PICKER ----

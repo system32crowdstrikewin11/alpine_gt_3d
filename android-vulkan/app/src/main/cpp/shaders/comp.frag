@@ -78,8 +78,8 @@ vec3 applyColorGrade(vec3 col, int gradeMode, int todIdx, float wWet) {
     float sat = 1.14;
     float sCurve = 0.24;
 
-    if (todIdx == 0) {         // GOLDEN: warm amber highs, teal alpine shadows
-        shTint = vec3(0.90, 0.98, 1.09); hiTint = vec3(1.08, 1.02, 0.89); sat = 1.16;
+    if (todIdx == 0) {         // GOLDEN: natural golden-hour warmth without clipping bright paint/walls
+        shTint = vec3(0.92, 0.97, 1.06); hiTint = vec3(1.04, 1.01, 0.94); sat = 1.10; lift = vec3(-0.005, -0.004, -0.002);
     } else if (todIdx == 1) {  // ALPINE DAY: crisp cobalt sky, clean alpine punch
         shTint = vec3(0.94, 0.98, 1.06); hiTint = vec3(1.03, 1.02, 0.98); sat = 1.12;
     } else if (todIdx == 2) {  // SUNSET: fiery coral-gold highs, indigo-violet shadows

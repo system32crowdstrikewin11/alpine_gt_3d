@@ -386,7 +386,7 @@ private:
     float tsPeriodNs_ = 0.0f;
     bool tsHasData_[VkContext::kMaxFramesInFlight] = {};
     bool shadowCleared_ = false;
-    char gpuTimingLine_[128] = "";
+    char gpuTimingLine_[192] = "";
 public:
     const char* gpuTimingSummary() const { return gpuTimingLine_; }
 private:

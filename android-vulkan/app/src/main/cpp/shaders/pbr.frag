@@ -388,7 +388,7 @@ void main() {
             vec3 sRel = rel + vec3(sunXZ.x * 0.44, 0.0, sunXZ.y * 0.44);
             float slx = max(abs(dot(sRel, g.uCarRightHalfW.xyz)) - g.uCarRightHalfW.w * 1.04, 0.0);
             float slz = max(abs(dot(sRel, g.uCarFwdClipY.xyz))   - g.uHlPos0HalfL.w * 1.04, 0.0);
-            float castSoft = exp(-(slx * slx * 2.1 + slz * slz * 1.7)) * 0.64 * smoothstep(0.05, 0.25, sunDir.y);
+            float castSoft = exp(-(slx * slx * 2.4 + slz * slz * 1.9)) * 0.74 * smoothstep(0.05, 0.25, sunDir.y);
             contactAO *= mix(1.0, 0.04, clamp(max(coreDark, castSoft), 0.0, 1.0) * hfade);
         }
     }
@@ -396,7 +396,7 @@ void main() {
     if (matMode == 0) {
         vec4 tCol = texture(uAlbedoTex, vUv);
         // Decode sRGB real asphalt/concrete photos into linear HDR space for rich dark contrast
-        albedo = pow(max(tCol.rgb, vec3(1e-6)), vec3(1.55)) * 1.18 * vCol;
+        albedo = pow(max(tCol.rgb, vec3(1e-6)), vec3(1.92)) * 0.88 * vCol;
         float rm = texture(uRoughTex, vUv).r;
         rough = clamp(rm * pc.uFlakeRough.w * 0.86, 0.24, 0.94);
         vec3 nSample = texture(uNormalTex, vUv).xyz * 2.0 - 1.0;
@@ -673,6 +673,9 @@ void main() {
         rough = max(pc.uFlakeRough.w * mix(1.0, 0.78, clamp(ccBoost * 0.7, 0.0, 1.0)), 0.10);
         metal = min(pc.uBaseMetal.w + 0.15, 0.96);
         clearcoat = clamp(ccBoost, 0.0, 1.5);
+        metal = min(metal, 0.24); // SU7_PHOTOREAL_COAT: automotive basecoat (not chrome plastic)
+        rough = max(rough, 0.28);
+        clearcoat *= 0.82;
     } else if (matMode == 3) {
         albedo = pc.uBaseMetal.rgb * vCol;
         if (useTex > 0) {
