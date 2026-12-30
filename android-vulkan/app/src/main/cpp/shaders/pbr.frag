@@ -867,7 +867,7 @@ void main() {
         if (NdotL > 0.0) {
 #ifdef USE_RAY_QUERY
             // Coherent 1-ray HW-RT sun shadow (sharp, noise-free, zero multi-ray Mali register spill)
-            float rtShMaxD = (matMode == 1) ? 28.0 : 62.0;
+            float rtShMaxD = (matMode == 1) ? 18.0 : 42.0;
             if (rtActive > 0.5 && isCubePass < 0.5 && distCam < rtShMaxD) {
                 uint shMask = (matMode == 2 || matMode == 3) ? 0xFDu : 0xFFu;
                 float rtSh = rtTraceShadow(vWPos + N * 0.16, sunDir, 0.06, 75.0, shMask);

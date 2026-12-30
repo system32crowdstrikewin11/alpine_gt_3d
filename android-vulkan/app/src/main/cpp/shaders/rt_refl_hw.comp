@@ -239,15 +239,8 @@ vec3 shadeHit(int instId, int primId, vec2 bary, mat4x3 o2w, mat4x3 w2o, vec3 hi
 
     float NdotL = max(dot(N, sunDir), 0.0);
     float lit = 1.0;
-    if (allowShadow && NdotL > 0.01 && hitT < 130.0) {
-        vec3 sUp = abs(sunDir.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-        vec3 sT = normalize(cross(sUp, sunDir));
-        vec3 sB = cross(sunDir, sT);
-        float aS = ignHash(vec2(gl_GlobalInvocationID.xy) + hitPos.xz) * 6.2831853;
-        float rS = mix(0.024, 0.048, smoothstep(0.45, 0.08, sunDir.y));
-        vec3 offDir = (sT * cos(aS) + sB * sin(aS)) * rS;
-        lit = 0.5 * (rtTraceShadow(hitPos + N * 0.09, normalize(sunDir + offDir), 180.0, mask)
-                   + rtTraceShadow(hitPos + N * 0.09, normalize(sunDir - offDir), 180.0, mask));
+    if (allowShadow && NdotL > 0.01 && hitT < 70.0) {
+        lit = rtTraceShadow(hitPos + N * 0.09, sunDir, 90.0, mask);
     } else if (NdotL <= 0.01) {
         lit = 0.0;
     } else {
@@ -322,7 +315,7 @@ void main() {
     float carLz = abs(dot(relCar.xz, g.uCarFwdClipY.xz));
     bool isPlayerCarPx = (carLx < g.uCarRightHalfW.w + 0.14 && carLz < g.uHlPos0HalfL.w + 0.16 && relCar.y > -0.10 && relCar.y < 1.90);
     uint mask = isPlayerCarPx ? 0xFDu : 0xFFu;
-    float maxDist = (reflMask > 0.55) ? 460.0 : 185.0;
+    float maxDist = (reflMask > 0.65) ? 220.0 : 110.0;
 
     vec3 sunDir = normalize(g.uSunDirInt.xyz);
     vec3 sunCol = g.uSunColorExp.rgb;
@@ -350,14 +343,14 @@ void main() {
         vec3 hitPos = origin + R * hitT;
         vec3 hitN;
         float mirrorFlag;
-        reflCol = shadeHit(instId, primId, bary, o2w, w2o, hitPos, R, hitT, mask, reflMask > 0.35, hitN, mirrorFlag);
+        reflCol = shadeHit(instId, primId, bary, o2w, w2o, hitPos, R, hitT, mask, reflMask > 0.58, hitN, mirrorFlag);
 
         // TRUE 2ND BOUNCE on Mirror Plaza chrome/glass, car glass, and close glossy vehicles!
-        if (mirrorFlag > 0.5 && reflMask > 0.55 && hitT < 120.0) {
+        if (mirrorFlag > 0.85 && reflMask > 0.80 && hitT < 55.0) {
             vec3 R2 = normalize(reflect(R, hitN));
             vec3 o2 = hitPos + hitN * 0.10;
             rayQueryEXT rq2;
-            rayQueryInitializeEXT(rq2, uTLAS, gl_RayFlagsOpaqueEXT, mask, o2, 0.09, R2, 260.0);
+            rayQueryInitializeEXT(rq2, uTLAS, gl_RayFlagsOpaqueEXT, mask, o2, 0.09, R2, 130.0);
             while (rayQueryProceedEXT(rq2)) {}
             vec3 b2Col;
             if (rayQueryGetIntersectionTypeEXT(rq2, true) == gl_RayQueryCommittedIntersectionNoneEXT) {

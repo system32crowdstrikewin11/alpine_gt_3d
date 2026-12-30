@@ -55,39 +55,14 @@ float ignHash(vec2 fc) {
     return fract(52.9829189 * fract(dot(fc, vec2(0.06711056, 0.00583715))));
 }
 
-vec3 agxDefaultContrastApprox(vec3 x) {
-    vec3 x2 = x * x;
-    vec3 x4 = x2 * x2;
-    return + 15.5     * x4 * x2
-           - 40.14    * x4 * x
-           + 31.96    * x4
-           - 6.868    * x2 * x
-           + 0.4298   * x2
-           + 0.1191   * x
-           - 0.00232;
-}
-
-// True LUT-free AgX Filmic Tone Mapper (graceful cinematic highlight roll-off without neon yellow/red clipping!)
-vec3 acesToneMap(vec3 val) {
-    const mat3 agx_mat = mat3(
-        0.842479062253094, 0.0423282422610123, 0.0423756549057051,
-        0.0784335999999992, 0.878468636469772, 0.0784336,
-        0.0792237451477643, 0.0791661274605434, 0.879142973793104);
-    const mat3 agx_mat_inv = mat3(
-        1.19687900512017, -0.0528968517574562, -0.0529716355144438,
-        -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
-        -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
-    const float min_ev = -12.47393;
-    const float max_ev =  4.026069;
-    vec3 v = max(agx_mat * max(val, vec3(0.0)), vec3(1e-10));
-    v = clamp((log2(v) - min_ev) / (max_ev - min_ev), 0.0, 1.0);
-    v = agxDefaultContrastApprox(v);
-    v = clamp(agx_mat_inv * v, 0.0, 1.0);
-    // Punchy photographic look in AgX display space, then decode back to linear for downstream grade + sRGB out
-    float luma = dot(v, vec3(0.2126, 0.7152, 0.0722));
-    v = pow(max(v, vec3(1e-6)), vec3(1.10));
-    v = clamp(mix(vec3(luma), v, 1.12), 0.0, 1.0);
-    return pow(max(v, vec3(1e-6)), vec3(2.2));
+// Deep-contrast Filmic ACES with smooth highlight desaturation (rich blacks, zero milky wash, no neon yellow clip)
+vec3 acesToneMap(vec3 x) {
+    x = max(x, vec3(0.0));
+    float luma = dot(x, vec3(0.2126, 0.7152, 0.0722));
+    // Gently desaturate only bright HDR highlights (>1.15) like a cinema sensor while keeping shadows/mids rich
+    float hiDesat = smoothstep(1.15, 5.5, luma) * 0.38;
+    x = mix(x, vec3(luma), hiDesat);
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
 vec3 applyColorGrade(vec3 col, int gradeMode, int todIdx, float wWet) {
