@@ -213,31 +213,8 @@ void main() {
     float NdotV = max(dot(N, V), 0.001);
     float shadow = 1.0;
     if (g.uCustomGfxParams.y > 0.5) {
-#ifdef USE_RAY_QUERY
-        if (g.uRtParams.x > 0.5 && g.uRtParams.z > 0.5 && isCubePass < 0.5 && distCam < 95.0) {
-            vec3 upS = abs(sunDir.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-            vec3 Ts = normalize(cross(upS, sunDir));
-            vec3 Bs = cross(sunDir, Ts);
-            float diskR = mix(0.022, 0.038, smoothstep(0.45, 0.08, sunDir.y));
-            float sumSh = 0.0;
-            int nTaps = (g.uRtParams.z > 1.5) ? 6 : 4;
-            for (int ti = 0; ti < 6; ++ti) {
-                if (ti >= nTaps) break;
-                float r = sqrt((float(ti) + 0.5) / float(nTaps)) * diskR;
-                float a = float(ti) * 2.39996323;
-                vec3 jDir = normalize(sunDir + (Ts * cos(a) + Bs * sin(a)) * r);
-                rayQueryEXT rq;
-                rayQueryInitializeEXT(rq, uTLAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFFu, vWPos + N * 0.22, 0.08, jDir, 160.0);
-                while (rayQueryProceedEXT(rq)) {}
-                sumSh += (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) ? 1.0 : 0.0;
-            }
-            shadow = smoothstep(0.0, 1.0, sumSh / float(nTaps));
-        } else {
-            shadow = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, g.uInvScreenFlags.z);
-        }
-#else
+        // Foliage/grass uses fast shadow map PCF (trees still cast HW-RT shadows onto road/car via uTLAS)
         shadow = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, g.uInvScreenFlags.z);
-#endif
     }
     vec3 sunRad = sunColor * sunInt * smoothstep(-0.04, 0.06, sunDir.y);
 

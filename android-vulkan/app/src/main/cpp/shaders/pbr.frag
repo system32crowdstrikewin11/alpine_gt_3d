@@ -795,14 +795,7 @@ void main() {
             refl = mix(refl, texture(uPlanarRefl, clamp(ruv, 0.002, 0.998)).rgb, edge);
         }
         // 2) Hardware Ray Query RT reflection across trees, viaduct, Mirror Plaza, car & moving traffic!
-#ifdef USE_RAY_QUERY
-        if (rtActive > 0.5 && isCubePass < 0.5 && wDet > 0.35) {
-            vec3 rtCol = rtTraceReflection(vWPos + vec3(0.0, 0.08, 0.0), R, 0.04, true,
-                sunDir, sunColor, sunInt, zenith, horizon, ground, skyAmb, fogColor, fogDens, isCubePass);
-            float rtBlend = (usePlanar > 0.5) ? 0.55 : 0.92;
-            refl = mix(refl, rtCol, rtBlend);
-        }
-#endif
+        // Water uses half-res planar reflections + envCube; keep heavy HW-RT reflection traversal in compute (rt_refl_hw.comp)
 
         // Beer-Lambert optical absorption (shallow turquoise -> glacial sapphire deep!)
         vec2 lakeRel = (vWPos.xz - vec2(-135.0, 365.0)) / vec2(250.0, 195.0);
@@ -853,11 +846,15 @@ void main() {
         shadow = 0.0;
         if (NdotL > 0.0) {
 #ifdef USE_RAY_QUERY
-            if (rtActive > 0.5 && isCubePass < 0.5 && distCam < 130.0) {
-                float rtSh = rtTraceSoftSunShadow(vWPos, N, sunDir, matMode == 2 || matMode == 3);
-                if (distCam > 96.0) {
+            // Coherent 1-ray HW-RT sun shadow (sharp, noise-free, zero multi-ray Mali register spill)
+            float rtShMaxD = (matMode == 1) ? 28.0 : 62.0;
+            if (rtActive > 0.5 && isCubePass < 0.5 && distCam < rtShMaxD) {
+                uint shMask = (matMode == 2 || matMode == 3) ? 0xFDu : 0xFFu;
+                float rtSh = rtTraceShadow(vWPos + N * 0.16, sunDir, 0.06, 75.0, shMask);
+                float fadeStart = rtShMaxD - 14.0;
+                if (distCam > fadeStart) {
                     float pcfSh = computeShadowPCF(vWPos, N, sunDir, NdotL, distCam, isCubePass, shadowTexel);
-                    shadow = mix(rtSh, pcfSh, smoothstep(96.0, 130.0, distCam));
+                    shadow = mix(rtSh, pcfSh, smoothstep(fadeStart, rtShMaxD, distCam));
                 } else {
                     shadow = rtSh;
                 }
@@ -973,12 +970,7 @@ void main() {
     }
 
     float rtAo = 1.0;
-#ifdef USE_RAY_QUERY
-    bool isMirrorSurf = (matMode == 3 && metal > 0.85 && rough < 0.09);
-    if (rtActive > 0.5 && isCubePass < 0.5 && distCam < 34.0 && matMode != 2 && !isMirrorSurf) {
-        rtAo = rtTraceAO(vWPos, N, matMode == 3);
-    }
-#endif
+    // AO handled by SSAO + VXGI + baked lightmap + contact AO (avoids divergent inline RT-AO rays on Mali)
     // Single-tap denoised full-coverage true world-space HW-RT / CS-RT / 2-Bounce PT reflections + PT indirect diffuse GI!
     if (g.uRtExtra.x > 0.5 && isCubePass < 0.5 && matMode != 1) {
         vec4 rtR = texture(uRtReflTex, suv);
