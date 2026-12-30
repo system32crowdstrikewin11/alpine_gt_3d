@@ -10,6 +10,7 @@
     <queries>
         <package android:name="com.miui.securitycenter" />
         <package android:name="com.android.settings" />
+        <package android:name="moe.shizuku.privileged.api" />
         <intent>
             <action android:name="miui.intent.action.APP_PERM_EDITOR" />
         </intent>
@@ -32,6 +33,7 @@
 
     <!-- Zero-server LAN & Wi-Fi Direct P2P multiplayer permissions -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
@@ -61,5 +63,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="com.apexpass.engine.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>

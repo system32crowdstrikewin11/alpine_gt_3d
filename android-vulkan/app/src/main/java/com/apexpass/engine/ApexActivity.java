@@ -46,11 +46,13 @@ public class ApexActivity extends NativeActivity {
     private ApexP2pBridge p2pBridge;
     private boolean netDialogShowing = false;
     private boolean openedSettingsForNet = false;
+    private boolean shizukuAutoTried = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         sInstance = this;
         super.onCreate(savedInstanceState);
+        ApexShizukuBridge.init(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -98,6 +100,7 @@ public class ApexActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
+        ApexShizukuBridge.destroy();
         if (p2pBridge != null) p2pBridge.destroy();
         super.onDestroy();
     }
@@ -261,12 +264,70 @@ public class ApexActivity extends NativeActivity {
         }
     }
 
+    private void tryGrantNetworkViaShizuku(final boolean silentAuto, final boolean fallbackToDialogOnFail) {
+        if (isFinishing() || isDestroyed()) return;
+        if (!silentAuto) {
+            runOnUiThread(() -> Toast.makeText(ApexActivity.this, "Requesting Shizuku to unlock Internet access...", Toast.LENGTH_SHORT).show());
+        }
+        ApexShizukuBridge.grantSelfNetworkAccess(this, !silentAuto, (executed, permDenied, detail) -> {
+            final boolean sockNow = probeUdpSocketAllowed();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                applyImmersiveFullscreen();
+                if (sockNow) {
+                    Toast.makeText(ApexActivity.this, "Internet & multiplayer access granted via Shizuku!", Toast.LENGTH_SHORT).show();
+                    nativeOnP2pStatus("NETWORK READY");
+                } else if (executed) {
+                    // Android kernel attaches AID_INET group on process start; offer 1-tap relaunch if still blocked
+                    showShizukuRestartDialog();
+                } else if (permDenied) {
+                    Toast.makeText(ApexActivity.this, "Shizuku denied — opening network settings.", Toast.LENGTH_SHORT).show();
+                    if (fallbackToDialogOnFail) showNetworkPermissionDialog(true, true);
+                } else if (fallbackToDialogOnFail) {
+                    showNetworkPermissionDialog(!silentAuto, true);
+                }
+            });
+        });
+    }
+
+    private void showShizukuRestartDialog() {
+        if (isFinishing() || isDestroyed() || netDialogShowing) return;
+        netDialogShowing = true;
+        try {
+            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Internet Granted via Shizuku")
+                .setMessage("Shizuku granted INTERNET & cleared network restrictions for APEX PASS.\n\nAndroid requires a quick relaunch so this process receives the updated network group.")
+                .setCancelable(true)
+                .setPositiveButton("Restart Now", (d, w) -> {
+                    netDialogShowing = false;
+                    Toast.makeText(ApexActivity.this, "Restarting APEX PASS...", Toast.LENGTH_SHORT).show();
+                    ApexShizukuBridge.restartSelfViaShizuku(ApexActivity.this);
+                })
+                .setNegativeButton("Later", (d, w) -> {
+                    netDialogShowing = false;
+                    applyImmersiveFullscreen();
+                })
+                .setOnCancelListener(d -> {
+                    netDialogShowing = false;
+                    applyImmersiveFullscreen();
+                })
+                .show();
+        } catch (Throwable ignored) {
+            netDialogShowing = false;
+        }
+    }
+
     private void checkNetworkPermissionsAsync(final boolean forceShow) {
         if (isFinishing() || isDestroyed()) return;
         new Thread(() -> {
             final boolean sockOk = probeUdpSocketAllowed();
             final boolean wifiOk = (p2pBridge != null && p2pBridge.hasWifiDirectPerm());
             if (sockOk && wifiOk) return;
+            if (!sockOk && !shizukuAutoTried && ApexShizukuBridge.isBinderAlive() && ApexShizukuBridge.isPermissionGranted()) {
+                shizukuAutoTried = true;
+                tryGrantNetworkViaShizuku(true, true);
+                return;
+            }
             runOnUiThread(() -> showNetworkPermissionDialog(forceShow, !sockOk));
         }).start();
     }
@@ -398,11 +459,14 @@ public class ApexActivity extends NativeActivity {
         if (!forceShow && !netBlocked && prefs.getBoolean(KEY_NET_DISMISSED, false)) return;
 
         final boolean needWifiPerm = (p2pBridge != null && !p2pBridge.hasWifiDirectPerm());
+        final boolean shizukuReady = ApexShizukuBridge.isBinderAlive();
         final String title = netBlocked ? "Allow Internet & Network Access" : "Allow Multiplayer Access";
         final String msg = netBlocked
-            ? "This ROM is blocking socket/network access for APEX PASS (often a hidden firewall toggle or an upgrade over v1.6.0).\n\nTap \"Allow\" to open the direct Network/Firewall activity, or \"Permissions\" to jump straight to App Permissions. Android forbids apps from granting install-time INTERNET silently."
+            ? (shizukuReady
+                ? "This ROM is blocking socket/network access for APEX PASS.\n\nShizuku is detected! Tap \"Grant via Shizuku\" to automatically unlock Internet & firewall permissions, or \"Settings\" to open Network/Firewall settings manually."
+                : "This ROM is blocking socket/network access for APEX PASS (often a hidden firewall toggle).\n\nTap \"Allow\" to open Network/Firewall settings, or start Shizuku and tap \"Shizuku / Perms\" to auto-grant Internet access.")
             : "Allow Nearby Wi-Fi Devices so LAN and Wi-Fi Direct P2P multiplayer can discover and connect to friends without a server.";
-        final String posLabel = "Allow";
+        final String posLabel = (netBlocked && shizukuReady) ? "Grant via Shizuku" : "Allow";
 
         netDialogShowing = true;
         try {
@@ -414,8 +478,12 @@ public class ApexActivity extends NativeActivity {
                     netDialogShowing = false;
                     prefs.edit().putBoolean(KEY_NET_DISMISSED, false).apply();
                     if (netBlocked) {
-                        openedSettingsForNet = true;
-                        openDirectNetworkAccessSettings(false);
+                        if (ApexShizukuBridge.isBinderAlive()) {
+                            tryGrantNetworkViaShizuku(false, false);
+                        } else {
+                            openedSettingsForNet = true;
+                            openDirectNetworkAccessSettings(false);
+                        }
                     } else if (needWifiPerm) {
                         String perm = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                             ? Manifest.permission.NEARBY_WIFI_DEVICES
@@ -437,11 +505,15 @@ public class ApexActivity extends NativeActivity {
                 });
 
             if (netBlocked) {
-                builder.setNeutralButton("Permissions", (dialog, which) -> {
+                builder.setNeutralButton(shizukuReady ? "Settings" : "Shizuku / Perms", (dialog, which) -> {
                     netDialogShowing = false;
                     prefs.edit().putBoolean(KEY_NET_DISMISSED, false).apply();
-                    openedSettingsForNet = true;
-                    openDirectNetworkAccessSettings(true);
+                    if (!shizukuReady && ApexShizukuBridge.isBinderAlive()) {
+                        tryGrantNetworkViaShizuku(false, false);
+                    } else {
+                        openedSettingsForNet = true;
+                        openDirectNetworkAccessSettings(!shizukuReady);
+                    }
                     applyImmersiveFullscreen();
                 });
             }
@@ -457,7 +529,11 @@ public class ApexActivity extends NativeActivity {
         if (act == null) return;
         act.runOnUiThread(() -> {
             if (netBlocked) {
-                act.showNetworkPermissionDialog(true, true);
+                if (ApexShizukuBridge.isBinderAlive() && ApexShizukuBridge.isPermissionGranted()) {
+                    act.tryGrantNetworkViaShizuku(false, true);
+                } else {
+                    act.showNetworkPermissionDialog(true, true);
+                }
             } else {
                 act.checkNetworkPermissionsAsync(true);
             }

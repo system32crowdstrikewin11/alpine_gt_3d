@@ -48,13 +48,50 @@ echo "[3/6] Compiling Android resources with aapt2..."
   -o "${WORK}/base.apk" \
   "${WORK}/res_compiled.zip"
 
-echo "[4/6] Compiling Java sources -> classes.dex..."
-javac -source 11 -target 11 -cp "${PLATFORM_JAR}" \
+echo "[4/6] Fetching Shizuku API 13.1.5 libs & compiling Java sources -> classes.dex..."
+SHIZUKU_CACHE="${ROOT_DIR}/build/deps/shizuku"
+mkdir -p "${SHIZUKU_CACHE}"
+
+fetch_dep_jar() {
+  local name="$1" url="$2" kind="$3"
+  local jar="${SHIZUKU_CACHE}/${name}.jar"
+  if [[ ! -s "${jar}" ]] || ! unzip -tq "${jar}" >/dev/null 2>&1; then
+    echo "  Fetching ${name} (${kind})..."
+    if [[ "${kind}" == "aar" ]]; then
+      local aar="${SHIZUKU_CACHE}/${name}.aar"
+      curl -fsSL --retry 3 "${url}" -o "${aar}"
+      unzip -p "${aar}" classes.jar > "${jar}"
+      rm -f "${aar}"
+    else
+      curl -fsSL --retry 3 "${url}" -o "${jar}"
+    fi
+    unzip -tq "${jar}" >/dev/null
+  fi
+}
+
+fetch_dep_jar "shizuku-aidl-13.1.5"     "https://repo1.maven.org/maven2/dev/rikka/shizuku/aidl/13.1.5/aidl-13.1.5.aar" "aar"
+fetch_dep_jar "shizuku-shared-13.1.5"   "https://repo1.maven.org/maven2/dev/rikka/shizuku/shared/13.1.5/shared-13.1.5.aar" "aar"
+fetch_dep_jar "shizuku-api-13.1.5"      "https://repo1.maven.org/maven2/dev/rikka/shizuku/api/13.1.5/api-13.1.5.aar" "aar"
+fetch_dep_jar "shizuku-provider-13.1.5" "https://repo1.maven.org/maven2/dev/rikka/shizuku/provider/13.1.5/provider-13.1.5.aar" "aar"
+fetch_dep_jar "androidx-annotation-1.5.0" "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation/1.5.0/annotation-1.5.0.jar" "jar"
+
+SHIZUKU_JARS=(
+  "${SHIZUKU_CACHE}/shizuku-aidl-13.1.5.jar"
+  "${SHIZUKU_CACHE}/shizuku-shared-13.1.5.jar"
+  "${SHIZUKU_CACHE}/shizuku-api-13.1.5.jar"
+  "${SHIZUKU_CACHE}/shizuku-provider-13.1.5.jar"
+  "${SHIZUKU_CACHE}/androidx-annotation-1.5.0.jar"
+)
+SHIZUKU_CP="$(IFS=:; echo "${SHIZUKU_JARS[*]}")"
+
+javac -source 11 -target 11 -cp "${PLATFORM_JAR}:${SHIZUKU_CP}" \
   -d "${WORK}/classes" \
   "${APP_DIR}/src/main/java/com/apexpass/engine/"*.java \
   "${WORK}/gen/com/apexpass/engine/R.java"
+
+mapfile -t COMPILED_CLASSES < <(find "${WORK}/classes" -type f -name '*.class' | sort)
 "${BUILD_TOOLS}/d8" --lib "${PLATFORM_JAR}" --min-api 26 --output "${WORK}/dex" \
-  "${WORK}/classes/com/apexpass/engine/"*.class
+  "${COMPILED_CLASSES[@]}" "${SHIZUKU_JARS[@]}" 
 
 echo "[5/6] Packaging native library & DEX into APK + zipalign..."
 cp "${WORK}/base.apk" "${WORK}/unaligned.apk"
