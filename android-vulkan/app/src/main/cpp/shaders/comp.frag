@@ -155,11 +155,11 @@ void main() {
         vel += cen * (radStr * 0.025 + bo * 0.012) * mbStr * smoothstep(0.16, 0.70, d);
         float vLen = length(vel);
         if (vLen > 0.044) vel *= (0.044 / vLen);
-        if (vLen > 0.00045) {
+        if (vLen > 0.0012) {
             float jit = ignHash(gl_FragCoord.xy) - 0.5;
             vec3 acc = scene;
             float wSum = 1.0;
-            const int kTaps = 8;
+            const int kTaps = 5;
             for (int i = 0; i < kTaps; ++i) {
                 float t = ((float(i) + 0.5 + jit * 0.75) / float(kTaps)) * 2.0 - 1.0;
                 vec2 suv = clamp(vUv + vel * t, vec2(0.001), vec2(0.999));

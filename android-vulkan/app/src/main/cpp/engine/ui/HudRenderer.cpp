@@ -923,7 +923,7 @@ void HudRenderer::build(float realW, float realH, HudSnapshot& hs, const CarStat
 
     // Toggleable & Draggable Live CPU + Mali-G615 GPU Pass Timing Bar (Tap FPS pill to show/hide, drag bar to move!)
     if (hs.profilerOpen && !hs.gpuTiming.empty() && !hs.fullMapOpen && !hs.photoMode) {
-        float tw = 408.0f, th = 22.0f;
+        float tw = 446.0f, th = 22.0f;
         float px = (hs.profX >= 0.0f) ? clampf(hs.profX, 6.0f, std::max(6.0f, W - tw - 6.0f)) : (W - tw - 12.0f);
         float py = (hs.profY >= 0.0f) ? clampf(hs.profY, 6.0f, std::max(6.0f, H - th - 6.0f)) : 82.0f;
         char pBuf[224];

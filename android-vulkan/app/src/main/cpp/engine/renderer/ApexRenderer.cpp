@@ -1894,13 +1894,13 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     };
     if (tsQueryPool_) {
         if (tsHasData_[vk.frameIdx]) {
-            uint64_t qRes[9]{};
-            if (vkGetQueryPoolResults(vk.device, tsQueryPool_, tsBase, 9, sizeof(qRes), qRes, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            uint64_t qRes[10]{};
+            if (vkGetQueryPoolResults(vk.device, tsQueryPool_, tsBase, 10, sizeof(qRes), qRes, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
                 auto ms = [&](int a, int b) -> float {
                     return (qRes[b] >= qRes[a]) ? (float)((double)(qRes[b] - qRes[a]) * (double)tsPeriodNs_ * 1e-6) : 0.0f;
                 };
-                static float sTot = 0, sCb = 0, sSh = 0, sVx = 0, sGb = 0, sRf = 0, sMn = 0, sFx = 0, sPp = 0;
-                sTot = sTot * 0.85f + ms(0, 8) * 0.15f;
+                static float sTot = 0, sCb = 0, sSh = 0, sVx = 0, sGb = 0, sRf = 0, sMn = 0, sFx = 0, sPp = 0, sCm = 0;
+                sTot = sTot * 0.85f + ms(0, 9) * 0.15f;
                 sCb  = sCb  * 0.85f + ms(0, 1) * 0.15f;
                 sSh  = sSh  * 0.85f + ms(1, 2) * 0.15f;
                 sVx  = sVx  * 0.85f + ms(2, 3) * 0.15f;
@@ -1909,9 +1909,10 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
                 sMn  = sMn  * 0.85f + ms(5, 6) * 0.15f;
                 sFx  = sFx  * 0.85f + ms(6, 7) * 0.15f;
                 sPp  = sPp  * 0.85f + ms(7, 8) * 0.15f;
+                sCm  = sCm  * 0.85f + ms(8, 9) * 0.15f;
                 std::snprintf(gpuTimingLine_, sizeof(gpuTimingLine_),
-                              "GPU:%.1f CB:%.1f SH:%.1f VX:%.1f GB:%.1f RF:%.1f MN:%.1f FX:%.1f PP:%.1f",
-                              sTot, sCb, sSh, sVx, sGb, sRf, sMn, sFx, sPp);
+                              "GPU:%.1f CB:%.1f SH:%.1f VX:%.1f GB:%.1f RF:%.1f MN:%.1f FX:%.1f PP:%.1f CM:%.1f",
+                              sTot, sCb, sSh, sVx, sGb, sRf, sMn, sFx, sPp, sCm);
             }
         }
         vkCmdResetQueryPool(cmd, tsQueryPool_, tsBase, 16);
@@ -2570,12 +2571,13 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     }
 
     tsMark(8);
-    if (tsQueryPool_) tsHasData_[vk.frameIdx] = true;
     prevUnjitVP_ = vpUnjit;
     Mat4::invert(vpUnjit, prevInvUnjitVP_);
     prevJitNdc_ = jitNdc;
     prevCarPos_ = {car.x + cy*offX + sy*offZ, car.y, car.z - sy*offX + cy*offZ};
     prevValid_ = true;
+    tsMark(9);
+    if (tsQueryPool_) tsHasData_[vk.frameIdx] = true;
 }
 
 void ApexRenderer::destroy(VkContext& vk) {

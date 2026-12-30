@@ -78,29 +78,37 @@ void ThreadPool::parallelFor(size_t count, size_t minGrain, const std::function<
         return;
     }
     size_t chunk = (count + maxChunks - 1) / maxChunks;
-    std::atomic<size_t> remaining{maxChunks - 1};
-    std::mutex doneMtx;
-    std::condition_variable doneCv;
+    struct ParallelSync {
+        std::mutex mtx;
+        std::condition_variable cv;
+        size_t remaining = 0;
+    };
+    auto sync = std::make_shared<ParallelSync>();
+    sync->remaining = maxChunks - 1;
 
     for (size_t c = 1; c < maxChunks; ++c) {
         size_t begin = c * chunk;
         size_t end = std::min(begin + chunk, count);
         if (begin >= end) {
-            remaining.fetch_sub(1, std::memory_order_acq_rel);
+            std::lock_guard<std::mutex> lk(sync->mtx);
+            if (sync->remaining > 0) --sync->remaining;
             continue;
         }
-        enqueue([begin, end, &fn, &remaining, &doneMtx, &doneCv]() {
+        enqueue([begin, end, &fn, sync]() {
             fn(begin, end);
-            if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                std::lock_guard<std::mutex> lk(doneMtx);
-                doneCv.notify_one();
+            bool done = false;
+            {
+                std::lock_guard<std::mutex> lk(sync->mtx);
+                if (sync->remaining > 0) --sync->remaining;
+                done = (sync->remaining == 0);
             }
+            if (done) sync->cv.notify_one();
         });
     }
     fn(0, std::min(chunk, count));
-    if (remaining.load(std::memory_order_acquire) > 0) {
-        std::unique_lock<std::mutex> lk(doneMtx);
-        doneCv.wait(lk, [&remaining]() { return remaining.load(std::memory_order_acquire) == 0; });
+    {
+        std::unique_lock<std::mutex> lk(sync->mtx);
+        sync->cv.wait(lk, [&sync]() { return sync->remaining == 0; });
     }
 }
 
