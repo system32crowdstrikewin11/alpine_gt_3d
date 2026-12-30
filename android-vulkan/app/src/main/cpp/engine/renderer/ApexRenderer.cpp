@@ -1318,7 +1318,7 @@ void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const
             }
             if (it.role == 5) push(mm, 5, {1,0.97f,0.9f}, 0, {0,0,0}, 0.1f, {hlBoost, 0.95f*hlBoost, 0.82f*hlBoost}, 0);
             else if (it.role == 6) push(mm, 5, {0.82f,0.015f,0.012f}, 0, {0,0,0}, 0.16f, {tlBoost, 0.022f*tlBoost, 0.014f*tlBoost}, 0);
-            else if (it.role == 1) { if (skipGlass) return; push(mm, 3, {0.010f,0.014f,0.020f}, 0.04f, {0,0,0}, 0.045f, {0,0,0}, 0.92f); }
+            else if (it.role == 1) { if (skipGlass) return; push(mm, 3, {0.008f,0.010f,0.015f}, 0.06f, {0,0,0}, 0.035f, {0,0,0}, 0.95f); }
             else if (it.role == 3) push(mm, 3, {0.85f,0.87f,0.90f}, 0.96f, {0,0,0}, 0.14f, {0,0,0}, 0.35f);
             else if (it.role == 2) push(mm, 3, {0.034f,0.037f,0.042f}, 0.08f, {0,0,0}, 0.35f, {0,0,0}, 0.28f);
             else if (fit.useSwatchPaint) push(mm, 2, paint.base, paint.metal, paint.flake, paint.rough, {0,0,0}, 1.0f);
@@ -1337,17 +1337,17 @@ void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const
     }
 
     push(matCar, 2, paint.base, paint.metal, paint.flake, paint.rough, {0,0,0}, gbufOrShadow ? 0.92f : 1.0f); bindAndDrawMesh(cmd, cm.body);
-    if (!gbufOrShadow && cm.cabin.indexCount > 0) {
+    if (skipGlass && !gbufOrShadow && cm.cabin.indexCount > 0) {
         push(matCar, 3, {0.055f,0.058f,0.066f}, 0.05f, {0,0,0}, 0.86f, {0,0,0}, 0.0f);
         bindAndDrawMesh(cmd, cm.cabin);
     }
-    if (!gbufOrShadow && cm.steerWheel.indexCount > 0) {
+    if (skipGlass && !gbufOrShadow && cm.steerWheel.indexCount > 0) {
         Mat4 mSw = Mat4::mul(matCar, Mat4::fromPosYawPitchRoll(0.390f, 0.775f, 0.347f, 0.0f, 0.30f, -car.steer * 2.4f));
         push(mSw, 3, {0.10f,0.11f,0.12f}, 0.18f, {0,0,0}, 0.38f, {0,0,0}, 0.25f);
         bindAndDrawMesh(cmd, cm.steerWheel);
     }
     if (!skipGlass) {
-        push(matCar, 3, {0.010f,0.014f,0.020f}, 0.04f, {0,0,0}, 0.045f, {0,0,0}, gbufOrShadow ? 0.90f : 0.92f);
+        push(matCar, 3, {0.008f,0.010f,0.015f}, 0.06f, {0,0,0}, 0.035f, {0,0,0}, gbufOrShadow ? 0.92f : 0.95f);
         bindAndDrawMesh(cmd, cm.glass);
     }
     push(matCar, 3, {0.034f,0.037f,0.042f}, 0.08f, {0,0,0}, 0.34f, {0,0,0}, gbufOrShadow ? 0.18f : 0.28f); bindAndDrawMesh(cmd, cm.trim);
@@ -1522,7 +1522,7 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
         VkDescriptorSet rtDs = rt_.descriptorSet(frameIdx);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr, 2, 1, &rtDs, 0, nullptr);
     }
-    const bool seeThroughPlayerGlass = (!isCube && !isRefl && pipeCarGlass_ != VK_NULL_HANDLE);
+    const bool seeThroughPlayerGlass = false; // Opaque dark-tinted privacy glass (matches SU7 Ultra)
     if (!isCube) recordDrawCar(cmd, plPbr, cm, customCar, fit, car, rs, rs.paintIdx, matCar, false, seeThroughPlayerGlass);
     // Render active character seated inside the racing cabin when driving (visible through Fresnel glass)
     if (seeThroughPlayerGlass && (!rs.player || !rs.player->active) && !(rs.jet && rs.jet->active)) {
@@ -2310,13 +2310,6 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         bindAndDrawMesh(cmd, world.lakeMesh);
         bindAndDrawMesh(cmd, world.riverMesh);
 
-    // Transparent physical-Fresnel car windows (drawn over dark cabin + seated driver)
-    if (pipeCarGlass_ != VK_NULL_HANDLE) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeCarGlass_);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr_, 0, 1, &dsUboMain_[vk.frameIdx], 0, nullptr);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plPbr_, 1, 1, &dsPbrWhite_, 0, nullptr);
-        recordDrawCarGlass(cmd, plPbr_, cm, customCar, car, matCar);
-    }
     }
 
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plFx_, 0, 1, &dsUboMain_[vk.frameIdx], 0, nullptr);
