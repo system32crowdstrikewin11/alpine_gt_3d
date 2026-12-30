@@ -21,8 +21,9 @@ namespace apex {
 
 namespace {
 constexpr uint32_t kMagic = 0x37585041u; // "APX7"
-constexpr uint8_t  kProtoVer = 1u;
+constexpr uint8_t  kProtoVer = 2u;       // v2: includes vy + yawRate + Ping/Pong RTT
 constexpr const char* kMcastAddr = "239.255.42.99";
+constexpr float kSendIntervalSec = 1.0f / 30.0f; // Steady 30 Hz accumulator
 
 enum PktType : uint8_t {
     PktBeacon = 1,
@@ -31,6 +32,8 @@ enum PktType : uint8_t {
     PktState = 4,
     PktPunch = 5,
     PktBye = 6,
+    PktPing = 7,
+    PktPong = 8,
 };
 
 #pragma pack(push, 1)
@@ -54,16 +57,26 @@ struct BeaconPayload {
 struct StatePayload {
     PktHdr hdr;
     float x, y, z;
-    float vx, vz;
-    float yaw, pitch, roll, steer, wheelSpin;
+    float vx, vy, vz;
+    float yaw, yawRate, pitch, roll, steer, wheelSpin;
     uint8_t paintIdx;
     uint8_t flags; // bit0=boosting, bit1=braking
     uint8_t lap;
     uint8_t pad;
-    float sendTime;
+    double sendTime;
     char name[16];
 };
+
+struct PingPayload {
+    PktHdr hdr;
+    double sendTime;
+};
 #pragma pack(pop)
+
+static double monotonicSec() {
+    using clk = std::chrono::steady_clock;
+    return std::chrono::duration<double>(clk::now().time_since_epoch()).count();
+}
 
 static uint32_t makeRandomId() {
     auto now = std::chrono::high_resolution_clock::now().time_since_epoch().count();
@@ -77,13 +90,23 @@ static float wrapAngleDelta(float target, float curr) {
     return d - kPi;
 }
 
+static float hermite1D(float p0, float v0, float p1, float v1, float t, float span) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    float h00 = 2.0f * t3 - 3.0f * t2 + 1.0f;
+    float h10 = t3 - 2.0f * t2 + t;
+    float h01 = -2.0f * t3 + 3.0f * t2;
+    float h11 = t3 - t2;
+    return h00 * p0 + h10 * (v0 * span) + h01 * p1 + h11 * (v1 * span);
+}
+
 static int scoreIpv4Interface(const std::string& name, const std::string& ip) {
     if (ip.empty() || ip.rfind("127.", 0) == 0 || ip == "0.0.0.0") return -1;
-    if (ip.rfind("192.168.49.", 0) == 0 || name.rfind("p2p", 0) == 0) return 50; // Wi-Fi Direct group!
-    if (name.rfind("swlan", 0) == 0 || name.rfind("ap", 0) == 0 || name.rfind("rndis", 0) == 0) return 40; // Phone hotspot!
-    if (name.rfind("wlan", 0) == 0 || name.rfind("wlp", 0) == 0) return 30; // Same-router Wi-Fi!
+    if (ip.rfind("192.168.49.", 0) == 0 || name.rfind("p2p", 0) == 0) return 50;
+    if (name.rfind("swlan", 0) == 0 || name.rfind("ap", 0) == 0 || name.rfind("rndis", 0) == 0) return 40;
+    if (name.rfind("wlan", 0) == 0 || name.rfind("wlp", 0) == 0) return 30;
     if (name.rfind("eth", 0) == 0 || name.rfind("en", 0) == 0) return 20;
-    if (name.rfind("rmnet", 0) == 0 || name.rfind("ccmni", 0) == 0 || name.rfind("tun", 0) == 0) return 5; // Cellular/VPN last resort
+    if (name.rfind("rmnet", 0) == 0 || name.rfind("ccmni", 0) == 0 || name.rfind("tun", 0) == 0) return 5;
     if (ip.rfind("192.168.", 0) == 0 || ip.rfind("172.", 0) == 0 || ip.rfind("10.", 0) == 0) return 15;
     return 10;
 }
@@ -191,6 +214,12 @@ bool NetSession::openUdpSocket(int& outFd, bool& outIsV6, uint16_t port, bool re
     lastSockErr_ = 0;
     lastSockOp_ = "";
 
+    auto tuneBuffers = [](int fd) {
+        int bufSz = 262144; // 256 KB prevents silent packet drops during Wi-Fi bursts
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufSz, sizeof(bufSz));
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufSz, sizeof(bufSz));
+    };
+
     auto tryV4 = [&](uint16_t p, bool useReuse, bool useBcast, bool useReusePort) -> int {
         int fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (fd < 0) { lastSockErr_ = errno; lastSockOp_ = "SOCK4"; return -1; }
@@ -205,6 +234,7 @@ bool NetSession::openUdpSocket(int& outFd, bool& outIsV6, uint16_t port, bool re
         if (useReusePort) ::setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
 #endif
         if (useBcast) ::setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
+        tuneBuffers(fd);
 
         struct sockaddr_in sa{};
         sa.sin_family = AF_INET;
@@ -237,6 +267,7 @@ bool NetSession::openUdpSocket(int& outFd, bool& outIsV6, uint16_t port, bool re
         ::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof(zero));
         if (useReuse) ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
         if (useBcast) ::setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
+        tuneBuffers(fd);
 
         struct sockaddr_in6 sa6{};
         sa6.sin6_family = AF_INET6;
@@ -251,7 +282,6 @@ bool NetSession::openUdpSocket(int& outFd, bool& outIsV6, uint16_t port, bool re
         return fd;
     };
 
-    // Only set SO_REUSEPORT on multicast discovery listeners (avoids Android kernel/BPF unicast quirks)
     int fd = tryV4(port, reuse, broadcast, joinMulticast);
     if (fd < 0 && port != 0) fd = tryV4(0, reuse, broadcast, false);
     if (fd < 0) fd = tryV4(0, false, false, false);
@@ -263,7 +293,6 @@ bool NetSession::openUdpSocket(int& outFd, bool& outIsV6, uint16_t port, bool re
         return true;
     }
 
-    // Fallback: dual-stack IPv6 socket accepting IPv4-mapped peers (::ffff:a.b.c.d)
     int errV4 = lastSockErr_;
     const char* opV4 = lastSockOp_;
     fd = tryV6Dual(port, reuse, broadcast);
@@ -277,7 +306,6 @@ bool NetSession::openUdpSocket(int& outFd, bool& outIsV6, uint16_t port, bool re
         return true;
     }
 
-    // Keep original IPv4 errno when both fail (usually EACCES/EPERM if network permission is blocked by OS firewall)
     lastSockErr_ = errV4 ? errV4 : lastSockErr_;
     lastSockOp_ = opV4[0] ? opV4 : lastSockOp_;
     APEX_LOGE("NetSession openUdpSocket failed (port=%u op=%s errno=%d '%s')",
@@ -334,11 +362,12 @@ static uint16_t queryBoundPort(int fd, bool isV6) {
 void NetSession::stop() {
     if (gameFd_ >= 0 && mode_ != NetMode::Off) {
         PktHdr bye{kMagic, kProtoVer, PktBye, roomToken_, localId_, ++seq_};
-        for (const auto& p : peers_) {
-            if (!p.active || !p.addrNet || !p.portNet) continue;
-            sendToIPv4(gameFd_, gameV6_, p.addrNet, p.portNet, &bye, sizeof(bye));
-        }
-        if (targetAddrNet_ && targetPortNet_) {
+        if (mode_ == NetMode::LanHost || mode_ == NetMode::P2pHost) {
+            for (const auto& p : peers_) {
+                if (!p.active || !p.addrNet || !p.portNet) continue;
+                sendToIPv4(gameFd_, gameV6_, p.addrNet, p.portNet, &bye, sizeof(bye));
+            }
+        } else if (targetAddrNet_ && targetPortNet_) {
             sendToIPv4(gameFd_, gameV6_, targetAddrNet_, targetPortNet_, &bye, sizeof(bye));
         }
     }
@@ -351,6 +380,9 @@ void NetSession::stop() {
     boundPort_ = 0;
     targetAddrNet_ = 0;
     targetPortNet_ = 0;
+    hasPrevLocal_ = false;
+    localVy_ = 0.0f;
+    localYawRate_ = 0.0f;
     hostIp_.clear();
     inviteCode_.clear();
     status_ = "OFFLINE";
@@ -358,6 +390,8 @@ void NetSession::stop() {
 
 bool NetSession::startLanHost(const std::string& roomName, uint16_t gamePort, const std::string& fallbackIp) {
     stop();
+    startMonoSec_ = monotonicSec();
+    lastMonoSec_ = 0.0;
     localId_ = makeRandomId();
     roomToken_ = (uint16_t)(localId_ & 0xFFFFu);
     roomName_ = roomName.empty() ? "APEX LAN" : roomName.substr(0, 23);
@@ -367,20 +401,23 @@ bool NetSession::startLanHost(const std::string& roomName, uint16_t gamePort, co
         return false;
     }
     boundPort_ = queryBoundPort(gameFd_, gameV6_);
-    // Optional discovery socket for broadcasting beacons
     openUdpSocket(discFd_, discV6_, 0, true, true, false);
     std::string myIp = queryLocalIPv4(fallbackIp);
     hostIp_ = myIp;
     inviteCode_ = encodeInviteCode(myIp, boundPort_, roomToken_);
     mode_ = NetMode::LanHost;
     beaconTimer_ = 0.0f;
+    stateTimer_ = 0.0f;
+    pingTimer_ = 0.5f;
     status_ = "LAN HOST " + myIp + ":" + std::to_string(boundPort_);
-    APEX_LOGI("NetSession LAN Host started on %s:%u (v6=%d code=%s)", myIp.c_str(), (unsigned)boundPort_, gameV6_ ? 1 : 0, inviteCode_.c_str());
+    APEX_LOGI("NetSession v2 LAN Host started on %s:%u (v6=%d code=%s)", myIp.c_str(), (unsigned)boundPort_, gameV6_ ? 1 : 0, inviteCode_.c_str());
     return true;
 }
 
 bool NetSession::startLanScan(uint16_t discPort) {
     stop();
+    startMonoSec_ = monotonicSec();
+    lastMonoSec_ = 0.0;
     localId_ = makeRandomId();
     discPort_ = discPort;
     if (!openUdpSocket(discFd_, discV6_, discPort, true, true, true)) {
@@ -389,7 +426,7 @@ bool NetSession::startLanScan(uint16_t discPort) {
     }
     mode_ = NetMode::LanClient;
     status_ = "SCANNING LAN...";
-    APEX_LOGI("NetSession LAN scanning multicast %s:%u + broadcast (v6=%d)", kMcastAddr, (unsigned)discPort, discV6_ ? 1 : 0);
+    APEX_LOGI("NetSession v2 LAN scanning multicast %s:%u + broadcast (v6=%d)", kMcastAddr, (unsigned)discPort, discV6_ ? 1 : 0);
     return true;
 }
 
@@ -399,6 +436,8 @@ bool NetSession::joinLanRoom(const LanRoom& room) {
 
 bool NetSession::startP2pHost(uint16_t gamePort, const std::string& fallbackIp) {
     stop();
+    startMonoSec_ = monotonicSec();
+    lastMonoSec_ = 0.0;
     localId_ = makeRandomId();
     roomToken_ = (uint16_t)((localId_ >> 8) & 0xFFFFu);
     if (!openUdpSocket(gameFd_, gameV6_, gamePort, true, true, false)) {
@@ -410,8 +449,10 @@ bool NetSession::startP2pHost(uint16_t gamePort, const std::string& fallbackIp) 
     hostIp_ = myIp;
     inviteCode_ = encodeInviteCode(myIp, boundPort_, roomToken_);
     mode_ = NetMode::P2pHost;
+    stateTimer_ = 0.0f;
+    pingTimer_ = 0.5f;
     status_ = "WAIT PEER " + myIp + ":" + std::to_string(boundPort_);
-    APEX_LOGI("NetSession P2P Host ready: %s:%u (v6=%d code=%s)", myIp.c_str(), (unsigned)boundPort_, gameV6_ ? 1 : 0, inviteCode_.c_str());
+    APEX_LOGI("NetSession v2 P2P Host ready: %s:%u (v6=%d code=%s)", myIp.c_str(), (unsigned)boundPort_, gameV6_ ? 1 : 0, inviteCode_.c_str());
     return true;
 }
 
@@ -428,6 +469,8 @@ bool NetSession::connectDirect(const std::string& ip, uint16_t port, uint16_t to
     if (port == 0) return false;
     if (isHost) return startP2pHost(port, fallbackIp);
     stop();
+    startMonoSec_ = monotonicSec();
+    lastMonoSec_ = 0.0;
     localId_ = makeRandomId();
     roomToken_ = token;
     struct in_addr ia{};
@@ -445,8 +488,10 @@ bool NetSession::connectDirect(const std::string& ip, uint16_t port, uint16_t to
     inviteCode_ = encodeInviteCode(queryLocalIPv4(fallbackIp), boundPort_, roomToken_);
     mode_ = NetMode::P2pClient;
     punchTimer_ = 0.0f;
+    stateTimer_ = 0.0f;
+    pingTimer_ = 0.4f;
     status_ = "CONNECTING " + ip;
-    APEX_LOGI("NetSession P2P/Direct connecting -> %s:%u (tok=0x%04X v6=%d)", ip.c_str(), (unsigned)port, (unsigned)token, gameV6_ ? 1 : 0);
+    APEX_LOGI("NetSession v2 P2P/Direct connecting -> %s:%u (tok=0x%04X v6=%d)", ip.c_str(), (unsigned)port, (unsigned)token, gameV6_ ? 1 : 0);
     sendPunch();
     return true;
 }
@@ -460,6 +505,15 @@ int NetSession::totalPlayers() const {
     int n = 1;
     for (const auto& p : peers_) if (p.active) ++n;
     return n;
+}
+
+float NetSession::averagePingMs() const {
+    float sum = 0.0f;
+    int cnt = 0;
+    for (const auto& p : peers_) {
+        if (p.active && p.pingMs > 0.0f) { sum += p.pingMs; ++cnt; }
+    }
+    return cnt > 0 ? (sum / (float)cnt) : 0.0f;
 }
 
 void NetSession::sendBeacon() {
@@ -482,18 +536,34 @@ void NetSession::sendPunch() {
     sendToIPv4(gameFd_, gameV6_, targetAddrNet_, targetPortNet_, &ph, sizeof(ph));
 }
 
-void NetSession::sendState(const CarState& car, int paintIdx, const std::string& playerName) {
+void NetSession::sendPing(double nowSec) {
+    if (gameFd_ < 0) return;
+    PingPayload pp{};
+    pp.hdr = {kMagic, kProtoVer, PktPing, roomToken_, localId_, ++seq_};
+    pp.sendTime = nowSec;
+    if (mode_ == NetMode::LanHost || mode_ == NetMode::P2pHost) {
+        for (const auto& p : peers_) {
+            if (!p.active || !p.addrNet || !p.portNet) continue;
+            sendToIPv4(gameFd_, gameV6_, p.addrNet, p.portNet, &pp, sizeof(pp));
+        }
+    } else if (targetAddrNet_ && targetPortNet_ && isConnected()) {
+        sendToIPv4(gameFd_, gameV6_, targetAddrNet_, targetPortNet_, &pp, sizeof(pp));
+    }
+}
+
+void NetSession::sendState(const CarState& car, int paintIdx, const std::string& playerName, double nowSec) {
     if (gameFd_ < 0) return;
     StatePayload sp{};
     sp.hdr = {kMagic, kProtoVer, PktState, roomToken_, localId_, ++seq_};
     sp.x = car.x; sp.y = car.y; sp.z = car.z;
-    sp.vx = car.vx; sp.vz = car.vz;
-    sp.yaw = car.yaw; sp.pitch = car.pitch; sp.roll = car.roll;
+    sp.vx = car.vx; sp.vy = localVy_; sp.vz = car.vz;
+    sp.yaw = car.yaw; sp.yawRate = localYawRate_;
+    sp.pitch = car.pitch; sp.roll = car.roll;
     sp.steer = car.steer; sp.wheelSpin = car.wheelSpin;
     sp.paintIdx = (uint8_t)std::clamp(paintIdx, 0, 5);
     sp.flags = (uint8_t)((car.boosting ? 1u : 0u) | (car.braking ? 2u : 0u));
     sp.lap = (uint8_t)std::clamp(car.lap, 1, 99);
-    sp.sendTime = clockSec_;
+    sp.sendTime = nowSec;
     std::snprintf(sp.name, sizeof(sp.name), "%s", playerName.empty() ? "APEX" : playerName.c_str());
 
     if (mode_ == NetMode::LanHost || mode_ == NetMode::P2pHost) {
@@ -509,10 +579,11 @@ void NetSession::sendState(const CarState& car, int paintIdx, const std::string&
 void NetSession::recvDiscovery() {
     if (discFd_ < 0 || mode_ != NetMode::LanClient) return;
     uint8_t buf[256];
-    for (int iter = 0; iter < 16; ++iter) {
+    for (int iter = 0; iter < 64; ++iter) {
         uint32_t addrNet = 0; uint16_t portNet = 0;
         ssize_t n = recvFromIPv4(discFd_, buf, sizeof(buf), addrNet, portNet);
-        if (n < (ssize_t)sizeof(BeaconPayload)) break;
+        if (n <= 0) break;
+        if (n < (ssize_t)sizeof(BeaconPayload)) continue;
         const auto* bp = reinterpret_cast<const BeaconPayload*>(buf);
         if (bp->hdr.magic != kMagic || bp->hdr.ver != kProtoVer || bp->hdr.type != PktBeacon) continue;
         if (bp->hdr.peerId == localId_) continue;
@@ -534,7 +605,7 @@ void NetSession::recvDiscovery() {
     }
 }
 
-void NetSession::upsertPeer(uint32_t peerId, const uint8_t* pkt, size_t len, uint32_t addrNet, uint16_t portNet) {
+void NetSession::upsertPeer(uint32_t peerId, const uint8_t* pkt, size_t len, uint32_t addrNet, uint16_t portNet, double nowSec, bool resetSeq) {
     RemotePeer* slot = nullptr;
     for (auto& p : peers_) if (p.active && p.peerId == peerId) { slot = &p; break; }
     if (!slot) {
@@ -547,55 +618,137 @@ void NetSession::upsertPeer(uint32_t peerId, const uint8_t* pkt, size_t len, uin
         *slot = RemotePeer{};
         slot->peerId = peerId;
         slot->active = true;
+    } else if (resetSeq) {
+        slot->lastSeq = 0;
+        slot->snapCount = 0;
+        slot->clockInit = false;
     }
+    // Only record direct peer endpoint on Host or direct peer-to-host packets
     slot->addrNet = addrNet;
     slot->portNet = portNet;
     slot->age = 0.0f;
 
     if (len >= sizeof(StatePayload)) {
         const auto* sp = reinterpret_cast<const StatePayload*>(pkt);
-        if (sp->hdr.seq <= slot->lastSeq && slot->lastSeq - sp->hdr.seq < 100000u) return;
-        bool firstSnap = (slot->lastSeq == 0);
+        // Wrap-safe signed 32-bit sequence order check (drops out-of-order / duplicate UDP datagrams)
+        if (slot->hasState && (int32_t)(sp->hdr.seq - slot->lastSeq) <= 0) return;
+
+        // Track arrival jitter & smoothed monotonic clock offset (recvTime - remoteSendTime)
+        double sampleOff = nowSec - sp->sendTime;
+        if (!slot->clockInit) {
+            slot->clockOffset = sampleOff;
+            slot->clockInit = true;
+            slot->jitterSec = 0.015f;
+        } else {
+            double dRecv = nowSec - slot->lastRecvTime;
+            double dRem  = sp->sendTime - slot->lastRemoteTime;
+            if (dRecv > 0.0 && dRem > 0.0 && dRecv < 1.0 && dRem < 1.0) {
+                float jSample = (float)std::fabs(dRecv - dRem);
+                slot->jitterSec = slot->jitterSec * 0.85f + std::min(jSample, 0.12f) * 0.15f;
+            }
+            double errOff = sampleOff - slot->clockOffset;
+            if (std::fabs(errOff) > 0.35) {
+                // Hard resync on pause/resume jump
+                slot->clockOffset = sampleOff;
+                slot->snapCount = 0;
+            } else {
+                // Fast track downward (minimum latency envelope), gentle upward drift
+                double kOff = (errOff < 0.0) ? 0.18 : 0.04;
+                slot->clockOffset += errOff * kOff;
+            }
+        }
+        slot->lastRecvTime = nowSec;
+        slot->lastRemoteTime = sp->sendTime;
+
+        // Adaptive interpolation delay: low latency on clean LAN (55ms), smoothly cushions jittery Wi-Fi (up to 145ms)
+        float targetDelay = std::clamp(0.052f + slot->jitterSec * 2.2f, 0.055f, 0.145f);
+        slot->interpDelay = slot->interpDelay * 0.92f + targetDelay * 0.08f;
+
+        bool firstSnap = !slot->hasState;
         slot->lastSeq = sp->hdr.seq;
+        slot->hasState = true;
         slot->x = sp->x; slot->y = sp->y; slot->z = sp->z;
-        slot->vx = sp->vx; slot->vz = sp->vz;
-        slot->yaw = sp->yaw; slot->pitch = sp->pitch; slot->roll = sp->roll;
-        slot->steer = sp->steer; slot->wheelSpin = sp->wheelSpin;
+        slot->vx = sp->vx; slot->vy = sp->vy; slot->vz = sp->vz;
+        slot->yaw = sp->yaw; slot->yawRate = sp->yawRate;
+        slot->pitch = sp->pitch; slot->roll = sp->roll;
+        slot->steer = sp->steer;
+        if (firstSnap) slot->wheelSpin = sp->wheelSpin;
         slot->paintIdx = std::clamp((int)sp->paintIdx, 0, 5);
         slot->boosting = (sp->flags & 1u) != 0;
         slot->braking  = (sp->flags & 2u) != 0;
         slot->lap = std::clamp((int)sp->lap, 1, 99);
         char nb[17]{}; std::memcpy(nb, sp->name, 16);
         if (nb[0]) slot->name = nb;
+
+        PeerSnapshot sn{};
+        sn.remoteTime = sp->sendTime;
+        sn.recvTime = nowSec;
+        sn.x = sp->x; sn.y = sp->y; sn.z = sp->z;
+        sn.vx = sp->vx; sn.vy = sp->vy; sn.vz = sp->vz;
+        sn.yaw = sp->yaw; sn.yawRate = sp->yawRate;
+        sn.pitch = sp->pitch; sn.roll = sp->roll;
+        sn.steer = sp->steer; sn.wheelSpin = sp->wheelSpin;
+        sn.valid = true;
+
+        // Append into chronological ring buffer (newest at index snapCount - 1)
+        if (slot->snapCount >= RemotePeer::kSnapBufSize) {
+            for (int i = 1; i < RemotePeer::kSnapBufSize; ++i) slot->snaps[i - 1] = slot->snaps[i];
+            slot->snaps[RemotePeer::kSnapBufSize - 1] = sn;
+        } else {
+            slot->snaps[slot->snapCount++] = sn;
+        }
+
         if (firstSnap) {
             slot->rx = slot->x; slot->ry = slot->y; slot->rz = slot->z;
-            slot->ryaw = slot->yaw; slot->rpitch = slot->pitch; slot->rroll = slot->roll; slot->rsteer = slot->steer;
+            slot->ryaw = slot->yaw; slot->rpitch = slot->pitch;
+            slot->rroll = slot->roll; slot->rsteer = slot->steer;
+            slot->errX = slot->errY = slot->errZ = slot->errYaw = 0.0f;
         }
     }
 }
 
-void NetSession::recvGame() {
+void NetSession::recvGame(double nowSec) {
     if (gameFd_ < 0) return;
     uint8_t buf[512];
-    for (int iter = 0; iter < 64; ++iter) {
+    for (int iter = 0; iter < 256; ++iter) {
         uint32_t addrNet = 0; uint16_t portNet = 0;
         ssize_t n = recvFromIPv4(gameFd_, buf, sizeof(buf), addrNet, portNet);
-        if (n < (ssize_t)sizeof(PktHdr)) break;
+        if (n <= 0) break;
+        if (n < (ssize_t)sizeof(PktHdr)) continue;
         const auto* hdr = reinterpret_cast<const PktHdr*>(buf);
         if (hdr->magic != kMagic || hdr->ver != kProtoVer || hdr->peerId == localId_) continue;
         if (roomToken_ != 0 && hdr->token != 0 && hdr->token != roomToken_) continue;
 
         if (hdr->type == PktPunch || hdr->type == PktJoinReq) {
-            upsertPeer(hdr->peerId, buf, 0, addrNet, portNet);
+            upsertPeer(hdr->peerId, buf, 0, addrNet, portNet, nowSec, true);
             if (mode_ == NetMode::LanHost || mode_ == NetMode::P2pHost) {
                 PktHdr ack{kMagic, kProtoVer, PktJoinAck, roomToken_, localId_, ++seq_};
                 sendToIPv4(gameFd_, gameV6_, addrNet, portNet, &ack, sizeof(ack));
+                stateTimer_ = 0.0f; // Push fresh host pose immediately to newly joined peer
             }
         } else if (hdr->type == PktJoinAck) {
             if (roomToken_ == 0 && hdr->token != 0) roomToken_ = hdr->token;
-            upsertPeer(hdr->peerId, buf, 0, addrNet, portNet);
+            upsertPeer(hdr->peerId, buf, 0, addrNet, portNet, nowSec, false);
+            stateTimer_ = 0.0f;
+        } else if (hdr->type == PktPing && n >= (ssize_t)sizeof(PingPayload)) {
+            PingPayload pong = *reinterpret_cast<const PingPayload*>(buf);
+            pong.hdr.type = PktPong;
+            pong.hdr.peerId = localId_;
+            pong.hdr.seq = ++seq_;
+            sendToIPv4(gameFd_, gameV6_, addrNet, portNet, &pong, sizeof(pong));
+        } else if (hdr->type == PktPong && n >= (ssize_t)sizeof(PingPayload)) {
+            const auto* pong = reinterpret_cast<const PingPayload*>(buf);
+            float rttMs = (float)((nowSec - pong->sendTime) * 1000.0);
+            if (rttMs >= 0.0f && rttMs < 2000.0f) {
+                for (auto& p : peers_) {
+                    if (p.active && p.peerId == hdr->peerId) {
+                        p.pingMs = (p.pingMs <= 0.01f) ? rttMs : (p.pingMs * 0.80f + rttMs * 0.20f);
+                        break;
+                    }
+                }
+            }
         } else if (hdr->type == PktState && n >= (ssize_t)sizeof(StatePayload)) {
-            upsertPeer(hdr->peerId, buf, (size_t)n, addrNet, portNet);
+            upsertPeer(hdr->peerId, buf, (size_t)n, addrNet, portNet, nowSec, false);
             if (mode_ == NetMode::LanHost || mode_ == NetMode::P2pHost) {
                 for (const auto& p : peers_) {
                     if (!p.active || p.peerId == hdr->peerId || !p.addrNet || !p.portNet) continue;
@@ -603,63 +756,215 @@ void NetSession::recvGame() {
                 }
             }
         } else if (hdr->type == PktBye) {
-            for (auto& p : peers_) if (p.peerId == hdr->peerId) p.active = false;
+            for (auto& p : peers_) if (p.peerId == hdr->peerId) { p.active = false; p.hasState = false; }
+            if (mode_ == NetMode::LanHost || mode_ == NetMode::P2pHost) {
+                for (const auto& p : peers_) {
+                    if (!p.active || p.peerId == hdr->peerId || !p.addrNet || !p.portNet) continue;
+                    sendToIPv4(gameFd_, gameV6_, p.addrNet, p.portNet, buf, (size_t)n);
+                }
+            }
+        }
+    }
+}
+
+void NetSession::evaluatePeerPose(RemotePeer& p, double nowSec, float dt) {
+    if (!p.hasState || p.snapCount <= 0) return;
+
+    const double renderT = (nowSec - p.clockOffset) - (double)p.interpDelay;
+    float tx = p.x, ty = p.y, tz = p.z;
+    float tyaw = p.yaw, tpitch = p.pitch, troll = p.roll, tsteer = p.steer;
+    float speedEst = std::hypot(p.vx, p.vz);
+
+    const PeerSnapshot& newest = p.snaps[p.snapCount - 1];
+    const PeerSnapshot& oldest = p.snaps[0];
+
+    if (p.snapCount >= 2 && renderT <= newest.remoteTime) {
+        if (renderT <= oldest.remoteTime) {
+            tx = oldest.x; ty = oldest.y; tz = oldest.z;
+            tyaw = oldest.yaw; tpitch = oldest.pitch; troll = oldest.roll; tsteer = oldest.steer;
+            speedEst = std::hypot(oldest.vx, oldest.vz);
+        } else {
+            // Find bracketing snapshots [s0, s1] and evaluate C1 Cubic Hermite spline
+            int idx = p.snapCount - 2;
+            for (int i = p.snapCount - 2; i >= 0; --i) {
+                if (p.snaps[i].remoteTime <= renderT) { idx = i; break; }
+            }
+            const PeerSnapshot& s0 = p.snaps[idx];
+            const PeerSnapshot& s1 = p.snaps[idx + 1];
+            double spanD = s1.remoteTime - s0.remoteTime;
+            float span = (spanD > 1e-4 && spanD < 0.6) ? (float)spanD : kSendIntervalSec;
+            float u = std::clamp((float)((renderT - s0.remoteTime) / std::max(spanD, 1e-4)), 0.0f, 1.0f);
+
+            float jumpDist2 = (s1.x - s0.x)*(s1.x - s0.x) + (s1.z - s0.z)*(s1.z - s0.z);
+            if (jumpDist2 > 625.0f) {
+                // Respawn / teleport (>25m in one packet): snap cleanly instead of swinging spline
+                tx = s1.x; ty = s1.y; tz = s1.z;
+                tyaw = s1.yaw; tpitch = s1.pitch; troll = s1.roll; tsteer = s1.steer;
+            } else {
+                tx = hermite1D(s0.x, s0.vx, s1.x, s1.vx, u, span);
+                ty = hermite1D(s0.y, s0.vy, s1.y, s1.vy, u, span);
+                tz = hermite1D(s0.z, s0.vz, s1.z, s1.vz, u, span);
+                tyaw   = s0.yaw + wrapAngleDelta(s1.yaw, s0.yaw) * u;
+                tpitch = s0.pitch + (s1.pitch - s0.pitch) * u;
+                troll  = s0.roll  + (s1.roll  - s0.roll)  * u;
+                tsteer = s0.steer + (s1.steer - s0.steer) * u;
+            }
+            speedEst = std::hypot(s0.vx + (s1.vx - s0.vx) * u, s0.vz + (s1.vz - s0.vz) * u);
+        }
+    } else {
+        // Bounded Curved-Arc Client-Side Prediction when packets are late or dropped
+        float extrap = std::clamp((float)(renderT - newest.remoteTime), 0.0f, 0.25f);
+        // Gentle velocity damping beyond 140ms so lag spikes never launch peers into walls
+        float effT = (extrap <= 0.14f) ? extrap : (0.14f + (extrap - 0.14f) * 0.55f);
+        float yr = std::clamp(newest.yawRate, -2.6f, 2.6f);
+        float dYaw = yr * effT;
+        float midYaw = dYaw * 0.5f;
+        float cM = std::cos(midYaw), sM = std::sin(midYaw);
+        float rvx = newest.vx * cM + newest.vz * sM;
+        float rvz = -newest.vx * sM + newest.vz * cM;
+
+        tx = newest.x + rvx * effT;
+        ty = newest.y + std::clamp(newest.vy * effT, -1.5f, 1.5f);
+        tz = newest.z + rvz * effT;
+        tyaw = newest.yaw + dYaw;
+        tpitch = newest.pitch;
+        troll  = newest.roll;
+        tsteer = newest.steer;
+        speedEst = std::hypot(newest.vx, newest.vz);
+    }
+
+    // Smoothly absorb any micro-discontinuity without permanent trailing lag!
+    float dx = tx - p.rx;
+    float dy = ty - p.ry;
+    float dz = tz - p.rz;
+    if (dx * dx + dz * dz > 625.0f) {
+        p.rx = tx; p.ry = ty; p.rz = tz;
+        p.ryaw = tyaw; p.rpitch = tpitch; p.rroll = troll; p.rsteer = tsteer;
+        p.errX = p.errY = p.errZ = p.errYaw = 0.0f;
+    } else {
+        float kPos = 1.0f - std::exp(-24.0f * dt);
+        float kAng = 1.0f - std::exp(-20.0f * dt);
+        p.rx += dx * kPos;
+        p.ry += dy * kPos;
+        p.rz += dz * kPos;
+        p.ryaw   += wrapAngleDelta(tyaw, p.ryaw) * kAng;
+        p.rpitch += (tpitch - p.rpitch) * kAng;
+        p.rroll  += (troll  - p.rroll)  * kAng;
+        p.rsteer += (tsteer - p.rsteer) * kAng;
+    }
+
+    // Continuous wheel rotation driven by peer velocity (no stutter between 30 Hz packets)
+    float fwdDot = p.vx * std::sin(p.ryaw) + p.vz * std::cos(p.ryaw);
+    float spinDir = (fwdDot >= -0.2f) ? 1.0f : -1.0f;
+    p.wheelSpin += (speedEst / 0.36f) * spinDir * dt;
+}
+
+void NetSession::resolveLocalPeerCollisions(CarState& localCar, float dt) const {
+    if (mode_ == NetMode::Off) return;
+    (void)dt;
+    constexpr float kMinDist = 2.15f; // Combined half-widths for clean wheel-to-wheel racing
+    for (const auto& p : peers_) {
+        if (!p.active || !p.hasState || p.age > 0.35f) continue;
+        if (p.pingMs > 220.0f) continue; // Auto-ghost lagging peers so spikes never wreck local physics
+        if (std::fabs(localCar.y - p.ry) > 1.8f) continue;
+
+        float dx = localCar.x - p.rx;
+        float dz = localCar.z - p.rz;
+        float d2 = dx * dx + dz * dz;
+        if (d2 >= kMinDist * kMinDist || d2 < 1e-5f) continue;
+
+        float d = std::sqrt(d2);
+        float nx = dx / d;
+        float nz = dz / d;
+        float pen = kMinDist - d;
+
+        // Soft positional separation (capped per frame so it never teleports)
+        float push = std::min(pen * 0.45f, 0.25f);
+        localCar.x += nx * push;
+        localCar.z += nz * push;
+
+        // Elastic velocity impulse along contact normal only if closing in
+        float relVn = (localCar.vx - p.vx) * nx + (localCar.vz - p.vz) * nz;
+        if (relVn < 0.0f) {
+            float imp = std::min(-relVn * 0.65f, 12.0f);
+            localCar.vx += nx * imp;
+            localCar.vz += nz * imp;
         }
     }
 }
 
 void NetSession::tick(float dt, const CarState& localCar, int paintIdx, const std::string& playerName) {
     if (mode_ == NetMode::Off) return;
-    clockSec_ += dt;
+    const double nowSec = monotonicSec() - startMonoSec_;
+    const float realDt = (lastMonoSec_ > 0.0)
+        ? std::clamp((float)(nowSec - lastMonoSec_), 0.001f, 0.1f)
+        : std::clamp(dt, 0.001f, 0.1f);
+    lastMonoSec_ = nowSec;
+
+    // Estimate local vertical velocity & yaw rate cleanly from monotonic samples
+    if (hasPrevLocal_) {
+        double ldt = nowSec - prevLocalT_;
+        if (ldt > 0.002 && ldt < 0.25) {
+            float inv = (float)(1.0 / ldt);
+            float rawVy = std::clamp((localCar.y - prevLocalY_) * inv, -25.0f, 25.0f);
+            float rawYr = std::clamp(wrapAngleDelta(localCar.yaw, prevLocalYaw_) * inv, -4.0f, 4.0f);
+            localVy_ = localVy_ * 0.65f + rawVy * 0.35f;
+            localYawRate_ = localYawRate_ * 0.65f + rawYr * 0.35f;
+        }
+    }
+    hasPrevLocal_ = true;
+    prevLocalT_ = nowSec;
+    prevLocalY_ = localCar.y;
+    prevLocalYaw_ = localCar.yaw;
 
     recvDiscovery();
-    recvGame();
+    recvGame(nowSec);
 
     if (mode_ == NetMode::LanHost) {
-        beaconTimer_ -= dt;
+        beaconTimer_ -= realDt;
         if (beaconTimer_ <= 0.0f) { sendBeacon(); beaconTimer_ = 0.9f; }
     }
     if ((mode_ == NetMode::P2pClient || mode_ == NetMode::LanClient) && targetAddrNet_ && !isConnected()) {
-        punchTimer_ -= dt;
+        punchTimer_ -= realDt;
         if (punchTimer_ <= 0.0f) { sendPunch(); punchTimer_ = 0.25f; }
     }
 
-    stateTimer_ -= dt;
+    // Drift-free 30 Hz state send accumulator (stays steady regardless of 30 vs 60 FPS)
+    stateTimer_ -= realDt;
     if (stateTimer_ <= 0.0f) {
-        sendState(localCar, paintIdx, playerName);
-        stateTimer_ = 1.0f / 30.0f; // 30 Hz smooth race updates
+        sendState(localCar, paintIdx, playerName, nowSec);
+        stateTimer_ = std::max(stateTimer_ + kSendIntervalSec, -kSendIntervalSec);
     }
 
-    // Smooth dead-reckoning + exponential pose interpolation for all active remote peers
-    float alpha = 1.0f - std::exp(-16.0f * std::clamp(dt, 0.001f, 0.1f));
+    // 1 Hz RTT Ping/Pong
+    pingTimer_ -= realDt;
+    if (pingTimer_ <= 0.0f) {
+        sendPing(nowSec);
+        pingTimer_ = 1.0f;
+    }
+
     for (auto& p : peers_) {
         if (!p.active) continue;
-        p.age += dt;
-        if (p.age > 5.0f) { p.active = false; continue; }
-        float predX = p.x + p.vx * std::min(p.age, 0.12f);
-        float predZ = p.z + p.vz * std::min(p.age, 0.12f);
-        p.rx += (predX - p.rx) * alpha;
-        p.ry += (p.y - p.ry) * alpha;
-        p.rz += (predZ - p.rz) * alpha;
-        p.ryaw += wrapAngleDelta(p.yaw, p.ryaw) * alpha;
-        p.rpitch += (p.pitch - p.rpitch) * alpha;
-        p.rroll += (p.roll - p.rroll) * alpha;
-        p.rsteer += (p.steer - p.rsteer) * alpha;
+        p.age += realDt;
+        if (p.age > 5.0f) { p.active = false; p.hasState = false; continue; }
+        evaluatePeerPose(p, nowSec, realDt);
     }
     for (auto it = rooms_.begin(); it != rooms_.end();) {
-        it->age += dt;
+        it->age += realDt;
         if (it->age > 4.5f) it = rooms_.erase(it);
         else ++it;
     }
 
+    float avgPing = averagePingMs();
+    std::string pingTag = (avgPing > 0.5f) ? (" " + std::to_string((int)std::round(avgPing)) + "ms") : "";
     if (mode_ == NetMode::LanHost) {
-        status_ = "LAN HOST " + std::to_string(totalPlayers()) + "/8";
+        status_ = "LAN HOST " + std::to_string(totalPlayers()) + "/8" + pingTag;
     } else if (mode_ == NetMode::P2pHost) {
-        status_ = isConnected() ? ("P2P " + std::to_string(totalPlayers()) + "/8") : ("WAIT PEER " + hostIp_);
+        status_ = isConnected() ? ("P2P " + std::to_string(totalPlayers()) + "/8" + pingTag) : ("WAIT PEER " + hostIp_);
     } else if (mode_ == NetMode::LanClient) {
         status_ = "LAN FOUND " + std::to_string(rooms_.size());
     } else if (mode_ == NetMode::P2pClient) {
-        status_ = isConnected() ? ("P2P " + std::to_string(totalPlayers()) + "/8") : "P2P PUNCHING...";
+        status_ = isConnected() ? ("P2P " + std::to_string(totalPlayers()) + "/8" + pingTag) : "P2P PUNCHING...";
     }
 }
 

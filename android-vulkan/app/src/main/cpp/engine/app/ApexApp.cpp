@@ -415,7 +415,7 @@ void ApexApp::syncNetToHud() {
     }
     hudSnap_.netPeers.clear();
     for (const auto& p : net_.peers()) {
-        if (!p.active) continue;
+        if (!p.active || !p.hasState) continue;
         hudSnap_.netPeers.push_back({p.name, p.rx, p.rz, p.boosting, p.lap});
     }
 }
@@ -1814,6 +1814,9 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
     }
 
     net_.tick(dt, car_, hudSnap_.paintIdx, playerName_);
+    if (hudSnap_.gameState == 1 && !player_.active && !jet_.active && !hudSnap_.paused) {
+        net_.resolveLocalPeerCollisions(car_, dt);
+    }
     syncNetToHud();
 
     recordWallFrame(true);

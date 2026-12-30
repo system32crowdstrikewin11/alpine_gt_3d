@@ -1566,7 +1566,7 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
     if (!isCube && remotePeers) {
         FitOptions noFit{};
         for (const auto& rp : *remotePeers) {
-            if (!rp.active) continue;
+            if (!rp.active || !rp.hasState) continue;
             CarState rc{};
             rc.x = rp.rx; rc.y = rp.ry; rc.z = rp.rz;
             rc.yaw = rp.ryaw; rc.pitch = rp.rpitch; rc.roll = rp.rroll;
@@ -2042,7 +2042,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
         if (remotePeers) {
             FitOptions noFit{};
             for (const auto& rp : *remotePeers) {
-                if (!rp.active) continue;
+                if (!rp.active || !rp.hasState) continue;
                 CarState rc{}; rc.x = rp.rx; rc.y = rp.ry; rc.z = rp.rz;
                 rc.yaw = rp.ryaw; rc.pitch = rp.rpitch; rc.roll = rp.rroll;
                 Mat4 mPeer = Mat4::fromPosYawPitchRoll(rc.x, rc.y, rc.z, rc.yaw, -rc.pitch, rc.roll);
@@ -2450,7 +2450,7 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     // Remote Peer HDR Nitro Flames
     if (remotePeers) {
         for (const auto& rp : *remotePeers) {
-            if (!rp.active || !rp.boosting) continue;
+            if (!rp.active || !rp.hasState || !rp.boosting) continue;
             Mat4 mPeer = Mat4::fromPosYawPitchRoll(rp.rx, rp.ry, rp.rz, rp.ryaw, -rp.rpitch, rp.rroll);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeFxAdd_);
             for (int ei = 0; ei < 4; ++ei) {
