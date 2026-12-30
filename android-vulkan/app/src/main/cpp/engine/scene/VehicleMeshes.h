@@ -21,7 +21,7 @@ struct CarPaint {
 };
 
 struct CarMeshes {
-    GpuMesh body, glass, cabin, trim, chrome, head, tail;
+    GpuMesh body, glass, cabin, steerWheel, trim, chrome, head, tail;
     GpuMesh tire, rim, brake;
     GpuMesh tfBody, tfGlass;
     GpuMesh trafficVariants[6];

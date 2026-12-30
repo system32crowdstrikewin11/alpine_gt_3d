@@ -1341,6 +1341,11 @@ void ApexRenderer::recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const
         push(matCar, 3, {0.055f,0.058f,0.066f}, 0.05f, {0,0,0}, 0.86f, {0,0,0}, 0.0f);
         bindAndDrawMesh(cmd, cm.cabin);
     }
+    if (!gbufOrShadow && cm.steerWheel.indexCount > 0) {
+        Mat4 mSw = Mat4::mul(matCar, Mat4::fromPosYawPitchRoll(0.390f, 0.775f, 0.347f, 0.0f, 0.30f, -car.steer * 2.4f));
+        push(mSw, 3, {0.10f,0.11f,0.12f}, 0.18f, {0,0,0}, 0.38f, {0,0,0}, 0.25f);
+        bindAndDrawMesh(cmd, cm.steerWheel);
+    }
     if (!skipGlass) {
         push(matCar, 3, {0.010f,0.014f,0.020f}, 0.04f, {0,0,0}, 0.045f, {0,0,0}, gbufOrShadow ? 0.90f : 0.92f);
         bindAndDrawMesh(cmd, cm.glass);
@@ -1525,7 +1530,7 @@ void ApexRenderer::recordDrawWorld(VkCommandBuffer cmd, VkDescriptorSet uboSet, 
         Vec3 rgt{matCar.m[0], matCar.m[1], matCar.m[2]};
         Vec3 upv{matCar.m[4], matCar.m[5], matCar.m[6]};
         Vec3 fwd{matCar.m[8], matCar.m[9], matCar.m[10]};
-        Vec3 dPos = Vec3{car.x, car.y, car.z} + rgt * (0.390f) + upv * (-0.551f) + fwd * (0.047f);
+        Vec3 dPos = Vec3{car.x, car.y, car.z} + rgt * (0.390f) + upv * (-0.631f) + fwd * (-0.193f);
         PlayerState seatedPl{};
         seatedPl.active = true;
         seatedPl.x = dPos.x; seatedPl.y = dPos.y; seatedPl.z = dPos.z;

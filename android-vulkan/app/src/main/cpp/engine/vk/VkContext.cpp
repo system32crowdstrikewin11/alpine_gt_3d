@@ -1987,7 +1987,9 @@ bool VkContext::endFrame(uint32_t imageIdx, uint64_t desiredPresentTimeNs) {
     }
     r = vkQueuePresentKHR(graphicsQueue, &pi);
     frameIdx = (frameIdx + 1) % kMaxFramesInFlight;
-    return r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_SUBOPTIMAL_KHR;
+    // On Android landscape (IDENTITY preTransform), VK_SUBOPTIMAL_KHR fires every present;
+    // only rebuild swapchain on true VK_ERROR_OUT_OF_DATE_KHR or window resize!
+    return r != VK_ERROR_OUT_OF_DATE_KHR;
 }
 
 bool VkContext::readbackHeadlessRGBA(std::vector<uint8_t>& outPixels) {

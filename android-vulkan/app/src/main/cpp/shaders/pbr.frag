@@ -1051,10 +1051,14 @@ void main() {
     if (any(isnan(color)) || any(isinf(color))) color = fogColor;
     float outAlpha = 1.0;
     if (pc.uFlags.z == 1) {
-        // SEETHROUGH_AUTO_GLASS: Smoked glass (~28% tint head-on so cabin & driver show clearly,
-        // ramping up to ~86% crisp sky/environment reflections at grazing Fresnel angles)
+        // SEETHROUGH_AUTO_GLASS: Front windshield & front side glass = clear smoked Fresnel;
+        // rear quarter & fastback rear glass = deep black privacy tint (matches real SU7 Ultra!)
         float gFres = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 3.4);
-        outAlpha = clamp(0.28 + gFres * 0.58, 0.28, 0.86);
+        float frontAlpha = clamp(0.24 + gFres * 0.58, 0.24, 0.84);
+        float carLocalZ = dot(vWPos - g.uCarPosWaterY.xyz, g.uCarFwdClipY.xyz);
+        float rearTint = smoothstep(0.02, -0.42, carLocalZ);
+        outAlpha = mix(frontAlpha, 0.94, rearTint);
+        color *= mix(1.0, 0.62, rearTint);
     }
     fragColor = vec4(clamp(color, 0.0, 32.0), outAlpha);
 }

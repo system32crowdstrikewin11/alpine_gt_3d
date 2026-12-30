@@ -154,7 +154,7 @@ const CarPaint kCarPaints[6] = {
 };
 
 void CarMeshes::destroy(VkContext& vk) {
-    vk.destroyMesh(body); vk.destroyMesh(glass); vk.destroyMesh(cabin); vk.destroyMesh(trim);
+    vk.destroyMesh(body); vk.destroyMesh(glass); vk.destroyMesh(cabin); vk.destroyMesh(steerWheel); vk.destroyMesh(trim);
     vk.destroyMesh(chrome); vk.destroyMesh(head); vk.destroyMesh(tail);
     vk.destroyMesh(tire); vk.destroyMesh(rim); vk.destroyMesh(brake);
     vk.destroyMesh(tfBody); vk.destroyMesh(tfGlass);
@@ -342,10 +342,42 @@ static GpuMesh buildRacingCabinMesh(VkContext& vk) {
     return vk.uploadMesh(g.data, false);
 }
 
+
+static GpuMesh buildSteeringWheelMesh(VkContext& vk) {
+    // Local-origin GT flat-bottom carbon steering wheel (rotates around local +Z steering shaft!)
+    GeomBuilder g;
+    const Vec3 carb{0.055f, 0.058f, 0.066f};
+    const Vec3 grip{0.032f, 0.034f, 0.040f};
+    const Vec3 hubC{0.085f, 0.090f, 0.100f};
+    const Vec3 yelC{0.92f,  0.74f,  0.08f};
+    const float R = 0.165f;
+    // Flat-bottom GT rim (18 segments) with SU7 Ultra yellow 12-o'clock center stripe
+    for (int i = 0; i < 18; ++i) {
+        float a = (float)i * (6.2831853f / 18.0f);
+        float rx = std::cos(a) * R;
+        float ry = std::sin(a) * R;
+        if (ry < -R * 0.78f) ry = -R * 0.78f; // flat GT bottom
+        bool topStripe = (i == 4 || i == 5) && (std::fabs(rx) < 0.045f);
+        bool sideGrip  = (std::fabs(ry) < 0.095f);
+        g.addBox(rx, ry, 0.0f, 0.034f, 0.034f, 0.032f, topStripe ? yelC : (sideGrip ? grip : carb));
+    }
+    // Center carbon hub + twin horizontal spokes + bottom vertical spoke + quick-release collar
+    g.addBox(0.0f,  0.0f,   0.004f, 0.105f, 0.085f, 0.038f, hubC);
+    g.addBox(0.0f,  0.005f, 0.000f, R * 1.85f, 0.032f, 0.026f, carb);
+    g.addBox(0.0f, -0.068f, 0.000f, 0.038f, 0.125f, 0.026f, carb);
+    g.addBox(0.0f,  0.0f,   0.042f, 0.056f, 0.056f, 0.058f, hubC);
+    // Yellow GT drive-mode dial + shift paddles
+    g.addBox(0.038f, -0.022f, -0.016f, 0.022f, 0.022f, 0.012f, yelC);
+    g.addBox(-0.105f, 0.018f,  0.028f, 0.032f, 0.085f, 0.010f, hubC);
+    g.addBox( 0.105f, 0.018f,  0.028f, 0.032f, 0.085f, 0.010f, hubC);
+    return vk.uploadMesh(g.data, false);
+}
+
 CarMeshes buildVehicleMeshes(VkContext& vk, const PlatformIO* io) {
     CarMeshes cm;
     const bool loadedApx = loadBuiltinApxCar(vk, io, cm);
-    if (!loadedApx) cm.cabin = buildRacingCabinMesh(vk); // Real SU7 Ultra already has its own 3D interior!
+    if (!loadedApx) cm.cabin = buildRacingCabinMesh(vk);
+    cm.steerWheel = buildSteeringWheelMesh(vk); // Real SU7 Ultra already has its own 3D interior!
     GeomBuilder bodyG, glassG, trimG, chromeG, headG, tailG;
 
     auto catmull = [](float p0, float p1, float p2, float p3, float t) {
