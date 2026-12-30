@@ -282,5 +282,11 @@ void main() {
     if (isCubePass < 0.5) {
         col = applyAerialFog(col, vWPos, camPos, sunDir, sunColor, fogColor, fogDens);
     }
+    // FOLIAGE_BACKLIT_SSS: View-dependent sunlit leaf translucency + inner canopy volume shading
+    if (pc.uFlags.w == 0 || pc.uFlags.w == 3) {
+        float canopyDepth = mix(0.66, 1.08, smoothstep(-0.35, 0.65, N.y));
+        float backLit = pow(clamp(dot(V, -sunDir), 0.0, 1.0), 4.0) * smoothstep(-0.05, 0.25, sunDir.y) * (1.0 - g.uWeatherParams.x * 0.78);
+        col = col * canopyDepth + baseCol * g.uSunColorExp.rgb * backLit * (0.42 * shadow + 0.14) * g.uSunDirInt.w * 0.35;
+    }
     fragColor = vec4(max(col, 0.0), 1.0);
 }

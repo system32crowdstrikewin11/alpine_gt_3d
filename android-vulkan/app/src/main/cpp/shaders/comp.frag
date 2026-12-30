@@ -55,8 +55,39 @@ float ignHash(vec2 fc) {
     return fract(52.9829189 * fract(dot(fc, vec2(0.06711056, 0.00583715))));
 }
 
-vec3 acesToneMap(vec3 x) {
-    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+vec3 agxDefaultContrastApprox(vec3 x) {
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    return + 15.5     * x4 * x2
+           - 40.14    * x4 * x
+           + 31.96    * x4
+           - 6.868    * x2 * x
+           + 0.4298   * x2
+           + 0.1191   * x
+           - 0.00232;
+}
+
+// True LUT-free AgX Filmic Tone Mapper (graceful cinematic highlight roll-off without neon yellow/red clipping!)
+vec3 acesToneMap(vec3 val) {
+    const mat3 agx_mat = mat3(
+        0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+        0.0784335999999992, 0.878468636469772, 0.0784336,
+        0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+    const mat3 agx_mat_inv = mat3(
+        1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+        -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+        -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
+    const float min_ev = -12.47393;
+    const float max_ev =  4.026069;
+    vec3 v = max(agx_mat * max(val, vec3(0.0)), vec3(1e-10));
+    v = clamp((log2(v) - min_ev) / (max_ev - min_ev), 0.0, 1.0);
+    v = agxDefaultContrastApprox(v);
+    v = clamp(agx_mat_inv * v, 0.0, 1.0);
+    // Punchy photographic look in AgX display space, then decode back to linear for downstream grade + sRGB out
+    float luma = dot(v, vec3(0.2126, 0.7152, 0.0722));
+    v = pow(max(v, vec3(1e-6)), vec3(1.10));
+    v = clamp(mix(vec3(luma), v, 1.12), 0.0, 1.0);
+    return pow(max(v, vec3(1e-6)), vec3(2.2));
 }
 
 vec3 applyColorGrade(vec3 col, int gradeMode, int todIdx, float wWet) {
@@ -197,7 +228,12 @@ void main() {
     col = applyColorGrade(col, gradeMode, todIdx, g.uWeatherParams.x);
 
     // Subtle filmic lens vignette + speed focus darkening
-    float vig = smoothstep(1.02, 0.30, d * (0.94 + sfx * 0.36 + bo * 0.12));
+    float rainMist = smoothstep(0.5, 1.0, g.uWeatherParams.z) * (1.0 - smoothstep(2.5, 3.0, g.uWeatherParams.z));
+    if (rainMist > 0.01) {
+        // Subtle cool misty cinema veil + gentle raindrop moisture contrast on lens
+        col = mix(col, mix(col, vec3(0.18, 0.22, 0.28), 0.12), rainMist * smoothstep(0.22, 0.85, d));
+    }
+    float vig = smoothstep(1.02, 0.30, d * (0.94 + sfx * 0.36 + bo * 0.12 + rainMist * 0.08));
     col *= mix(0.79, 1.0, vig);
     // Encode sRGB manually for UNORM swapchain / PNG dump consistency
     col = pow(max(col, vec3(1e-6)), vec3(1.0 / 2.2));

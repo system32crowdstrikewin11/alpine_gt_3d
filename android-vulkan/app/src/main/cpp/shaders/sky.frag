@@ -131,22 +131,68 @@ void main() {
         gradedHdri = mix(procSky, hdri * vec3(0.18, 0.28, 0.58), 0.42);
     }
 
-    vec3 col = mix(procSky, gradedHdri, smoothstep(-0.02, 0.14, rd.y) * (1.0 - wWet * 0.45));
-    if (rd.y < 0.0) {
-        col = mix(horizon * 0.92, ground, smoothstep(0.0, -0.35, rd.y));
-    }
-    // Warm sunlit horizon glow band (91751.png signature warmth!)
-    float sunsetBand = smoothstep(0.48, 0.04, sunDir.y) * exp(-abs(rd.y) * 8.0);
-    col += mix(horizon, sunColor, 0.58) * sunsetBand * (0.28 + 0.34 * max(dot(rd, sunDir), 0.0));
+    // Weather state masks: 0=CLEAR, 1=RAIN, 2=STORM, 3=FOG, 4=SNOW
+    float wIdx   = g.uWeatherParams.z;
+    float lFlash = clamp(g.uWeatherParams.w, 0.0, 1.5);
+    float isRain  = smoothstep(0.5, 1.0, wIdx) * (1.0 - smoothstep(2.5, 3.0, wIdx));
+    float isStorm = smoothstep(1.5, 2.0, wIdx) * (1.0 - smoothstep(2.5, 3.0, wIdx));
+    float isFog   = smoothstep(2.5, 3.0, wIdx) * (1.0 - smoothstep(3.5, 4.0, wIdx));
+    float isSnow  = smoothstep(3.5, 4.0, wIdx);
+    float overcast = clamp(isRain * 0.90 + isStorm * 0.10 + isFog * 0.72 + isSnow * 0.78, 0.0, 1.0);
 
-    // Physical Sun: Mie forward scatter + glowing corona + limb-darkened solar disk + subtle glint
+    vec3 col = mix(procSky, gradedHdri, smoothstep(-0.02, 0.14, rd.y) * (1.0 - overcast * 0.92));
+
+    // Synthesize a photorealistic multi-layer Overcast / Storm HDRI Dome when raining, storming, foggy or snowing!
     float mu = max(dot(rd, sunDir), 0.0);
-    float stormDim = mix(1.0, 0.35, wWet * 0.65);
+    if (overcast > 0.01) {
+        float dayLum = (todF > 2.5) ? 0.24 : ((todF > 1.5) ? 0.52 : ((todF < 0.5) ? 0.74 : 0.95));
+        // Borrow real photographic cloud detail from desaturated HDRI + drifting dual-layer nimbostratus
+        float hdriStruct = dot(hdri, vec3(0.299, 0.587, 0.114));
+        vec2 suv1 = rd.xz / (max(rd.y, 0.035) + 0.22) * 0.34 + vec2(time * 0.014, time * 0.006);
+        vec2 suv2 = rd.xz / (max(rd.y, 0.035) + 0.16) * 0.78 - vec2(time * 0.022, -time * 0.009);
+        float st1 = texture(uNoiseTex, suv1).r;
+        float st2 = texture(uNoiseTex, suv2).g;
+        float st3 = texture(uNoiseTex, suv1 * 2.4 + vec2(st2 * 0.25)).b;
+        float stratus = clamp(st1 * 0.50 + st2 * 0.32 + st3 * 0.18, 0.0, 1.0);
+        float cloudBreak = clamp(mix(stratus, hdriStruct * 0.85, 0.32), 0.0, 1.0);
+
+        vec3 ovZenith  = mix(vec3(0.11, 0.14, 0.19), vec3(0.055, 0.070, 0.105), isStorm) * dayLum;
+        vec3 ovHorizon = mix(vec3(0.36, 0.41, 0.47), vec3(0.20, 0.24, 0.30), isStorm) * dayLum;
+        if (isSnow > 0.5) {
+            ovZenith  = vec3(0.32, 0.37, 0.45) * dayLum;
+            ovHorizon = vec3(0.64, 0.69, 0.76) * dayLum;
+        }
+        vec3 ovBase = mix(ovHorizon, ovZenith, pow(max(h, 1e-6), 0.42));
+        // Dark rain-heavy cloud bellies + soft silver-grey cloud breaks (classic rainy HDRI lighting!)
+        vec3 rainBelly = ovZenith * mix(0.68, 0.42, isStorm);
+        vec3 rainSilver = mix(ovHorizon * 1.38, vec3(0.72, 0.78, 0.86) * dayLum, 0.45);
+        vec3 ovDome = mix(rainBelly, rainSilver, smoothstep(0.24, 0.82, cloudBreak));
+        ovDome = mix(ovBase, ovDome, smoothstep(0.0, 0.16, h));
+        // Soft diffuse solar glow behind overcast clouds (no hard clear-sky disc!)
+        ovDome += mix(vec3(0.82, 0.86, 0.92), sunColor, 0.32) * pow(max(mu, 1e-6), 2.8) * 0.32 * sunVis * dayLum * (1.0 - isStorm * 0.55);
+        // Dramatic in-cloud lightning sheet illumination during STORM
+        if (lFlash > 0.01) {
+            float sheet = smoothstep(0.35, 0.88, st1 * 0.6 + st2 * 0.4) * smoothstep(0.04, 0.45, h);
+            ovDome += vec3(0.55, 0.72, 1.05) * lFlash * (0.45 + 1.85 * sheet);
+        }
+        col = mix(col, ovDome, overcast);
+    }
+
+    if (rd.y < 0.0) {
+        vec3 gndMix = mix(horizon * 0.92, ground, smoothstep(0.0, -0.35, rd.y));
+        col = mix(gndMix, col * 0.45 + ground * 0.35, overcast * 0.65);
+    }
+    // Warm sunlit horizon glow band (fades out completely under overcast rain/storm)
+    float sunsetBand = smoothstep(0.48, 0.04, sunDir.y) * exp(-abs(rd.y) * 8.0) * (1.0 - overcast * 0.92);
+    col += mix(horizon, sunColor, 0.58) * sunsetBand * (0.28 + 0.34 * mu);
+
+    // Physical Sun: Mie forward scatter + glowing corona + limb-darkened solar disk (hidden behind storm deck!)
+    float stormDim = mix(1.0, 0.04, overcast);
     col += sunColor * pow(max(mu, 1e-6), 6.0) * 0.28 * stormDim * (0.4 + 0.6 * sunVis);
     col += sunColor * pow(max(mu, 1e-6), 56.0) * 0.92 * stormDim * sunVis;
     col += sunColor * pow(max(mu, 1e-6), 420.0) * 2.4 * stormDim * sunVis;
     float sunDiscEdge = smoothstep(0.9986, 0.99945, mu);
-    if (sunDiscEdge > 0.001 && sunVis > 0.01) {
+    if (sunDiscEdge > 0.001 && sunVis > 0.01 && stormDim > 0.08) {
         float cosAng = clamp((mu - 0.9986) / (1.0 - 0.9986), 0.0, 1.0);
         float limb = mix(0.62, 1.0, sqrt(cosAng));
         col += sunColor * sunDiscEdge * limb * 16.5 * sunVis * stormDim;
@@ -215,6 +261,6 @@ void main() {
         col = mix(col, cCol, cloud * smoothstep(0.025, 0.20, rd.y) * 0.76);
     }
 
-    if (g.uGradeVxParams.y > 2.5) col += auroraCurtain(rd, g.uCamPosTime.w) * 0.55;
+    if (g.uGradeVxParams.y > 2.5) col += auroraCurtain(rd, g.uCamPosTime.w) * 0.55 * (1.0 - overcast * 0.90);
     fragColor = vec4(max(col, 0.0), 1.0);
 }

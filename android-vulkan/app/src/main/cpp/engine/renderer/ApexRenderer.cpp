@@ -33,8 +33,8 @@ const TodPreset kTodPresets[4] = {
 
 const WeatherPreset kWeatherPresets[5] = {
     {"CLEAR", 0.00f, 0.00f, 1.00f, 0.00f, 1.00f, 1.00f, 0, false, false},
-    {"RAIN",  0.88f, 0.00f, 1.38f, 0.22f, 0.62f, 0.84f, 1, false, false},
-    {"STORM", 1.00f, 0.00f, 1.82f, 0.36f, 0.36f, 0.74f, 2, false, true },
+    {"RAIN",  0.94f, 0.00f, 1.55f, 0.38f, 0.34f, 0.84f, 1, false, false},
+    {"STORM", 1.00f, 0.00f, 2.05f, 0.48f, 0.18f, 0.74f, 2, false, true },
     {"FOG",   0.26f, 0.00f, 3.25f, 0.18f, 0.68f, 0.95f, 0, false, false},
     {"SNOW",  0.22f, 0.92f, 1.65f, 0.28f, 0.74f, 0.78f, 0, true,  false},
 };
@@ -942,11 +942,13 @@ void ApexRenderer::fillGlobalUBO(GlobalUBO& u, const RenderState& rs, const Mat4
     u.uSunDirInt = {tod.sunDir, tod.sunIntensity * wth.sunMul + lFlash * 3.8f};
     Vec3 sunC = Vec3::lerp(tod.sunColor, {0.72f, 0.84f, 1.0f}, clampf(lFlash * 0.85f, 0.0f, 1.0f));
     u.uSunColorExp = {sunC, tod.exposure * (1.0f + lFlash * 0.28f)};
-    float cov = clampf(tod.cloudCov + wth.cloudCovAdd, 0.0f, 0.94f);
-    u.uZenithCov = {Vec3::lerp(tod.zenithColor, {0.14f, 0.17f, 0.24f}, wth.cloudCovAdd * 1.4f), cov};
-    u.uHorizonStar = {Vec3::lerp(tod.horizonColor, {0.42f, 0.48f, 0.56f}, wth.cloudCovAdd * 1.2f), tod.starAlpha * (1.0f - wth.cloudCovAdd * 2.0f)};
-    u.uGroundLamp = {tod.groundBounce, std::max(tod.lampPower, wth.rainMode > 0 ? 1.15f : 0.0f)};
-    u.uSkyAmbBoost = {tod.skyAmb * (0.85f + 0.15f * wth.sunMul) + Vec3{0.25f, 0.30f, 0.42f} * lFlash, tod.ambientBoost};
+    float cov = clampf(tod.cloudCov + wth.cloudCovAdd, 0.0f, 0.96f);
+    float ovMix = (wth.rainMode == 2) ? 0.92f : ((wth.rainMode == 1) ? 0.76f : clampf(wth.cloudCovAdd * 1.5f, 0.0f, 0.70f));
+    u.uZenithCov = {Vec3::lerp(tod.zenithColor, (wth.rainMode == 2) ? Vec3{0.07f, 0.09f, 0.13f} : Vec3{0.14f, 0.17f, 0.23f}, ovMix), cov};
+    u.uHorizonStar = {Vec3::lerp(tod.horizonColor, (wth.rainMode == 2) ? Vec3{0.24f, 0.28f, 0.34f} : Vec3{0.38f, 0.43f, 0.50f}, ovMix), tod.starAlpha * clampf(1.0f - ovMix * 1.4f, 0.0f, 1.0f)};
+    u.uGroundLamp = {tod.groundBounce, std::max(tod.lampPower, wth.rainMode > 0 ? 1.35f : 0.0f)};
+    Vec3 ambCol = Vec3::lerp(tod.skyAmb, {0.34f, 0.39f, 0.47f}, ovMix * 0.75f);
+    u.uSkyAmbBoost = {ambCol * (0.72f + 0.28f * wth.sunMul) + Vec3{0.28f, 0.34f, 0.48f} * lFlash, tod.ambientBoost * (wth.rainMode > 0 ? 0.92f : 1.0f)};
     Vec3 fogC = Vec3::lerp(tod.fogColor, wth.snowFx ? Vec3{0.70f, 0.76f, 0.84f} : Vec3{0.42f, 0.48f, 0.56f}, clampf(wth.fogMul * 0.24f - 0.16f, 0.0f, 0.78f));
     u.uFogColorDens = {fogC + Vec3{0.3f, 0.35f, 0.45f} * lFlash, tod.fogDensity * wth.fogMul};
     u.uCloudLitVol = {Vec3::lerp(tod.cloudColor, {0.58f, 0.62f, 0.70f}, wth.cloudCovAdd), tod.volStrength * (wth.fogMul > 2.0f ? 1.45f : 1.0f)};
@@ -1977,6 +1979,12 @@ void ApexRenderer::renderFrame(VkContext& vk, uint32_t swapImgIdx,
     Mat4 cProj = Mat4::perspectiveVK(kPi * 0.5f, 1.0f, 0.4f, 1500.0f);
     Vec3 cEye = (rs.jet && rs.jet->active) ? Vec3{rs.jet->x, rs.jet->y + 2.2f, rs.jet->z} : Vec3{car.x, car.y + 1.15f, car.z};
     int cubeStride = (rs.potatoMode || rtHwActive) ? 16 : (rs.quality == 2 ? 5 : (rs.quality == 1 ? 8 : 10));
+    static int sLastWthIdx = -1, sLastTodIdx = -1;
+    if (sLastWthIdx != rs.weatherIdx || sLastTodIdx != rs.todIdx) {
+        cubeDirty_ = true;
+        sLastWthIdx = rs.weatherIdx;
+        sLastTodIdx = rs.todIdx;
+    }
     int startF = cubeDirty_ ? 0 : ((!rs.potatoMode && frameCount_ % cubeStride == 0) ? cubeCursor_ : -1);
     int endF = cubeDirty_ ? 6 : (startF >= 0 ? startF + 1 : -1);
     if (startF >= 0) {

@@ -416,22 +416,29 @@ void main() {
         float wSnow = g.uWeatherParams.y;
         float wMode = g.uWeatherParams.z;
         if (wWet > 0.05 && N.y > 0.65) {
-            float pn1 = texture(uNoiseTex, vWPos.xz * 0.017).r;
-            float pn2 = texture(uNoiseTex, vWPos.xz * 0.051 + vec2(3.1, 7.4)).g;
-            float puddle = smoothstep(0.56 - wWet * 0.24, 0.78 - wWet * 0.22, pn1 * 0.7 + pn2 * 0.3);
-            float wetFilm = clamp(wWet * 0.55 + puddle * 0.85, 0.0, 1.0);
-            albedo *= mix(1.0, 0.46, wetFilm);
-            rough = mix(rough, mix(0.24, 0.035, puddle), wetFilm);
-            // Animated raindrop ripple rings inside highway puddles!
-            if ((wMode > 0.5 && wMode < 2.5) && puddle > 0.28 && distCam < 68.0) {
-                vec2 rp = vWPos.xz * 1.45;
-                vec2 ri = floor(rp);
-                vec2 rf = fract(rp) - 0.5;
-                float rh = hash21(ri);
-                float rt = fract(time * 1.45 + rh * 6.0);
-                float ring = sin((length(rf) - rt * 0.52) * 34.0) * smoothstep(0.18, 0.0, abs(length(rf) - rt * 0.52)) * (1.0 - rt);
-                float rFade = smoothstep(68.0, 18.0, distCam) * puddle;
-                N = normalize(N + vec3(rf.x, 0.0, rf.y) * ring * rFade * 0.55);
+            float pn1 = texture(uNoiseTex, vWPos.xz * 0.015).r;
+            float pn2 = texture(uNoiseTex, vWPos.xz * 0.049 + vec2(3.1, 7.4)).g;
+            float puddle = smoothstep(0.54 - wWet * 0.25, 0.70 - wWet * 0.23, pn1 * 0.68 + pn2 * 0.32);
+            float wetFilm = clamp(wWet * 0.62 + puddle * 0.90, 0.0, 1.0);
+            albedo *= mix(1.0, 0.36, wetFilm);
+            rough = mix(rough, mix(0.22, 0.022, puddle), wetFilm);
+            // Flatten asphalt micro-bumps inside standing mirror puddles!
+            N = normalize(mix(N, vec3(0.0, 1.0, 0.0), puddle * wetFilm * 0.72));
+            // Dual-frequency overlapping raindrop ripple rings inside puddles
+            if ((wMode > 0.5 && wMode < 2.5) && puddle > 0.22 && distCam < 72.0) {
+                float rFade = smoothstep(72.0, 16.0, distCam) * puddle;
+                vec2 rp1 = vWPos.xz * 1.55;
+                vec2 ri1 = floor(rp1); vec2 rf1 = fract(rp1) - 0.5;
+                float rt1 = fract(time * 1.65 + hash21(ri1) * 6.0);
+                float d1 = length(rf1) - rt1 * 0.48;
+                float ring1 = sin(d1 * 38.0) * smoothstep(0.15, 0.0, abs(d1)) * (1.0 - rt1);
+                vec2 rp2 = vWPos.xz * 2.45 + vec2(11.3, 4.7);
+                vec2 ri2 = floor(rp2); vec2 rf2 = fract(rp2) - 0.5;
+                float rt2 = fract(time * 2.10 + hash21(ri2) * 6.0);
+                float d2 = length(rf2) - rt2 * 0.46;
+                float ring2 = sin(d2 * 42.0) * smoothstep(0.14, 0.0, abs(d2)) * (1.0 - rt2);
+                vec2 rGrad = rf1 * ring1 * 0.52 + rf2 * ring2 * 0.38;
+                N = normalize(N + vec3(rGrad.x, 0.0, rGrad.y) * rFade);
             }
         }
         if (wSnow > 0.05 && N.y > 0.65) {
@@ -469,8 +476,8 @@ void main() {
         vec2 uvG2 = (mat2(0.80, -0.60, 0.60, 0.80) * vWPos.xz) * 0.020 + vec2(3.1, 7.4);
         vec3 gTex1 = pow(max(texture(uTerrainTex, uvG1).rgb, vec3(1e-6)), vec3(2.2));
         vec3 gTex2 = pow(max(texture(uTerrainTex, uvG2).rgb, vec3(1e-6)), vec3(2.2));
-        vec3 grassCol = mix(gTex1, gTex2, 0.48) * mix(vec3(0.76, 0.88, 0.68), vec3(1.02, 0.94, 0.72), macro);
-        grassCol *= mix(0.76, 1.16, meadowVar);
+        vec3 grassCol = mix(gTex1, gTex2, 0.48) * mix(vec3(0.64, 0.80, 0.56), vec3(0.92, 0.86, 0.62), macro);
+        grassCol *= mix(0.72, 1.14, meadowVar) * mix(1.0, 0.62, g.uWeatherParams.x * 0.75);
 
         float jungleMask = smoothstep(210.0, 320.0, vWPos.x) * smoothstep(320.0, 180.0, vWPos.z) * smoothstep(-320.0, -140.0, vWPos.z);
         if (jungleMask > 0.01) {
@@ -674,8 +681,14 @@ void main() {
         metal = min(pc.uBaseMetal.w + 0.15, 0.96);
         clearcoat = clamp(ccBoost, 0.0, 1.5);
         metal = min(metal, 0.24); // SU7_PHOTOREAL_COAT: automotive basecoat (not chrome plastic)
-        rough = max(rough, 0.28);
-        clearcoat *= 0.82;
+        rough = max(rough, 0.26);
+        clearcoat *= 0.85;
+        if (isCubePass < 0.5 && distCam < 22.0) {
+            // Subtle high-frequency pearl/metallic micro-flake shimmer under clearcoat
+            vec3 fN = texture(uNoiseTex, vWPos.xz * 26.0 + vWPos.yy * 18.0).xyz * 2.0 - 1.0;
+            float flakeFade = smoothstep(22.0, 4.0, distCam) * 0.032;
+            N = normalize(N + fN * flakeFade);
+        }
     } else if (matMode == 3) {
         albedo = pc.uBaseMetal.rgb * vCol;
         if (useTex > 0) {
@@ -838,6 +851,13 @@ void main() {
     }
 
     // ---- Main PBR Lighting Equation (GGX Direct Sun + RT/PCF Shadows + IBL + Clearcoat + SSR + SSAO/RT-AO) ----
+    if (isCubePass < 0.5) {
+        // Geometric Specular AA: eliminates sub-pixel aliasing shimmer on wet road & curved car body panels!
+        vec3 dNdx = dFdx(N);
+        vec3 dNdy = dFdy(N);
+        float nVar = min(max(dot(dNdx, dNdx), dot(dNdy, dNdy)) * 0.42, 0.14);
+        rough = sqrt(clamp(rough * rough + nVar, 0.0016, 0.96));
+    }
     float NdotV = max(dot(N, V), 0.001);
     float NdotL = max(dot(N, sunDir), 0.0);
     vec3 F0 = mix(vec3(0.04), albedo, metal);
