@@ -55,13 +55,7 @@ float ignHash(vec2 fc) {
     return fract(52.9829189 * fract(dot(fc, vec2(0.06711056, 0.00583715))));
 }
 
-// Deep-contrast Filmic ACES with smooth highlight desaturation (rich blacks, zero milky wash, no neon yellow clip)
 vec3 acesToneMap(vec3 x) {
-    x = max(x, vec3(0.0));
-    float luma = dot(x, vec3(0.2126, 0.7152, 0.0722));
-    // Gently desaturate only bright HDR highlights (>1.15) like a cinema sensor while keeping shadows/mids rich
-    float hiDesat = smoothstep(1.15, 5.5, luma) * 0.38;
-    x = mix(x, vec3(luma), hiDesat);
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
@@ -203,12 +197,7 @@ void main() {
     col = applyColorGrade(col, gradeMode, todIdx, g.uWeatherParams.x);
 
     // Subtle filmic lens vignette + speed focus darkening
-    float rainMist = smoothstep(0.5, 1.0, g.uWeatherParams.z) * (1.0 - smoothstep(2.5, 3.0, g.uWeatherParams.z));
-    if (rainMist > 0.01) {
-        // Subtle cool misty cinema veil + gentle raindrop moisture contrast on lens
-        col = mix(col, mix(col, vec3(0.18, 0.22, 0.28), 0.12), rainMist * smoothstep(0.22, 0.85, d));
-    }
-    float vig = smoothstep(1.02, 0.30, d * (0.94 + sfx * 0.36 + bo * 0.12 + rainMist * 0.08));
+    float vig = smoothstep(1.02, 0.30, d * (0.94 + sfx * 0.36 + bo * 0.12));
     col *= mix(0.79, 1.0, vig);
     // Encode sRGB manually for UNORM swapchain / PNG dump consistency
     col = pow(max(col, vec3(1e-6)), vec3(1.0 / 2.2));
