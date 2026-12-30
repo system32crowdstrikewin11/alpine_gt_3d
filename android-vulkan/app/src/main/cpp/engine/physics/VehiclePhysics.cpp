@@ -7,6 +7,24 @@
 namespace apex {
 
 
+
+static float sampleRenderedTerrainY(const TrackData& track, float x, float z) {
+    constexpr float kGridN = 256.0f;
+    constexpr float kCell  = kTerrainSpan / kGridN;
+    float gx = clampf((x + kTerrainSpan * 0.5f) / kCell, 0.0f, kGridN - 1.001f);
+    float gz = clampf((z + kTerrainSpan * 0.5f) / kCell, 0.0f, kGridN - 1.001f);
+    int ix = (int)std::floor(gx), iz = (int)std::floor(gz);
+    float fx = gx - (float)ix, fz = gz - (float)iz;
+    float x0 = -kTerrainSpan * 0.5f + (float)ix * kCell;
+    float z0 = -kTerrainSpan * 0.5f + (float)iz * kCell;
+    float h00 = track.getTerrainHeight(x0,         z0);
+    float h10 = track.getTerrainHeight(x0 + kCell, z0);
+    float h01 = track.getTerrainHeight(x0,         z0 + kCell);
+    float h11 = track.getTerrainHeight(x0 + kCell, z0 + kCell);
+    if (fx >= fz) return h00 + (h10 - h00) * fx + (h11 - h10) * fz;
+    return h00 + (h01 - h00) * fz + (h11 - h01) * fx;
+}
+
 static const char* computeOpenWorldLandmark(const TrackData& track, float x, float y, float z) {
     TrackQuery lq = track.queryNearest(x, z);
     if (lq.dist > kRoadHalfW + 24.0f) {
@@ -16,11 +34,11 @@ static const char* computeOpenWorldLandmark(const TrackData& track, float x, flo
         float ox = x + std::sin(z * 0.015f) * 48.0f;
         float oz = z + std::cos(x * 0.015f) * 48.0f;
         if (radDist > 760.0f) return (y > 75.0f) ? "SNOW MOUNTAIN RING" : "OUTER ALPINE RING";
+        if (onSub) return lsr.isDirt ? "VALLEY DIRT TRAIL" : "VALLEY CROSSROAD";
+        if (std::hypot(x + 135.0f, z - 365.0f) < 185.0f && y < kLakeY + 7.5f) return "ALPINE LAKE BEACH";
         if (ox > 20.0f && ox < 270.0f && oz > -195.0f && oz < 120.0f) return "MUSTARD FIELDS";
         if (ox > -235.0f && ox < 20.0f && oz > -140.0f && oz < 180.0f) return "PADDY TERRACES";
-        if (std::hypot(x + 135.0f, z - 365.0f) < 260.0f) return "ALPINE LAKE BEACH";
         if (x > 420.0f && z > 220.0f) return "WATERFALL VALLEY";
-        if (onSub) return lsr.isDirt ? "VALLEY DIRT TRAIL" : "VALLEY CROSSROAD";
         return (y > 68.0f) ? "HIGH ALPINE PEAKS" : "ALPINE BACKCOUNTRY";
     }
     return track.getLandmarkName(lq.sample.frac);
@@ -508,21 +526,29 @@ static TrackSample substep(CarState& car, std::vector<SmokePuff>& smoke,
     float targetPitch = std::asin(clampf((sp.tan.x * nfX + sp.tan.z * nfZ) * sp.tan.y, -0.35f, 0.35f));
     float targetRoll = 0.0f;
     if (awayFromMain) {
-        const float ax = halfW * 0.87f, az = halfL * 0.62f; // wheel positions
+        const float ax = halfW * 0.87f, az = halfL * 0.62f;
         auto wheelH = [&](float ox, float oz) {
-            return track.getTerrainHeight(car.x + nrX * ox + nfX * oz, car.z + nrZ * ox + nfZ * oz);
+            float wx = car.x + nrX * ox + nfX * oz;
+            float wz = car.z + nrZ * ox + nfZ * oz;
+            return onSubRoadNow ? track.getTerrainHeight(wx, wz) : sampleRenderedTerrainY(track, wx, wz);
         };
         const float hFL = wheelH(-ax, az), hFR = wheelH(ax, az);
         const float hRL = wheelH(-ax, -az), hRR = wheelH(ax, -az);
-        const float hC = track.getTerrainHeight(car.x, car.z, &q);
-        const float lift = onSubRoadNow ? 0.12f : 0.08f; // matches the sub-route mesh lift
-        // Shallow splash wading down to -0.58m below lake water level
-        targetY = std::max(std::max(hC, 0.25f * (hFL + hFR + hRL + hRR)) + lift, kLakeY - 0.58f);
-        targetPitch = clampf(std::atan(0.5f * ((hFL + hFR) - (hRL + hRR)) / (2.0f * az)), -0.35f, 0.35f);
-        // +roll raises the car's local +X (the nr side)
-        targetRoll = clampf(std::atan(0.5f * ((hFR + hRR) - (hFL + hRL)) / (2.0f * ax)), -0.28f, 0.28f);
+        const float hC  = onSubRoadNow ? track.getTerrainHeight(car.x, car.z, &q) : sampleRenderedTerrainY(track, car.x, car.z);
+        const float lift = onSubRoadNow ? 0.12f : 0.05f;
+        const float hAvg = 0.25f * (hFL + hFR + hRL + hRR);
+        targetY = std::max(std::max(hC, hAvg) + lift, kLakeY - 0.58f);
+        targetPitch = clampf(std::atan(0.5f * ((hFL + hFR) - (hRL + hRR)) / (2.0f * az)), -0.42f, 0.42f);
+        targetRoll  = clampf(std::atan(0.5f * ((hFR + hRR) - (hFL + hRL)) / (2.0f * ax)), -0.34f, 0.34f);
     }
-    car.y = expLerp(car.y, targetY, 20.0f, dt);
+    // Hard ground floor (never sinks into upslopes) + rapid downhill settle (no hovering/flying)
+    if (car.y < targetY) {
+        car.y = targetY;
+    } else {
+        float drop = std::min(car.y - targetY, (18.0f + 0.40f * speedAbs) * dt);
+        car.y = expLerp(car.y - drop, targetY, 28.0f, dt);
+        if (car.y < targetY) car.y = targetY;
+    }
     car.waterSimTime += dt;
 
     // ---- Realistic 4-Wheel Hydrodynamic Water Splash Physics (BOTH Alpine Lake AND River Ford!) ----
@@ -617,8 +643,8 @@ static TrackSample substep(CarState& car, std::vector<SmokePuff>& smoke,
         car.wetness = std::max(0.0f, car.wetness - dt * (0.12f + speedAbs * 0.0022f));
     }
 
-    car.pitch = expLerp(car.pitch, targetPitch, 14.0f, dt);
-    car.roll = expLerp(car.roll, targetRoll, 12.0f, dt);
+    car.pitch = expLerp(car.pitch, targetPitch, 24.0f, dt);
+    car.roll = expLerp(car.roll, targetRoll, 20.0f, dt);
     float accelG = in.gas - in.brk * 1.4f + (wantBoost ? 0.55f : 0.0f) - (car.inWater ? 0.42f : 0.0f);
     car.suspPitch = expLerp(car.suspPitch, -accelG * 0.022f * tune.suspScale, 10.0f, dt);
     car.suspRoll = expLerp(car.suspRoll, -car.steer * clampf(speedAbs / 55.0f, 0.0f, 1.0f) * 0.055f * tune.suspScale, 10.0f, dt);

@@ -37,7 +37,8 @@ static TrackSample sampleRailTrack(const TrackData& track, float s) {
     Vec3 p = sp.pos + sp.right * kRailOffset;
     float gy = track.getTerrainHeight(p.x, p.z);
     // Smooth viaduct elevation above terrain, highway & lake!
-    p.y = std::max({sp.pos.y + kRailDeckElev, gy + 2.6f, kLakeY + 6.0f});
+    float subClear = track.isNearSubRoute(p.x, p.z, 18.0f) ? 7.4f : 3.4f;
+    p.y = std::max({sp.pos.y + kRailDeckElev, gy + subClear, kLakeY + 6.0f});
     sp.pos = p;
     return sp;
 }
@@ -68,7 +69,7 @@ void buildAlpineTrainMeshes(VkContext& vk, const TrackData& track, WorldMeshes& 
         // Timber sleepers every segment
         pushBox(trackMd, mid - up * 0.01f, rgt * 1.35f, up * 0.05f, fwd * 0.16f, {0.26f, 0.19f, 0.14f});
         // Support viaduct column down to terrain every 3rd segment
-        if (i % 3 == 0) {
+        if (i % 3 == 0 && !track.isNearSubRoute(a.pos.x, a.pos.z, 10.5f)) {
             float gy = track.getTerrainHeight(a.pos.x, a.pos.z);
             float colTop = a.pos.y - 0.80f;
             float colBot = std::min(gy - 1.5f, kLakeY - 2.0f);

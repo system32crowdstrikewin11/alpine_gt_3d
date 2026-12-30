@@ -974,6 +974,7 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track, const Platfo
             if (m.indices.empty()) return;
             TrackSample sp = track.sampleAtS(frac * track.totalLen);
             Vec3 p = sp.pos + sp.right * (side * (kRoadHalfW + offsetOut));
+            if (track.isNearSubRoute(p.x, p.z, 18.0f)) return;
             float gy = track.getTerrainHeight(p.x, p.z);
             if (gy < kLakeY + 1.0f) return;
             p.y = gy - 0.35f;
@@ -1005,6 +1006,7 @@ WorldMeshes buildWorldMeshes(VkContext& vk, const TrackData& track, const Platfo
             TrackSample sp = track.sampleAtS(rf * track.totalLen);
             if (sp.isAnyBridge || sp.isTunnel) continue;
             Vec3 baseP = sp.pos + sp.right * (kRoadHalfW + 2.8f);
+            if (track.isNearSubRoute(baseP.x, baseP.z, 14.0f)) continue;
             float gy = track.getTerrainHeight(baseP.x, baseP.z);
             if (gy < kLakeY + 0.6f) continue;
             baseP.y = std::max(gy, sp.pos.y) + 0.05f;

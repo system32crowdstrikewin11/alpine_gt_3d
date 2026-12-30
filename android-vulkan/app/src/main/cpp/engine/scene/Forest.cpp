@@ -168,7 +168,7 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track, const Pl
         if (std::hypot(x, z) > 960.0f) continue;
         TrackQuery q = track.queryNearest(x, z);
         if (q.dist < kRoadHalfW + 7.5f) continue;
-        if (track.isNearSubRoute(x, z, 3.8f)) continue;
+        if (track.isNearSubRoute(x, z, 6.8f)) continue;
         if (q.sample.isTunnel && q.dist < 38.0f) continue;
         if (q.sample.isRiverFord && q.dist < 22.0f) continue;
         if (q.sample.isAirport && q.dist < 78.0f) continue;
@@ -276,7 +276,7 @@ ForestMeshes buildForestAndProps(VkContext& vk, const TrackData& track, const Pl
         }
         TrackQuery q = track.queryNearest(x, z);
         if (q.dist < kRoadHalfW + 2.8f) continue;
-        if (track.isNearSubRoute(x, z, 3.8f)) continue;
+        if (track.isNearSubRoute(x, z, 6.8f)) continue;
         if (q.sample.isAirport && q.dist < 76.0f) continue;
         if (q.sample.isCity && q.dist < 42.0f) continue;
         float h = track.getTerrainHeight(x, z, &q);
@@ -634,7 +634,7 @@ void ForestMeshes::updateGrassRing(VkContext& vk, const TrackData& track, float 
             if ((wx-cx)*(wx-cx) + (wz-cz)*(wz-cz) > rad*rad) continue;
             TrackQuery q = track.queryNearest(wx, wz);
             if (q.dist < kRoadHalfW + 1.0f) continue;
-        if (track.isNearSubRoute(wx, wz, 3.8f)) continue;
+        if (track.isNearSubRoute(wx, wz, 6.8f)) continue;
             if ((q.sample.isAnyBridge || q.sample.isRiverFord) && q.dist < 16.0f) continue;
             if (q.sample.isAirport && q.dist < 68.0f) continue;
             if (q.sample.isCity && q.dist < 32.0f) continue;

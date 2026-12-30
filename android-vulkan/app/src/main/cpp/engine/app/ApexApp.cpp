@@ -1818,6 +1818,51 @@ uint64_t ApexApp::tickAndRender(VkContext& vk, float rawDt, uint32_t swapImgIdx)
                          : (player_.active ? Vec3{player_.x, player_.y, player_.z} : Vec3{car_.x, car_.y, car_.z});
         forest_.updateGrassRing(vk, track_, grassAnchor.x, grassAnchor.z, hudSnap_.quality, timeSec_ * 1000.0);
     }
+    // PER_FRAME_GPS_AND_GPU_MS: Update live GPU ms profiler + honest open-world GPS every frame!
+    hudSnap_.gpuTiming = renderer_.gpuTimingSummary();
+    hudSnap_.radarX = player_.active ? player_.x : car_.x;
+    hudSnap_.radarZ = player_.active ? player_.z : car_.z;
+    hudSnap_.radarYaw = std::atan2(camTarget_.x - camPos_.x, camTarget_.z - camPos_.z);
+    hudSnap_.navScrVis = false;
+    if (hudSnap_.navIdx >= 0 && hudSnap_.navIdx < kShowcaseCount) {
+        float dstS = kShowcaseSpots[hudSnap_.navIdx].sPos;
+        TrackSample dstSp = track_.sampleAtS(dstS);
+        TrackQuery pq = track_.queryNearest(hudSnap_.radarX, hudSnap_.radarZ);
+        float curS = pq.sample.s;
+        float fwdD = std::fmod(dstS - curS + track_.totalLen, track_.totalLen);
+        float revD = track_.totalLen - fwdD;
+        bool goFwd = (fwdD <= revD);
+        float routeD = goFwd ? fwdD : revD;
+        float straightD = std::hypot(dstSp.pos.x - hudSnap_.radarX, dstSp.pos.z - hudSnap_.radarZ);
+        bool offMainLoop = (pq.dist > kRoadHalfW + 22.0f);
+        hudSnap_.navDestX = dstSp.pos.x;
+        hudSnap_.navDestZ = dstSp.pos.z;
+        hudSnap_.navDestS = dstS;
+        hudSnap_.navPlayerS = curS;
+        hudSnap_.navDir = goFwd ? 1 : -1;
+        hudSnap_.navDistM = offMainLoop ? straightD : routeD;
+        if (straightD < 30.0f) {
+            showToast(std::string("ARRIVED AT ") + kShowcaseSpots[hudSnap_.navIdx].name + "!", 3.2f);
+            hudSnap_.navIdx = -1;
+        } else if (offMainLoop) {
+            float goalYaw = std::atan2(dstSp.pos.x - hudSnap_.radarX, dstSp.pos.z - hudSnap_.radarZ);
+            float dAng = goalYaw - hudSnap_.radarYaw;
+            while (dAng >  3.14159265f) dAng -= 6.28318530f;
+            while (dAng < -3.14159265f) dAng += 6.28318530f;
+            if (std::fabs(dAng) > 1.25f) hudSnap_.navTurn = (dAng > 0.0f) ? -2 : 2;
+            else if (std::fabs(dAng) > 0.35f) hudSnap_.navTurn = (dAng > 0.0f) ? -1 : 1;
+            else hudSnap_.navTurn = 0;
+        } else {
+            float lookS = std::fmod(curS + (goFwd ? 48.0f : -48.0f) + track_.totalLen, track_.totalLen);
+            TrackSample aSp = track_.sampleAtS(lookS);
+            Vec3 t0 = pq.sample.tan * (goFwd ? 1.0f : -1.0f);
+            Vec3 t1 = aSp.tan * (goFwd ? 1.0f : -1.0f);
+            float crossY = t0.z * t1.x - t0.x * t1.z;
+            if (std::fabs(crossY) > 0.44f) hudSnap_.navTurn = (crossY > 0.0f) ? 2 : -2;
+            else if (std::fabs(crossY) > 0.17f) hudSnap_.navTurn = (crossY > 0.0f) ? 1 : -1;
+            else hudSnap_.navTurn = 0;
+        }
+    }
     hud_.build((float)vk.swapExtent.width, (float)vk.swapExtent.height, hudSnap_, car_, track_, traffic_, fit_, tune_, hudSnap_.resScale);
     hud_.upload(vk);
 
