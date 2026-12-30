@@ -1049,5 +1049,12 @@ void main() {
         color = applyAerialFog(color, vWPos, camPos, sunDir, sunColor, fogColor, fogDens);
     }
     if (any(isnan(color)) || any(isinf(color))) color = fogColor;
-    fragColor = vec4(clamp(color, 0.0, 32.0), 1.0);
+    float outAlpha = 1.0;
+    if (pc.uFlags.z == 1) {
+        // SEETHROUGH_AUTO_GLASS: Smoked glass (~28% tint head-on so cabin & driver show clearly,
+        // ramping up to ~86% crisp sky/environment reflections at grazing Fresnel angles)
+        float gFres = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 3.4);
+        outAlpha = clamp(0.28 + gFres * 0.58, 0.28, 0.86);
+    }
+    fragColor = vec4(clamp(color, 0.0, 32.0), outAlpha);
 }

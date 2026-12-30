@@ -360,14 +360,21 @@ extern "C" void android_main(android_app* app) {
             bool wasReset = gResetDt;
             gResetDt = false;
             uint32_t imgIdx = 0;
-            if (gVk.beginFrame(imgIdx)) {
+            const auto _tW0 = std::chrono::steady_clock::now();
+            const bool _began = gVk.beginFrame(imgIdx);
+            const float _wMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - _tW0).count();
+            if (_began) {
                 uint64_t desiredNs = 0;
                 if (gApp->wantsGeneratedPresent()) {
                     desiredNs = gApp->renderHeldFrame(gVk, wasReset ? 0.0f : dt, imgIdx);
                 } else {
                     desiredNs = gApp->tickAndRender(gVk, wasReset ? 0.016f : dt, imgIdx);
                 }
-                if (!gVk.endFrame(imgIdx, desiredNs) && gHasWindow && app->window) {
+                const auto _tP0 = std::chrono::steady_clock::now();
+                const bool _presOk = gVk.endFrame(imgIdx, desiredNs);
+                const float _pMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - _tP0).count();
+                gApp->setFrameSyncMs(_wMs, _pMs);
+                if (!_presOk && gHasWindow && app->window) {
                     int32_t iw = ANativeWindow_getWidth(app->window);
                     int32_t ih = ANativeWindow_getHeight(app->window);
                     if (iw > 0 && ih > 0 && gVk.recreateSwapchain(app->window, (uint32_t)iw, (uint32_t)ih)) {

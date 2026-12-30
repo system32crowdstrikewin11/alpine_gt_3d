@@ -185,6 +185,8 @@ struct HudSnapshot {
     float profX = -1.0f;
     float profY = -1.0f;
     float cpuMs = 0.0f;
+    float waitMs = 0.0f;
+    float presMs = 0.0f;
     float sfxVol = 1.0f, bgmVol = 1.0f;
     int trafficLevel = 2; // 0=OFF, 1=LOW(6), 2=MED(12), 3=HIGH(24)
     std::string vkCapsLine = "VULKAN READY";

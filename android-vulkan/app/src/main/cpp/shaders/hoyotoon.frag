@@ -57,6 +57,9 @@ float rampRowV(float matIdAlpha, float nightT) {
 }
 
 void main() {
+    // SEATED_CABIN_CLIP: clip seated driver below cabin floor pan so legs never poke under car
+    if (pc.uEmissiveCC.w > 0.5 && vWPos.y < pc.uEmissiveCC.z) discard;
+
     int partId = pc.uFlags.x;
     vec3 N = normalize(vWNorm);
     vec3 V = normalize(g.uCamPosTime.xyz - vWPos);

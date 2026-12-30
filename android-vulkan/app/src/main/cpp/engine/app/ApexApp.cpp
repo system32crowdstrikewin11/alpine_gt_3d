@@ -59,6 +59,8 @@ bool ApexApp::init(const PlatformIO& io, VkContext& vk, bool enableAudio) {
     hudSnap_.texCodecPrefLabel = vk.texCodecPrefLabel();
     hudSnap_.gpuTiming = renderer_.gpuTimingSummary();
     hudSnap_.cpuMs = cpuFrameMs_;
+    hudSnap_.waitMs = waitFrameMs_;
+    hudSnap_.presMs = presFrameMs_;
     hudSnap_.renderW = renderer_.renderW();
     hudSnap_.renderH = renderer_.renderH();
     hudSnap_.aoW = renderer_.aoW();

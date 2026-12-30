@@ -28,6 +28,7 @@ public:
     void onResize(VkContext& vk, uint32_t w, uint32_t h);
     uint64_t tickAndRender(VkContext& vk, float dt, uint32_t swapImgIdx);
     void flushPendingPhoto(VkContext& vk, bool waitFence = true);
+    void setFrameSyncMs(float wMs, float pMs) { waitFrameMs_ = waitFrameMs_ * 0.85f + wMs * 0.15f; presFrameMs_ = presFrameMs_ * 0.85f + pMs * 0.15f; }
     bool wantsGeneratedPresent() const { return !heldQueue_.empty() && hudSnap_.fgMult >= 2 && renderer_.fgReady() && !hudSnap_.paused; }
     uint64_t renderHeldFrame(VkContext& vk, float dt, uint32_t swapImgIdx);
     bool dumpFgMidForTest(VkContext& vk, uint32_t swapImgIdx, int midIdx = 0) { return renderer_.copyFgMidToSwapchain(vk, swapImgIdx, midIdx, hud_); }
@@ -160,6 +161,8 @@ private:
     int32_t profPointerId_ = -1;
     float profDragOffX_ = 0.0f, profDragOffY_ = 0.0f;
     float cpuFrameMs_ = 0.0f;
+    float waitFrameMs_ = 0.0f;
+    float presFrameMs_ = 0.0f;
     bool exportVkPending_ = false;
     SpringClothSolver charSpring_;
     bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keySpace_ = false, keyShift_ = false;

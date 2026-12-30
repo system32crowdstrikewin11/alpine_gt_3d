@@ -154,7 +154,7 @@ const CarPaint kCarPaints[6] = {
 };
 
 void CarMeshes::destroy(VkContext& vk) {
-    vk.destroyMesh(body); vk.destroyMesh(glass); vk.destroyMesh(trim);
+    vk.destroyMesh(body); vk.destroyMesh(glass); vk.destroyMesh(cabin); vk.destroyMesh(trim);
     vk.destroyMesh(chrome); vk.destroyMesh(head); vk.destroyMesh(tail);
     vk.destroyMesh(tire); vk.destroyMesh(rim); vk.destroyMesh(brake);
     vk.destroyMesh(tfBody); vk.destroyMesh(tfGlass);
@@ -294,9 +294,58 @@ static void addFlameCone(GeomBuilder& G, float rBase, float rTip, float len, int
 }
 
 // Verbatim port of alpine_gt_3d_v2.html buildSupercarMeshes (lines 3897-4179)
+
+static GpuMesh buildRacingCabinMesh(VkContext& vk) {
+    GeomBuilder g;
+    const Vec3 darkAlc{0.045f, 0.048f, 0.055f};
+    const Vec3 seatCol{0.055f, 0.058f, 0.068f};
+    const Vec3 dashCol{0.038f, 0.042f, 0.048f};
+    const Vec3 accentY{0.78f,  0.62f,  0.08f};
+    const Vec3 wheelCol{0.07f, 0.075f, 0.085f};
+    const float yF = 0.347f;
+    const float wC = 0.725f;
+    const float zF = 0.938f;
+    const float zR = -1.684f;
+    const float zS = -0.473f;
+    const float zMid = 0.5f * (zF + zR);
+    const float lenC = std::max(0.8f, zF - zR);
+
+    // Cabin floor tub + center console tunnel + rear parcel bulkhead (blocks see-through to asphalt)
+    g.addBox(0.0f, yF, zMid, wC * 2.0f, 0.08f, lenC, darkAlc);
+    g.addBox(0.0f, yF + 0.22f, zMid + 0.08f, 0.24f, 0.36f, lenC * 0.85f, dashCol);
+    g.addBox(0.0f, yF + 0.34f, zR + 0.05f, wC * 1.92f, 0.56f, 0.24f, darkAlc);
+
+    // Sculpted dashboard & digital gauge hood under windshield
+    g.addBox(0.0f, yF + 0.44f, zF - 0.14f, wC * 1.88f, 0.26f, 0.44f, dashCol);
+    g.addBox(-0.370f, yF + 0.58f, zF - 0.22f, 0.38f, 0.11f, 0.24f, {0.06f, 0.07f, 0.09f});
+
+    // Steering column + racing wheel ring on driver side
+    const float wx = -0.370f, wy = yF + 0.54f, wz = zF - 0.42f;
+    g.addBox(wx, wy, wz + 0.12f, 0.07f, 0.07f, 0.24f, wheelCol);
+    for (int i = 0; i < 12; ++i) {
+        float a = (float)i * (6.2831853f / 12.0f);
+        float rx = wx + std::cos(a) * 0.155f;
+        float ry = wy + std::sin(a) * 0.155f;
+        g.addBox(rx, ry, wz, 0.042f, 0.042f, 0.036f, (i == 3) ? accentY : wheelCol);
+    }
+    g.addBox(wx, wy, wz, 0.28f, 0.036f, 0.032f, wheelCol);
+
+    // Twin racing bucket seats (driver + passenger) with high bolsters & headrests
+    for (float sx : {-0.370f, 0.370f}) {
+        g.addBox(sx, yF + 0.14f, zS + 0.04f, 0.46f, 0.13f, 0.46f, seatCol);
+        g.addBox(sx, yF + 0.46f, zS - 0.20f, 0.44f, 0.56f, 0.12f, seatCol);
+        g.addBox(sx - 0.21f, yF + 0.42f, zS - 0.12f, 0.08f, 0.46f, 0.16f, darkAlc);
+        g.addBox(sx + 0.21f, yF + 0.42f, zS - 0.12f, 0.08f, 0.46f, 0.16f, darkAlc);
+        g.addBox(sx, yF + 0.80f, zS - 0.21f, 0.24f, 0.18f, 0.10f, seatCol);
+        g.addBox(sx, yF + 0.70f, zS - 0.14f, 0.26f, 0.04f, 0.03f, accentY);
+    }
+    return vk.uploadMesh(g.data, false);
+}
+
 CarMeshes buildVehicleMeshes(VkContext& vk, const PlatformIO* io) {
     CarMeshes cm;
     const bool loadedApx = loadBuiltinApxCar(vk, io, cm);
+    cm.cabin = buildRacingCabinMesh(vk);
     GeomBuilder bodyG, glassG, trimG, chromeG, headG, tailG;
 
     auto catmull = [](float p0, float p1, float p2, float p3, float t) {

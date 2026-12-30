@@ -192,7 +192,9 @@ private:
 
     void recordDrawCar(VkCommandBuffer cmd, VkPipelineLayout pl, const CarMeshes& cm, const AdaptedCar* customCar,
                        const FitOptions& fit, const CarState& car, const RenderState& rs,
-                       int paintIdx, const Mat4& matCar, bool gbufOrShadow);
+                       int paintIdx, const Mat4& matCar, bool gbufOrShadow, bool skipGlass = false);
+    void recordDrawCarGlass(VkCommandBuffer cmd, VkPipelineLayout pl, const CarMeshes& cm, const AdaptedCar* customCar,
+                            const CarState& car, const Mat4& matCar);
     void recordDrawDriver(VkCommandBuffer cmd, VkPipelineLayout pl, VkDescriptorSet uboSet,
                           const CarMeshes& cm, const PlayerState& plState,
                           const RenderState& rs, bool gbufOrShadow, bool allowToon = true);
@@ -316,7 +318,7 @@ private:
     VkPipeline pipeSsao_ = VK_NULL_HANDLE, pipeBlur_ = VK_NULL_HANDLE;
     VkPipeline pipeSsr_ = VK_NULL_HANDLE, pipeSsrComp_ = VK_NULL_HANDLE;
     VkPipeline pipePbrTerrain_ = VK_NULL_HANDLE, pipePbrMain_ = VK_NULL_HANDLE, pipePbrRefl_ = VK_NULL_HANDLE, pipePbrCube_ = VK_NULL_HANDLE;
-    VkPipeline pipeWaterMain_ = VK_NULL_HANDLE;
+    VkPipeline pipeCarGlass_ = VK_NULL_HANDLE, pipeWaterMain_ = VK_NULL_HANDLE;
     VkPipeline pipePbrMainRt_ = VK_NULL_HANDLE, pipeWaterMainRt_ = VK_NULL_HANDLE;
     VkPipeline pipeInstMain_ = VK_NULL_HANDLE, pipeInstGrass_ = VK_NULL_HANDLE, pipeInstRefl_ = VK_NULL_HANDLE, pipeInstCube_ = VK_NULL_HANDLE;
     VkPipeline pipeInstMainRt_ = VK_NULL_HANDLE, pipeInstGrassRt_ = VK_NULL_HANDLE;
